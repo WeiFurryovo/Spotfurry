@@ -43,6 +43,9 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPairingClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
 import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
+import com.weifurry.spotfurry.data.spotify.canRetryStatus
+import com.weifurry.spotfurry.data.spotify.pairingHint
+import com.weifurry.spotfurry.data.spotify.validationHint
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import kotlinx.coroutines.currentCoroutineContext
@@ -103,6 +106,7 @@ private fun SpotifyPairingRoute(
     var session by remember(attempt) { mutableStateOf<SpotifyPairingStartResponse?>(null) }
     var error by remember(attempt) { mutableStateOf<String?>(null) }
     var completed by remember(attempt) { mutableStateOf(false) }
+    var warning by remember(attempt) { mutableStateOf<String?>(null) }
 
     // Keep a pending QR across a short trip to the watch face. Never accept a stale response.
     LaunchedEffect(config, lifecycle, attempt) {
@@ -116,32 +120,46 @@ private fun SpotifyPairingRoute(
             val current = session ?: run {
                 val result = client.startPairing(config.authBaseUrl)
                 currentCoroutineContext().ensureActive()
-                if (activeAttempt != attempt) return@repeatOnLifecycle
-                val created = result.getOrNull()
-                if (created == null || created.pairUrl.isBlank() || created.sessionId.isBlank() ||
-                    created.watchSecret.isBlank() || created.pairUrl.toByteArray().size > 1500 ||
-                    !created.pairUrl.startsWith("https://", ignoreCase = true)
-                ) {
-                    error = "二维码创建失败，请刷新"
+                if (activeAttempt != attempt || completed) return@repeatOnLifecycle
+                val created = result.getOrElse {
+                    error = "创建失败 · S1\n${it.pairingHint()}"
+                    return@repeatOnLifecycle
+                }
+                created.validationHint()?.let {
+                    error = "会话无效 · S2\n$it"
                     return@repeatOnLifecycle
                 }
                 session = created
                 created
             }
+            var failures = 0
             while (activeAttempt == attempt && error == null && !completed) {
-                if (System.currentTimeMillis() >= current.expiresAt) {
-                    error = "二维码已过期，请刷新"
+                val remainingMs = current.expiresAt - System.currentTimeMillis()
+                if (remainingMs <= 0) {
+                    error = "EXPIRED · 二维码已过期\n请核对时间后刷新"
                     break
                 }
-                val remainingMs = current.expiresAt - System.currentTimeMillis()
-                delay(minOf(current.pollAfterMs.coerceAtLeast(1_000).toLong(), remainingMs))
-                if (activeAttempt != attempt) break
+                val interval = current.pollAfterMs.coerceAtLeast(1_000).toLong()
+                delay(minOf(interval * (1 + failures), remainingMs))
+                if (activeAttempt != attempt || completed) break
                 if (System.currentTimeMillis() >= current.expiresAt) continue
                 val result = client.checkStatus(config.authBaseUrl, current.sessionId, current.watchSecret)
                 currentCoroutineContext().ensureActive()
                 if (activeAttempt != attempt || completed) break
-                val status = result.getOrNull()
-                when (status?.status) {
+                val failure = result.exceptionOrNull()
+                if (failure != null) {
+                    if (failure.canRetryStatus() && failures < 2) {
+                        failures++
+                        warning = "网络波动 · 重试 $failures/2"
+                        continue
+                    }
+                    error = "查询失败 · P1\n${failure.pairingHint()}"
+                    break
+                }
+                warning = null
+                failures = 0
+                val status = result.getOrThrow()
+                when (status.status) {
                     "pending" -> continue
                     "authorized" -> {
                         val token = status.accessToken.orEmpty()
@@ -155,7 +173,7 @@ private fun SpotifyPairingRoute(
                         }
                     }
                     "expired" -> error = "二维码已过期，请刷新"
-                    else -> error = "配对未完成，请刷新重试"
+                    else -> error = "P2 · 配对状态异常，请刷新"
                 }
             }
         }
@@ -168,14 +186,15 @@ private fun SpotifyPairingRoute(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Caption("手机扫码", emphasis = true)
+        Caption(if (error == null) "手机扫码" else "配对诊断", emphasis = true)
         if (visible != null) {
             Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
                 QrCodeImage(visible.pairUrl, "Spotify 配对二维码", Modifier.size(qrSize))
             }
-            Caption("配对码 ${visible.code}")
+            Caption(warning ?: "配对码 ${visible.code}")
         } else {
             Caption(error ?: if (completed) "已登录" else "正在创建二维码…")
+            if (error != null) Caption("点右侧按钮刷新")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SmallIconBubble(
