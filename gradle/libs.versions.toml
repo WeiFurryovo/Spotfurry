@@ -1,6 +1,7 @@
 [versions]
 android-gradle-plugin = "9.1.0"
 androidx-activity = "1.13.0"
+androidx-lifecycle = "2.10.0"
 androidx-compose-bom = "2026.03.01"
 androidx-wear-compose = "1.6.0"
 androidx-wear-compose-material3 = "1.6.0"
@@ -12,6 +13,7 @@ junit = "4.13.2"
 zxing = "3.5.3"
 
 [libraries]
+androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidx-lifecycle" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "androidx-compose-bom" }
 androidx-compose-ui-tooling = { module = "androidx.wear.compose:compose-ui-tooling", version.ref = "compose-ui-tooling" }

@@ -18,7 +18,7 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 - 本地假数据与播放器状态模型，已经形成一个可交互的闭环
 - Apple Music 实验页，可检测本地 MusicKit SDK、发起登录并测试 catalog 歌曲播放
 - Apple Music 扫码登录原型，手表显示二维码和短码，手机端后续可通过配对后端完成授权
-- Spotify WebView 实验页，可用 Web Playback SDK 尝试把手表注册为 Spotify Connect 播放设备
+- Spotify 扫码登录与已有设备遥控，不使用手表 WebView，尚未接入 Spotify 本机全曲播放
 
 ## 项目结构
 
@@ -72,14 +72,14 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 
 ### 第三阶段
 
-- 评估 Spotify Web Playback SDK WebView 实验模式
+- 验证无 WebView 的原生授权与本机播放入口，保持遥控与本机播放分离
 - 评估本地音频 / 自有音源的 Media3 离线播放模式
 - 增加 Tile、Complication、通知控制和语音入口
 - 针对圆屏和方屏分别优化布局
 
 ## 开发说明
 
-当前工程已经包含 Gradle Wrapper，可直接用仓库内的 `./gradlew` 构建。当前本机已验证 `debug APK` 可以编译通过。
+当前工程已经包含 Gradle Wrapper，可直接用仓库内的 `./gradlew` 构建。验证命令：`./gradlew :app:testDebugUnitTest :app:assembleDebug`。
 
 你本地继续推进时建议：
 
@@ -147,44 +147,17 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 - 当前 Apple Music 集成是实验骨架，真正能否在 Wear OS 真机上播放，需要放入 SDK、配置 token 后实测。
 - Apple Music 可以通过 MusicKit 在线播放，但不应把 Apple Music 歌曲下载或缓存成本地文件。
 
-## Spotify Web Playback SDK WebView 实验模式
+## Spotify 扫码与遥控
 
-当前仓库已经加入 Spotify WebView 实验入口：
+入口：**音乐库 → Spotify 遥控**。未登录时在手机上扫码完成授权，已登录时可进入遥控或清除手表上的登录。手表不打开 WebView。手机只负责配对，播放命令发送给账号下已有的 Spotify 播放设备。
 
-- 页面入口：`音乐库` -> `Spotify WebView 实验`
-- 扫码入口：未配置有效 token 时，`Spotify WebView 实验` 会自动显示二维码
-- 默认扫码后端：`https://spotfurry-auth.weifurry-c80.workers.dev`
-- 技术路线：在 Wear OS WebView 内加载 Spotify Web Playback SDK，把手表尝试注册为 `Spotfurry WebView` 播放设备
-- 配置方式：使用本机 Gradle 属性，不要写入仓库内的 `gradle.properties`
-- 账号要求：需要 Spotify Premium
-- 权限要求：测试 token 至少需要 `streaming`、`user-read-email`、`user-read-private`、`user-modify-playback-state`、`user-read-playback-state`、`user-read-currently-playing`
-- 风险说明：Wear OS WebView 对 DRM、后台播放、电量和音频焦点的支持不一定稳定，所以这仍然是实验模式
+- **演示**：预置歌单与模拟进度，不输出音乐。选择演示歌单会退出遥控视图，不会暂停其他设备。
+- **遥控**：展示 Web API 返回的当前曲目和设备，而非完整的远端队列。即使设备名叫 Watch，也不说明 Spotfurry 在手表上输出了音频。
+- **提示**：没有活跃设备、登录过期或网络错误时不显示虚假的播放进度。登录过期需重新扫码，目前不自动续期。
 
-本机测试时建议把配置放到 `~/.gradle/gradle.properties`：
+本应用只依赖原有 `SpotfurryAuth` 做扫码授权，未增加音频代理。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
 
-```properties
-spotfurry.spotifyWebPlaybackAccessToken=你的短期 Spotify OAuth access token
-spotfurry.spotifyWebPlaybackUri=spotify:track:你的测试曲目ID
-spotfurry.spotifyAuthBaseUrl=https://你的 SpotfurryAuth Worker
-```
-
-也可以临时用命令行传入：
-
-```sh
-./gradlew :app:assembleDebug \
-  -Pspotfurry.spotifyWebPlaybackAccessToken=... \
-  -Pspotfurry.spotifyWebPlaybackUri=spotify:track:... \
-  -Pspotfurry.spotifyAuthBaseUrl=https://你的 SpotifyAuth Worker
-```
-
-注意事项：
-
-- 不要提交 Spotify access token、refresh token、client secret 或任何个人账号配置。
-- `spotifyWebPlaybackAccessToken` 是短期 OAuth token，过期后需要重新生成并重新安装或改成后端下发。
-- `spotifyWebPlaybackUri` 可以留空；留空时页面只把手表注册为播放设备，需要你在 Spotify 客户端里手动选择 `Spotfurry WebView`。
-- 如果没有配置 `spotifyWebPlaybackAccessToken`，手表会通过 `spotifyAuthBaseUrl` 创建扫码会话，让手机登录 Spotify 后把短期 access token 发回手表。
-- 如果 WebView 里显示账号限制、鉴权失败或无法发声，优先确认账号是否为 Premium、token scope 是否完整、Spotify 当前播放是否已转移到手表设备。
-- 公开 API 下更稳的产品形态仍然是 `Web API 数据读取 + Spotify Connect 控制`；在 Spotfurry 内直接响 Spotify 音乐只适合继续做 WebView 实验。
+[Wear OS 播放迁移评估及验收清单](docs/wear-playback-review.md)
 
 ### SpotifyAuth 后端
 

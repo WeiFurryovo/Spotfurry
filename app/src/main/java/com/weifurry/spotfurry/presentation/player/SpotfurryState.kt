@@ -30,13 +30,13 @@ internal class SpotfurryState internal constructor(
     var currentTrackId by mutableStateOf(initialTrackId)
         private set
 
-    var isPlaying by mutableStateOf(true)
+    var isPlaying by mutableStateOf(initialQueue.isNotEmpty())
         private set
 
     private var likedTrackIds by mutableStateOf(emptySet<String>())
 
     val isLiked: Boolean
-        get() = queue.isNotEmpty() && currentTrack.id in likedTrackIds
+        get() = !isSpotifyNotice && queue.isNotEmpty() && currentTrack.id in likedTrackIds
 
     private var shuffleOrder by mutableStateOf(emptyList<String>())
 
@@ -48,17 +48,64 @@ internal class SpotfurryState internal constructor(
     var repeatMode by mutableStateOf(RepeatMode.Queue)
         private set
 
-    var progress by mutableFloatStateOf(0.22f)
+    var progress by mutableFloatStateOf(if (initialQueue.isEmpty()) 0f else 0.22f)
         private set
 
-    var volumePercent by mutableIntStateOf(72)
+    var hasProgress by mutableStateOf(initialQueue.isNotEmpty())
         private set
 
-    var externalSourceLabel by mutableStateOf<String?>(null)
+    var volumePercent by mutableStateOf<Int?>(72)
         private set
+
+    // A remote snapshot (even one named "Watch") is not a local audio session.
+    private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifyDisconnected }
+
+    private var origin by mutableStateOf(Origin.Preview)
+    private var remoteDeviceName by mutableStateOf<String?>(null)
+
+    // A scope change invalidates pending reads, including errors from a previous account.
+    var spotifyGeneration by mutableIntStateOf(0)
+        private set
+
+    private var latestRead = 0L
+
+    fun openSpotifyRemote() {
+        spotifyGeneration++
+        showSpotifyPlaybackNotice("正在同步 Spotify", "正在读取播放设备")
+    }
+
+    fun disconnectSpotify(title: String) {
+        spotifyGeneration++
+        if (isSpotifyPlayback) {
+            showSpotifyPlaybackNotice(title, "请在音乐库中重新扫码")
+            origin = Origin.SpotifyDisconnected
+        }
+    }
+
+    fun beginSpotifyRead(): Long = ++latestRead
+
+    fun acceptsSpotifyResult(generation: Int, read: Long? = null): Boolean =
+        shouldPollSpotify && generation == spotifyGeneration && (read == null || read == latestRead)
 
     val isSpotifyPlayback: Boolean
-        get() = externalSourceLabel?.startsWith("Spotify") == true
+        get() = origin != Origin.Preview
+
+    val shouldPollSpotify: Boolean
+        get() = origin == Origin.SpotifyRemote || origin == Origin.SpotifyNotice
+
+    val isSpotifyNotice: Boolean
+        get() = origin == Origin.SpotifyNotice || origin == Origin.SpotifyDisconnected
+
+    val playbackLabel: String
+        get() = when (origin) {
+            Origin.Preview -> when {
+                queue.isEmpty() -> "暂无播放"
+                isPlaying -> "演示播放"
+                else -> "演示暂停"
+            }
+            Origin.SpotifyRemote -> if (isPlaying) "遥控 · 播放中" else "遥控 · 已暂停"
+            Origin.SpotifyNotice, Origin.SpotifyDisconnected -> "Spotify 提示"
+        }
 
     val currentTrack: Track
         get() = queue.firstOrNull { it.id == currentTrackId } ?: queue.firstOrNull() ?: EmptyTrack
@@ -69,9 +116,9 @@ internal class SpotfurryState internal constructor(
                 return "暂无播放内容"
             }
 
-            val stateLabel = if (isPlaying) "正在播放" else "已暂停"
-            val sourceLabel = externalSourceLabel?.let { "  $it" }.orEmpty()
-            return "$stateLabel  $timeRangeLabel$sourceLabel"
+            if (isSpotifyNotice) return playbackLabel
+            val device = remoteDeviceName?.let { " · $it" }.orEmpty()
+            return "$playbackLabel$device  $timeRangeLabel"
         }
 
     val timeRangeLabel: String
@@ -79,6 +126,8 @@ internal class SpotfurryState internal constructor(
             if (queue.isEmpty()) {
                 return "0:00 / 0:00"
             }
+
+            if (!hasProgress) return "--:-- / ${currentTrack.durationLabel}"
 
             val elapsed =
                 (currentTrack.durationSeconds * progress)
@@ -89,6 +138,7 @@ internal class SpotfurryState internal constructor(
 
     val nextTrackLabel: String
         get() {
+            if (isSpotifyPlayback) return "由 Spotify 播放设备决定"
             if (queue.size < 2) {
                 return "当前队列中没有其他歌曲"
             }
@@ -103,26 +153,37 @@ internal class SpotfurryState internal constructor(
             return "${nextTrack.title}  ${nextTrack.artist}"
         }
 
-    fun playTrack(track: Track) {
+    fun selectQueueItem(track: Track) {
+        // Remote rows open the detail screen; only a preview selection starts a timer.
+        if (origin != Origin.Preview || track !in queue) return
         currentTrackId = track.id
         progress = 0f
         isPlaying = true
-        externalSourceLabel = null
         rebuildShuffleOrderIfNeeded()
     }
 
     fun loadPlaylist(playlist: Playlist) {
+        if (isSpotifyPlayback) {
+            spotifyGeneration++
+            shuffleEnabled = false
+            shuffleOrder = emptyList()
+            shufflePosition = 0
+            repeatMode = RepeatMode.Queue
+            volumePercent = 72
+        }
+        origin = Origin.Preview
+        remoteDeviceName = null
         queue = playlist.tracks
         currentTrackId = playlist.tracks.firstOrNull()?.id ?: EmptyTrack.id
         progress = 0f
         isPlaying = playlist.tracks.isNotEmpty()
-        externalSourceLabel = null
+        hasProgress = playlist.tracks.isNotEmpty()
         rebuildShuffleOrderIfNeeded()
     }
 
     fun syncSpotifyPlayback(
         track: Track,
-        progress: Float,
+        progress: Float?,
         isPlaying: Boolean,
         shuffleEnabled: Boolean,
         repeatMode: RepeatMode,
@@ -131,21 +192,15 @@ internal class SpotfurryState internal constructor(
     ) {
         queue = listOf(track)
         currentTrackId = track.id
-        this.progress = progress.coerceIn(0f, 1f)
+        hasProgress = progress != null && progress.isFinite()
+        this.progress = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         this.isPlaying = isPlaying
         this.shuffleEnabled = shuffleEnabled
         this.repeatMode = repeatMode
-        volumePercent?.let {
-            this.volumePercent = it.coerceIn(0, 100)
-        }
-        externalSourceLabel =
-            buildString {
-                append("Spotify")
-                if (!deviceName.isNullOrBlank()) {
-                    append(" · ")
-                    append(deviceName)
-                }
-            }
+        // Do not fall back to the demo volume when the current device reports none.
+        this.volumePercent = volumePercent?.takeIf { it in 0..100 }
+        origin = Origin.SpotifyRemote
+        remoteDeviceName = deviceName?.takeIf { it.isNotBlank() }
         rebuildShuffleOrderIfNeeded()
     }
 
@@ -164,13 +219,16 @@ internal class SpotfurryState internal constructor(
         currentTrackId = statusTrack.id
         progress = 0f
         isPlaying = false
-        externalSourceLabel = "Spotify"
+        origin = Origin.SpotifyNotice
+        hasProgress = false
+        remoteDeviceName = null
+        volumePercent = null
         shuffleOrder = emptyList()
         shufflePosition = 0
     }
 
     fun togglePlayPause() {
-        if (queue.isEmpty()) {
+        if (origin != Origin.Preview || queue.isEmpty()) {
             return
         }
 
@@ -181,7 +239,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun skipNext() {
-        if (queue.isEmpty()) {
+        if (origin != Origin.Preview || queue.isEmpty()) {
             return
         }
 
@@ -200,7 +258,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun skipPrevious() {
-        if (queue.isEmpty()) {
+        if (origin != Origin.Preview || queue.isEmpty()) {
             return
         }
 
@@ -219,7 +277,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun toggleLike() {
-        if (queue.isEmpty()) {
+        if (isSpotifyNotice || queue.isEmpty()) {
             return
         }
 
@@ -232,6 +290,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun toggleShuffle() {
+        if (origin != Origin.Preview) return
         shuffleEnabled = !shuffleEnabled
         if (shuffleEnabled) {
             rebuildShuffleOrder()
@@ -242,6 +301,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun cycleRepeat() {
+        if (origin != Origin.Preview) return
         repeatMode =
             when (repeatMode) {
                 RepeatMode.Off -> RepeatMode.Queue
@@ -251,20 +311,16 @@ internal class SpotfurryState internal constructor(
     }
 
     fun changeVolume(delta: Int) {
-        volumePercent = (volumePercent + delta).coerceIn(0, 100)
+        if (origin != Origin.Preview) return
+        volumePercent = ((volumePercent ?: return) + delta).coerceIn(0, 100)
     }
 
     fun advancePreviewBySeconds(seconds: Int) {
-        if (queue.isEmpty()) {
-            return
-        }
+        // An effect may finish its delay after pause or a switch to remote playback.
+        if (origin != Origin.Preview || !isPlaying || seconds <= 0 || queue.isEmpty()) return
 
         val durationSeconds = currentTrack.durationSeconds.coerceAtLeast(1)
         val nextProgress = progress + seconds.toFloat() / durationSeconds
-        if (externalSourceLabel != null) {
-            progress = nextProgress.coerceAtMost(1f)
-            return
-        }
 
         if (nextProgress < 1f) {
             progress = nextProgress

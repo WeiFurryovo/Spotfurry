@@ -91,7 +91,7 @@ internal fun HomeRoute(
                 modifier =
                     Modifier
                         .fillMaxSize()
-            ) {
+            ) controls@{
                 SmallIconBubble(
                     icon = Icons.Filled.LibraryMusic,
                     onClick = onOpenLibrary,
@@ -117,7 +117,7 @@ internal fun HomeRoute(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     StatusPill(
-                        text = if (state.isPlaying) "正在播放" else "已暂停",
+                        text = state.playbackLabel,
                         active = state.isPlaying
                     )
                     Text(
@@ -141,6 +141,17 @@ internal fun HomeRoute(
                     )
                 }
 
+                if (state.isSpotifyNotice) {
+                    PrimaryPlayerButton(
+                        icon = Icons.Filled.LibraryMusic,
+                        onClick = onOpenLibrary,
+                        contentDescription = "打开音乐库",
+                        modifier = Modifier.align(Alignment.Center).offset(y = transportOffsetY),
+                        size = mainSize
+                    )
+                    return@controls
+                }
+
                 Box(
                     modifier =
                         Modifier
@@ -148,13 +159,15 @@ internal fun HomeRoute(
                             .fillMaxSize()
                             .offset(y = transportOffsetY)
                 ) {
-                    ProgressRing(
-                        progress = state.progress,
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                .size(progressRingSize)
-                    )
+                    if (state.hasProgress) {
+                        ProgressRing(
+                            progress = state.progress,
+                            modifier =
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .size(progressRingSize)
+                        )
+                    }
 
                     PrimaryPlayerButton(
                         icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -195,16 +208,18 @@ internal fun HomeRoute(
                         horizontalArrangement = Arrangement.spacedBy(utilitySpacing),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SmallIconBubble(
-                            icon = Icons.AutoMirrored.Filled.VolumeUp,
-                            onClick = onVolumeUp,
-                            contentDescription = "音量加大",
-                            size = utilitySize,
-                            iconSize = if (compact) 14.dp else 15.dp,
-                            bubbleColor = Color(0xFF1D1D1D),
-                            borderColor = Color(0xFF2A2A2A),
-                            iconTint = Color(0xFFD0D0D0)
-                        )
+                        if (state.volumePercent != null) {
+                            SmallIconBubble(
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                onClick = onVolumeUp,
+                                contentDescription = "音量加大",
+                                size = utilitySize,
+                                iconSize = if (compact) 14.dp else 15.dp,
+                                bubbleColor = Color(0xFF1D1D1D),
+                                borderColor = Color(0xFF2A2A2A),
+                                iconTint = Color(0xFFD0D0D0)
+                            )
+                        }
                         SmallIconBubble(
                             icon = Icons.Filled.Shuffle,
                             onClick = onToggleShuffle,

@@ -23,7 +23,7 @@ internal fun LibraryRoute(
     state: SpotfurryState,
     onOpenNowPlaying: () -> Unit,
     onOpenAppleMusic: () -> Unit,
-    onOpenSpotifyWebPlayback: () -> Unit,
+    onOpenSpotifyAccount: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit
 ) {
     val listState = rememberTransformingLazyColumnState()
@@ -60,8 +60,8 @@ internal fun LibraryRoute(
             }
             item(key = "fixed-playlists") {
                 TrackCard(
-                    title = "固定歌单",
-                    body = "已准备 ${state.playlists.size} 个适合手表场景的歌单",
+                    title = "演示歌单",
+                    body = "${state.playlists.size} 个预置歌单，仅演示界面，不会出声",
                     onClick = {},
                     transformationSpec = transformationSpec
                 )
@@ -74,11 +74,11 @@ internal fun LibraryRoute(
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "spotify-web-playback") {
+            item(key = "spotify-account") {
                 TrackCard(
-                    title = "Spotify WebView 实验",
-                    body = "用 Web Playback SDK 尝试把手表变成 Spotify Connect 播放设备",
-                    onClick = onOpenSpotifyWebPlayback,
+                    title = "Spotify 遥控",
+                    body = "手机扫码登录，控制已有播放设备。手表端不播放音频。",
+                    onClick = onOpenSpotifyAccount,
                     transformationSpec = transformationSpec
                 )
             }

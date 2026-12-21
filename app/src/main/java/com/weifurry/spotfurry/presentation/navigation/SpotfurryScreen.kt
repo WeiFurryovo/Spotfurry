@@ -25,4 +25,4 @@ internal data object AppleMusicScreen : SpotfurryScreen
 internal data object AppleMusicPairingScreen : SpotfurryScreen
 
 @Serializable
-internal data object SpotifyWebPlaybackScreen : SpotfurryScreen
+internal data object SpotifyAccountScreen : SpotfurryScreen

@@ -37,10 +37,10 @@ internal fun NowPlayingRoute(
         scrollState = listState,
         edgeButton = {
             EdgeButton(
-                onClick = onTogglePlayPause,
+                onClick = if (state.isSpotifyNotice) onOpenLibrary else onTogglePlayPause,
                 buttonSize = EdgeButtonSize.ExtraSmall
             ) {
-                Text(if (state.isPlaying) "暂停" else "播放")
+                Text(if (state.isSpotifyNotice) "音乐库" else if (state.isPlaying) "暂停" else "播放")
             }
         }
     ) { contentPadding ->
@@ -70,6 +70,7 @@ internal fun NowPlayingRoute(
                     transformationSpec = transformationSpec
                 )
             }
+            if (state.isSpotifyNotice) return@TransformingLazyColumn
             item(key = "next") {
                 ActionRowButton(
                     label = "下一首",
@@ -110,26 +111,28 @@ internal fun NowPlayingRoute(
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "volume-up") {
-                ActionRowButton(
-                    label = "音量 +5",
-                    detail = "当前音量 ${state.volumePercent}%",
-                    onClick = { onVolumeChange(5) },
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "volume-down") {
-                ActionRowButton(
-                    label = "音量 -5",
-                    detail = "当前音量 ${state.volumePercent}%",
-                    onClick = { onVolumeChange(-5) },
-                    transformationSpec = transformationSpec
-                )
+            if (state.volumePercent != null) {
+                item(key = "volume-up") {
+                    ActionRowButton(
+                        label = "音量 +5",
+                        detail = "当前音量 ${state.volumePercent}%",
+                        onClick = { onVolumeChange(5) },
+                        transformationSpec = transformationSpec
+                    )
+                }
+                item(key = "volume-down") {
+                    ActionRowButton(
+                        label = "音量 -5",
+                        detail = "当前音量 ${state.volumePercent}%",
+                        onClick = { onVolumeChange(-5) },
+                        transformationSpec = transformationSpec
+                    )
+                }
             }
             item(key = "open-queue") {
                 ActionRowButton(
                     label = "打开队列",
-                    detail = "队列中共有 ${state.queue.size} 首歌",
+                    detail = if (state.isSpotifyPlayback) "仅显示当前遥控曲目" else "队列中共有 ${state.queue.size} 首歌",
                     onClick = onOpenQueue,
                     transformationSpec = transformationSpec
                 )

@@ -37,16 +37,6 @@ android {
         )
         resValue(
             "string",
-            "spotify_web_playback_access_token",
-            providers.gradleProperty("spotfurry.spotifyWebPlaybackAccessToken").orElse("").get()
-        )
-        resValue(
-            "string",
-            "spotify_web_playback_uri",
-            providers.gradleProperty("spotfurry.spotifyWebPlaybackUri").orElse("").get()
-        )
-        resValue(
-            "string",
             "spotify_auth_base_url",
             providers
                 .gradleProperty("spotfurry.spotifyAuthBaseUrl")
@@ -108,6 +98,7 @@ dependencies {
 
     implementation(composeBom)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.wear.compose.material)
     implementation(libs.wear.compose.foundation)
     implementation(libs.wear.compose.navigation3)

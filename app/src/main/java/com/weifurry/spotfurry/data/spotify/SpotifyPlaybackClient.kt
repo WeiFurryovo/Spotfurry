@@ -30,7 +30,7 @@ internal class SpotifyPlaybackClient(
             if (response.statusCode == HTTP_NO_CONTENT) {
                 return@runCatching null
             }
-            json.decodeFromString<SpotifyPlaybackResponse>(response.body).toSnapshot()
+            decodePlayback(response.body)
         }.mapFailure("无法读取 Spotify 当前播放")
 
     suspend fun resume(accessToken: String): Result<Unit> =
@@ -98,28 +98,29 @@ internal class SpotifyPlaybackClient(
             errorPrefix = "无法切换 Spotify 重复播放"
         )
 
+    internal fun decodePlayback(body: String): SpotifyPlaybackSnapshot? =
+        json.decodeFromString<SpotifyPlaybackResponse>(body).toSnapshot()
+
     private fun SpotifyPlaybackResponse.toSnapshot(): SpotifyPlaybackSnapshot? {
         val currentItem = item ?: return null
         val title = currentItem.name.trim().ifBlank { return null }
         val durationMs = currentItem.durationMs.coerceAtLeast(0)
         val durationSeconds = (durationMs / 1000L).toInt().coerceAtLeast(0)
-        val progress =
-            if (durationMs > 0L) {
-                progressMs.toFloat().coerceAtLeast(0f) / durationMs.toFloat()
-            } else {
-                0f
-            }
+        val progress = progressMs?.takeIf { durationMs > 0 && it >= 0 }
+            ?.let { (it.toFloat() / durationMs.toFloat()).coerceAtMost(1f) }
 
         return SpotifyPlaybackSnapshot(
             id = currentItem.uri ?: currentItem.id?.let { "spotify:$it" } ?: "spotify:$title",
             title = title,
             artist = currentItem.artistLabel(),
             durationSeconds = durationSeconds,
-            progress = progress.coerceIn(0f, 1f),
+            progress = progress,
             isPlaying = isPlaying,
             shuffleEnabled = shuffleState,
             repeatMode = repeatState.toSpotifyRepeatMode(),
-            volumePercent = device?.volumePercent?.coerceIn(0, 100),
+            restricted = device?.restricted == true,
+            volumePercent = device?.takeIf { it.supportsVolume && !it.restricted }
+                ?.volumePercent?.takeIf { it in 0..100 },
             deviceName = device?.name?.trim().orEmpty().ifBlank { null }
         )
     }
@@ -216,7 +217,8 @@ internal data class SpotifyPlaybackSnapshot(
     val title: String,
     val artist: String,
     val durationSeconds: Int,
-    val progress: Float,
+    val progress: Float?,
+    val restricted: Boolean,
     val isPlaying: Boolean,
     val shuffleEnabled: Boolean,
     val repeatMode: SpotifyRepeatMode,
@@ -238,7 +240,7 @@ internal class SpotifyApiException(
 @Serializable
 private data class SpotifyPlaybackResponse(
     @SerialName("is_playing") val isPlaying: Boolean = false,
-    @SerialName("progress_ms") val progressMs: Long = 0,
+    @SerialName("progress_ms") val progressMs: Long? = null,
     @SerialName("shuffle_state") val shuffleState: Boolean = false,
     @SerialName("repeat_state") val repeatState: String = "off",
     val item: SpotifyPlaybackItem? = null,
@@ -262,7 +264,9 @@ private data class SpotifyNamedEntity(
 @Serializable
 private data class SpotifyPlaybackDevice(
     val name: String? = null,
-    @SerialName("volume_percent") val volumePercent: Int? = null
+    @SerialName("volume_percent") val volumePercent: Int? = null,
+    @SerialName("supports_volume") val supportsVolume: Boolean = false,
+    @SerialName("is_restricted") val restricted: Boolean = false
 )
 
 private fun String.toSpotifyRepeatMode(): SpotifyRepeatMode =

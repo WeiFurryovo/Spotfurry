@@ -5,6 +5,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -16,7 +19,6 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackSnapshot
 import com.weifurry.spotfurry.data.spotify.SpotifyRepeatMode
 import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
-import com.weifurry.spotfurry.data.spotify.SpotifyWebPlaybackConfig
 import com.weifurry.spotfurry.presentation.navigation.AppleMusicScreen
 import com.weifurry.spotfurry.presentation.navigation.AppleMusicPairingScreen
 import com.weifurry.spotfurry.presentation.navigation.HomeScreen
@@ -24,7 +26,7 @@ import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
 import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
 import com.weifurry.spotfurry.presentation.navigation.QueueScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
-import com.weifurry.spotfurry.presentation.navigation.SpotifyWebPlaybackScreen
+import com.weifurry.spotfurry.presentation.navigation.SpotifyAccountScreen
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
@@ -34,18 +36,24 @@ import com.weifurry.spotfurry.presentation.routes.AppleMusicRoute
 import com.weifurry.spotfurry.presentation.routes.LibraryRoute
 import com.weifurry.spotfurry.presentation.routes.NowPlayingRoute
 import com.weifurry.spotfurry.presentation.routes.QueueRoute
-import com.weifurry.spotfurry.presentation.routes.SpotifyWebPlaybackRoute
+import com.weifurry.spotfurry.presentation.routes.SpotifyAccountRoute
 import com.weifurry.spotfurry.presentation.theme.SpotfurryTheme
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun SpotfurryApp() {
     val context = LocalContext.current
-    val appState = remember { SpotfurryState.preview() }
-    val backStack = rememberNavBackStack(HomeScreen)
-    val spotifyConfig = remember(context) { SpotifyWebPlaybackConfig.fromResources(context) }
     val spotifyTokenStore = remember(context) { SpotifyTokenStore(context) }
+    val appState = remember(spotifyTokenStore) {
+        SpotfurryState.preview().apply {
+            if (spotifyTokenStore.validAccessToken().isNotBlank()) openSpotifyRemote()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val backStack = rememberNavBackStack(HomeScreen)
     val spotifyPlaybackClient = remember { SpotifyPlaybackClient() }
     val coroutineScope = rememberCoroutineScope()
     val currentScreen = backStack.lastOrNull()
@@ -56,18 +64,16 @@ internal fun SpotfurryApp() {
         }
     }
 
-    fun currentSpotifyAccessToken(): String =
-        spotifyConfig.accessToken.ifBlank { spotifyTokenStore.validAccessToken() }
+    fun disconnectSpotify(title: String) {
+        spotifyTokenStore.clear()
+        appState.disconnectSpotify(title)
+    }
 
     fun applySpotifyPlaybackFailure(error: Throwable) {
         val apiException = error.spotifyApiException()
         when (apiException?.statusCode) {
             HTTP_UNAUTHORIZED -> {
-                spotifyTokenStore.clear()
-                appState.showSpotifyPlaybackNotice(
-                    title = "Spotify 登录已过期",
-                    detail = "请重新扫码登录"
-                )
+                disconnectSpotify("Spotify 登录已过期")
             }
 
             HTTP_FORBIDDEN -> {
@@ -87,21 +93,38 @@ internal fun SpotfurryApp() {
             else -> {
                 appState.showSpotifyPlaybackNotice(
                     title = "无法读取 Spotify",
-                    detail = error.message ?: "网络或 Spotify API 异常"
+                    detail = "请检查网络后重试"
                 )
             }
         }
     }
 
-    suspend fun refreshSpotifyPlayback(accessToken: String): Boolean {
+    suspend fun refreshSpotifyPlayback(generation: Int): Boolean {
+        if (!appState.acceptsSpotifyResult(generation)) return false
+        val accessToken = spotifyTokenStore.validAccessToken()
+        if (accessToken.isBlank()) {
+            disconnectSpotify("Spotify 登录已过期")
+            return false
+        }
+        val read = appState.beginSpotifyRead()
+        val result = spotifyPlaybackClient.currentPlayback(accessToken)
+        currentCoroutineContext().ensureActive()
+        if (!appState.acceptsSpotifyResult(generation, read)) return false
         var isPlaying = false
-        spotifyPlaybackClient
-            .currentPlayback(accessToken)
+        result
             .onSuccess { playback ->
                 if (playback == null) {
                     appState.showSpotifyPlaybackNotice(
                         title = "未检测到 Spotify 播放",
                         detail = "请先在 Spotify 里播放一首歌"
+                    )
+                    return@onSuccess
+                }
+
+                if (playback.restricted) {
+                    appState.showSpotifyPlaybackNotice(
+                        title = "当前设备不支持遥控",
+                        detail = "请在 Spotify 中切换播放设备"
                     )
                     return@onSuccess
                 }
@@ -131,20 +154,20 @@ internal fun SpotfurryApp() {
             return
         }
 
-        val accessToken = currentSpotifyAccessToken()
+        if (appState.isSpotifyNotice) return
+        val generation = appState.spotifyGeneration
+        val accessToken = spotifyTokenStore.validAccessToken()
         if (accessToken.isBlank()) {
-            appState.showSpotifyPlaybackNotice(
-                title = "Spotify 未登录",
-                detail = "请重新扫码登录"
-            )
+            disconnectSpotify("Spotify 登录已过期")
             return
         }
 
         coroutineScope.launch {
-            command(accessToken)
-                .onSuccess {
-                    refreshSpotifyPlayback(accessToken)
-                }
+            if (!appState.acceptsSpotifyResult(generation)) return@launch
+            val result = command(accessToken)
+            currentCoroutineContext().ensureActive()
+            if (!appState.acceptsSpotifyResult(generation)) return@launch
+            result.onSuccess { refreshSpotifyPlayback(generation) }
                 .onFailure(::applySpotifyPlaybackFailure)
         }
     }
@@ -178,7 +201,8 @@ internal fun SpotfurryApp() {
     }
 
     fun changeVolume(delta: Int) {
-        val targetVolume = (appState.volumePercent + delta).coerceIn(0, 100)
+        val currentVolume = appState.volumePercent ?: return
+        val targetVolume = (currentVolume + delta).coerceIn(0, 100)
         runSpotifyCommand(
             localAction = { appState.changeVolume(delta) },
             command = { accessToken ->
@@ -208,36 +232,33 @@ internal fun SpotfurryApp() {
     }
 
     val shouldAdvancePreview = currentScreen == HomeScreen && !appState.isSpotifyPlayback
-    LaunchedEffect(appState.isPlaying, appState.currentTrack.id, shouldAdvancePreview) {
-        while (appState.isPlaying && shouldAdvancePreview) {
-            delay(1_000)
-            appState.advancePreviewBySeconds(1)
+    LaunchedEffect(lifecycle, appState.isPlaying, appState.currentTrack.id, shouldAdvancePreview) {
+        if (!shouldAdvancePreview || !appState.isPlaying) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (appState.isPlaying && !appState.isSpotifyPlayback) {
+                delay(1_000)
+                appState.advancePreviewBySeconds(1)
+            }
         }
     }
 
-    LaunchedEffect(spotifyConfig.accessToken) {
-        while (true) {
-            val accessToken = currentSpotifyAccessToken()
-            if (accessToken.isBlank()) {
-                delay(SPOTIFY_IDLE_POLL_INTERVAL_MS)
-                continue
+    val generation = appState.spotifyGeneration
+    val pollSpotify = appState.shouldPollSpotify &&
+        (currentScreen == HomeScreen || currentScreen == NowPlayingScreen || currentScreen == QueueScreen)
+    LaunchedEffect(lifecycle, generation, pollSpotify) {
+        if (!pollSpotify) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (appState.acceptsSpotifyResult(generation)) {
+                val playing = refreshSpotifyPlayback(generation)
+                delay(if (playing) SPOTIFY_ACTIVE_POLL_INTERVAL_MS else SPOTIFY_IDLE_POLL_INTERVAL_MS)
             }
-
-            val isPlaying = refreshSpotifyPlayback(accessToken)
-            delay(
-                if (isPlaying) {
-                    SPOTIFY_ACTIVE_POLL_INTERVAL_MS
-                } else {
-                    SPOTIFY_IDLE_POLL_INTERVAL_MS
-                }
-            )
         }
     }
 
     SpotfurryTheme {
         AppScaffold {
             val entryProvider =
-                remember(appState) {
+                remember(appState, backStack) {
                     entryProvider<NavKey> {
                         entry<HomeScreen> {
                             HomeRoute(
@@ -270,8 +291,8 @@ internal fun SpotfurryApp() {
                                 state = appState,
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
-                                onOpenSpotifyWebPlayback = {
-                                    navigateTo(SpotifyWebPlaybackScreen)
+                                onOpenSpotifyAccount = {
+                                    navigateTo(SpotifyAccountScreen)
                                 },
                                 onQueueLoaded = { playlist ->
                                     appState.loadPlaylist(playlist)
@@ -284,7 +305,7 @@ internal fun SpotfurryApp() {
                                 state = appState,
                                 onSkipNext = ::skipNext,
                                 onSelectTrack = { track ->
-                                    appState.playTrack(track)
+                                    appState.selectQueueItem(track)
                                     navigateTo(NowPlayingScreen)
                                 }
                             )
@@ -304,10 +325,24 @@ internal fun SpotfurryApp() {
                                 }
                             )
                         }
-                        entry<SpotifyWebPlaybackScreen> {
-                            SpotifyWebPlaybackRoute(
+                        entry<SpotifyAccountScreen> {
+                            SpotifyAccountRoute(
+                                tokenStore = spotifyTokenStore,
+                                onUseRemote = {
+                                    if (backStack.lastOrNull() == SpotifyAccountScreen) {
+                                        appState.openSpotifyRemote()
+                                        backStack.removeLastOrNull()
+                                        navigateTo(NowPlayingScreen)
+                                    }
+                                },
+                                onDisconnect = {
+                                    if (backStack.lastOrNull() == SpotifyAccountScreen) {
+                                        disconnectSpotify("Spotify 已退出")
+                                        backStack.removeLastOrNull()
+                                    }
+                                },
                                 onBack = {
-                                    if (backStack.size > 1) {
+                                    if (backStack.lastOrNull() == SpotifyAccountScreen && backStack.size > 1) {
                                         backStack.removeLastOrNull()
                                     }
                                 }

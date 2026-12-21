@@ -30,11 +30,13 @@ internal fun QueueRoute(
     ScreenScaffold(
         scrollState = listState,
         edgeButton = {
-            EdgeButton(
-                onClick = onSkipNext,
-                buttonSize = EdgeButtonSize.ExtraSmall
-            ) {
-                Text("跳过")
+            if (!state.isSpotifyNotice) {
+                EdgeButton(
+                    onClick = onSkipNext,
+                    buttonSize = EdgeButtonSize.ExtraSmall
+                ) {
+                    Text("跳过")
+                }
             }
         }
     ) { contentPadding ->
@@ -53,7 +55,7 @@ internal fun QueueRoute(
                             ),
                     transformation = surfaceTransformation(transformationSpec)
                 ) {
-                    Text("播放队列")
+                    Text(if (state.isSpotifyPlayback) "Spotify 遥控" else "演示队列")
                 }
             }
             state.queue.forEach { track ->
@@ -61,10 +63,11 @@ internal fun QueueRoute(
                     TrackCard(
                         title = track.title,
                         body =
-                            if (track.id == state.currentTrack.id) {
-                                "${track.artist}  ${track.durationLabel}\n正在播放"
-                            } else {
-                                "${track.artist}  ${track.durationLabel}"
+                            when {
+                                state.isSpotifyNotice -> track.artist
+                                track.id == state.currentTrack.id ->
+                                    "${track.artist}  ${track.durationLabel}\n${state.playbackLabel}"
+                                else -> "${track.artist}  ${track.durationLabel}"
                             },
                         onClick = { onSelectTrack(track) },
                         transformationSpec = transformationSpec
