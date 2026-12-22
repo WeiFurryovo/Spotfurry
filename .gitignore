@@ -13,3 +13,5 @@ app/signing/*.jks
 app/signing/*.p12
 workers/spotify-auth-worker/wrangler.toml
 workers/spotify-auth-worker/.wrangler/
+rust/spotfurry_librespot/target/
+app/src/main/jniLibs/

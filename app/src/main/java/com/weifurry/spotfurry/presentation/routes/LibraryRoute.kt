@@ -25,6 +25,7 @@ internal fun LibraryRoute(
     onOpenAppleMusic: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenSpotifyNative: () -> Unit,
     onOpenLocalAudio: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit
 ) {
@@ -65,6 +66,14 @@ internal fun LibraryRoute(
                     title = "Spotify 音乐库",
                     body = "我的歌单 · 已喜欢的歌曲",
                     onClick = onOpenSpotifyLibrary,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "spotify-native") {
+                TrackCard(
+                    title = "Spotify 本机播放",
+                    body = "独立全曲播放 · 无 WebView / 免代理",
+                    onClick = onOpenSpotifyNative,
                     transformationSpec = transformationSpec
                 )
             }

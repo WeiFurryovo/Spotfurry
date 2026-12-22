@@ -51,6 +51,7 @@ import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
 import com.weifurry.spotfurry.presentation.components.ActionRowButton
 import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.spotifynative.NativeTrackItem
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -75,7 +76,8 @@ internal fun SpotifyLibraryRoute(
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
     onAccount: () -> Unit,
-    onPlayRemote: suspend (String, () -> Boolean) -> Unit
+    onPlayRemote: suspend (String, () -> Boolean) -> Unit,
+    onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -159,6 +161,47 @@ internal fun SpotifyLibraryRoute(
                         TrackCard(song.name, song.artists.ifBlank { "Spotify" }, transformationSpec = spec)
                     }
                     val uri = song.remoteUri
+                    if (uri != null) {
+                        item(key = "native") {
+                            ActionRowButton(
+                                label = "在手表本机播放",
+                                detail = "独立全曲播放 · 需直连蓝牙耳机",
+                                onClick = {
+                                    if (current()) {
+                                        val pageSongs =
+                                            window.page
+                                                ?.entries
+                                                ?.filterIsInstance<SpotifyLibrarySong>()
+                                                ?.mapNotNull { entry ->
+                                                    entry.remoteUri?.let { entryUri ->
+                                                        NativeTrackItem(
+                                                            uri = entryUri,
+                                                            title = entry.name,
+                                                            artist = entry.artists.ifBlank { "Spotify" }
+                                                        )
+                                                    }
+                                                }
+                                                .orEmpty()
+                                        val queue =
+                                            if (pageSongs.any { it.uri == uri }) {
+                                                pageSongs
+                                            } else {
+                                                listOf(
+                                                    NativeTrackItem(
+                                                        uri = uri,
+                                                        title = song.name,
+                                                        artist = song.artists.ifBlank { "Spotify" }
+                                                    )
+                                                )
+                                            }
+                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
+                                        onPlayNative(queue, index)
+                                    }
+                                },
+                                transformationSpec = spec
+                            )
+                        }
+                    }
                     item(key = "remote") {
                         if (uri == null) {
                             TrackCard("暂不可播放", "请在 Spotify 中查看", transformationSpec = spec)
