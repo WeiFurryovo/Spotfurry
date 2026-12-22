@@ -34,6 +34,8 @@ import com.weifurry.spotfurry.presentation.navigation.AppleMusicScreen
 import com.weifurry.spotfurry.presentation.navigation.AppleMusicPairingScreen
 import com.weifurry.spotfurry.presentation.navigation.HomeScreen
 import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
+import com.weifurry.spotfurry.presentation.navigation.LocalAudioScreen
+import com.weifurry.spotfurry.presentation.routes.LocalAudioRoute
 import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
 import com.weifurry.spotfurry.presentation.navigation.QueueScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
@@ -267,6 +269,7 @@ internal fun SpotfurryApp() {
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
+                                onOpenLocalAudio = { navigateTo(LocalAudioScreen) },
                                 onOpenSpotifyAccount = {
                                     navigateTo(SpotifyAccountScreen)
                                 },
@@ -275,6 +278,9 @@ internal fun SpotfurryApp() {
                                     navigateTo(NowPlayingScreen)
                                 }
                             )
+                        }
+                        entry<LocalAudioScreen> {
+                            LocalAudioRoute(onBack = { backStack.backFrom(LocalAudioScreen) })
                         }
                         entry<QueueScreen> {
                             QueueRoute(

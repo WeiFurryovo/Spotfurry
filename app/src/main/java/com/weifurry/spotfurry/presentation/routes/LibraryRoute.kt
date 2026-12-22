@@ -25,6 +25,7 @@ internal fun LibraryRoute(
     onOpenAppleMusic: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenLocalAudio: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit
 ) {
     val listState = rememberTransformingLazyColumnState()
@@ -72,6 +73,14 @@ internal fun LibraryRoute(
                     title = "Spotify 遥控与账号",
                     body = "扫码登录、授权状态与设备遥控",
                     onClick = onOpenSpotifyAccount,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "local-audio") {
+                TrackCard(
+                    title = "手表本地试听",
+                    body = "两段离线样音 · 非 Spotify",
+                    onClick = onOpenLocalAudio,
                     transformationSpec = transformationSpec
                 )
             }
