@@ -157,6 +157,10 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 - **新版授权**：配对服务支持 PKCE 时，手表直接向 Spotify 换取令牌，用 Android Keystore 保护本地存储。需要发请求且令牌临近过期时按需续期；收到 401 最多刷新后重试一次。授权失效仍需扫码。
 - **旧版兼容**：旧配对服务只支持用户明确选择的短期登录，不能把旧令牌自动升级为可续期登录。服务升级后重新授权一次，再确认账号页显示「自动续期已启用」及音乐库权限。
 
+**配对诊断 V3**：手机「授权已提交」表示配对服务已经收到授权码，不代表手表已登录。`T-LINK`、`T-SEND`、`T-HEAD`、`T-BODY` 分别对应连接 Spotify、发送表单、等待响应头和读取响应体；`T-HTTP` 表示服务返回的状态码，`P3-STORE` 表示手表安全存储失败。只反馈固定诊断标识，不要分享二维码、配对链接或授权信息。
+
+遇到手表直连 Spotify 登录服务的网络故障时，可在没有可续期登录的情况下手动选择「尝试短期登录」。这会用新的二维码，由配对服务代换令牌，仅适用于可信的自建配对服务，无法自动续期。不会重用失败的授权码，也不代理音乐库或播放请求。右侧刷新按钮默认恢复 PKCE。
+
 本应用只依赖原有 `SpotfurryAuth` 做扫码授权，未增加音频代理。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
 
 [Wear OS 播放迁移评估及验收清单](docs/wear-playback-review.md)

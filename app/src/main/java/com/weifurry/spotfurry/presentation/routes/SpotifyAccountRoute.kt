@@ -46,7 +46,8 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.SpotifyPkce
-import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.data.spotify.loginHint
+import com.weifurry.spotfurry.data.spotify.offerShortLogin
 import com.weifurry.spotfurry.data.spotify.acceptPairing
 import com.weifurry.spotfurry.data.spotify.canRetryStatus
 import com.weifurry.spotfurry.data.spotify.isValidPairingBackend
@@ -125,8 +126,12 @@ private fun SpotifyPairingRoute(
     val client = remember { SpotifyPairingClient() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var attempt by remember { mutableIntStateOf(0) }
-    val pkce = remember(attempt) { SpotifyPkce() }
-    var legacyConfirmed by remember(attempt) { mutableStateOf(false) }
+    var shortAttempt by remember { mutableIntStateOf(-1) }
+    val shortLogin = shortAttempt == attempt
+    val pkce = remember(attempt) { if (shortLogin) null else SpotifyPkce() }
+    var legacyConfirmed by remember(attempt) { mutableStateOf(shortLogin) }
+    var offerShort by remember(attempt) { mutableStateOf(false) }
+    var confirmShort by remember(attempt) { mutableStateOf(false) }
     var exchanging by remember(attempt) { mutableStateOf(false) }
     var session by remember(attempt) { mutableStateOf<SpotifyPairingStartResponse?>(null) }
     var error by remember(attempt) { mutableStateOf<String?>(null) }
@@ -160,7 +165,11 @@ private fun SpotifyPairingRoute(
         }
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         if (!current()) return@LaunchedEffect
-        val result = client.startPairing(config.authBaseUrl, pkce.challenge)
+        if (shortLogin && !account.canStartShortLogin()) {
+            error = "已保护原有登录，请使用自动续期登录"
+            return@LaunchedEffect
+        }
+        val result = client.startPairing(config.authBaseUrl, pkce?.challenge)
         currentCoroutineContext().ensureActive()
         if (!current()) return@LaunchedEffect
         val created = result.getOrElse {
@@ -172,27 +181,33 @@ private fun SpotifyPairingRoute(
             error = "会话无效 · S2\n$it"
             return@LaunchedEffect
         }
+        if (shortLogin && created.pkce) {
+            error = "S2 · 登录方式不匹配，请刷新"
+            return@LaunchedEffect
+        }
         session = created
     }
 
     val waitingLegacy = session?.pkce == false && !legacyConfirmed && current()
     val pending = session?.takeIf { current() && !exchanging }
-    // Code delivery is one-shot. Keep the exchange separate from the background-paused
-    // polling effect: a returned code must not be polled for a second time.
+    // Code delivery is one-shot. Hand off to the exchange before scheduling any more polls.
     var handedOff by remember(attempt) {
         mutableStateOf<com.weifurry.spotfurry.data.spotify.SpotifyPairingStatusResponse?>(null)
     }
     val reply = handedOff
     if (reply != null) {
         LaunchedEffect(id, reply) {
-            val outcome = account.acceptPairing(reply, session?.pkce == true, pkce.verifier, legacyConfirmed)
+            val withPkce = session?.pkce == true
+            val outcome = account.acceptPairing(reply, withPkce, pkce?.verifier.orEmpty(), legacyConfirmed)
             currentCoroutineContext().ensureActive()
             if (!current()) return@LaunchedEffect
             handedOff = null
             session = null
             exchanging = false
             if (outcome.isFailure) {
-                error = outcome.exceptionOrNull()!!.spotifyHint()
+                val failure = outcome.exceptionOrNull()!!
+                offerShort = withPkce && account.offerShortLogin(failure)
+                error = failure.loginHint()
             } else {
                 completed = true
                 onAuthorized()
@@ -215,74 +230,95 @@ private fun SpotifyPairingRoute(
         }
         LaunchedEffect(config, lifecycle, id, pending, waitingLegacy) {
             if (waitingLegacy) return@LaunchedEffect
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                var failures = 0
-                while (isPending()) {
-                    val remaining = pending.expiresAt - System.currentTimeMillis()
-                    if (remaining <= 0) {
-                        error = "二维码已过期，请刷新"
-                        session = null
-                        break
-                    }
-                    val interval = pending.pollAfterMs.coerceAtLeast(1_000).toLong()
-                    delay(minOf(interval * (1 + failures), remaining))
-                    if (!isPending()) break
-                    if (System.currentTimeMillis() >= pending.expiresAt) continue
-                    val result = client.checkStatus(config.authBaseUrl, pending.sessionId, pending.watchSecret)
-                    currentCoroutineContext().ensureActive()
-                    if (!isPending()) break
-                    val failure = result.exceptionOrNull()
-                    if (failure != null) {
-                        if (failure.canRetryStatus() && failures < 2) {
-                            failures++
-                            warning = "网络波动 · 重试 $failures/2"
-                            continue
-                        }
-                        error = "查询失败 · P1\n${failure.pairingHint()}"
-                        checkBackend = failure.needsHealthCheck()
-                        session = null
-                        break
-                    }
-                    warning = null
-                    failures = 0
-                    val status = result.getOrThrow()
-                    val deadline = minOf(pending.expiresAt, status.expiresAt ?: pending.expiresAt)
-                    when {
-                        deadline <= System.currentTimeMillis() || status.status == "expired" ->
-                            error = "二维码已过期，请刷新"
-                        !status.error.isNullOrBlank() -> error = "P2 · 配对失败，请刷新"
-                        status.status == "pending" -> {
-                            if (deadline < pending.expiresAt) session = pending.copy(expiresAt = deadline)
-                            continue
-                        }
-                        status.status == "authorized" -> {
-                            exchanging = true
-                            handedOff = status
-                            break
-                        }
-                        else -> error = "P2 · 配对状态异常，请刷新"
-                    }
+            // Pause new polls, not the in-flight response. The server only hands
+            // out a code once, so losing it on a brief screen-off breaks login.
+            var failures = 0
+            while (isPending()) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                if (!isPending()) break
+                val remaining = pending.expiresAt - System.currentTimeMillis()
+                if (remaining <= 0) {
+                    error = "P2 · 等待超时，请核对表上时间"
                     session = null
                     break
                 }
+                val interval = pending.pollAfterMs.coerceAtLeast(1_000).toLong()
+                delay(minOf(interval * (1 + failures), remaining))
+                if (!isPending()) break
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
+                if (System.currentTimeMillis() >= pending.expiresAt) continue
+                val result = client.checkStatus(config.authBaseUrl, pending.sessionId, pending.watchSecret)
+                currentCoroutineContext().ensureActive()
+                if (!isPending()) break
+                val failure = result.exceptionOrNull()
+                if (failure != null) {
+                    if (failure.canRetryStatus() && failures < 2) {
+                        failures++
+                        warning = "网络波动 · 重试 $failures/2"
+                        continue
+                    }
+                    error = "查询失败 · P1\n${failure.pairingHint()}"
+                    checkBackend = failure.needsHealthCheck()
+                    session = null
+                    break
+                }
+                warning = null
+                failures = 0
+                val status = result.getOrThrow()
+                val deadline = minOf(pending.expiresAt, status.expiresAt ?: pending.expiresAt)
+                when {
+                    status.status == "expired" -> error = "P2 · 配对已失效或已领取"
+                    deadline <= System.currentTimeMillis() -> error = "P2 · 等待超时，请核对表上时间"
+                    status.status == "failed" && status.error == "L502" ->
+                        error = "L502 · 短期登录失败，请刷新"
+                    !status.error.isNullOrBlank() -> error = "P2 · 配对失败，请刷新"
+                    status.status == "pending" -> {
+                        if (deadline < pending.expiresAt) session = pending.copy(expiresAt = deadline)
+                        continue
+                    }
+                    status.status == "authorized" -> {
+                        exchanging = true
+                        handedOff = status
+                        break
+                    }
+                    else -> error = "P2 · 配对状态异常，请刷新"
+                }
+                session = null
+                break
             }
         }
     }
     if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED) || completed) return
     val qrSize = (diameter - 124).coerceIn(78, 124).dp
     val visible = pending?.takeIf { it.expiresAt > System.currentTimeMillis() }
+    val scrollState = androidx.compose.runtime.key(id, confirmShort, error != null) { rememberScrollState() }
     Column(
-        modifier = Modifier.fillMaxWidth(0.82f).verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth(0.82f).verticalScroll(scrollState).padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Caption(if (error == null) "手机扫码" else "配对诊断 V2", emphasis = true)
-        if (exchanging) {
-            Caption("正在完成授权…")
+        Caption(when {
+            confirmShort -> "短期登录"
+            error != null -> "配对诊断 V3"
+            exchanging -> "完成授权"
+            visible?.pkce == false -> "短期登录"
+            else -> "手机扫码"
+        }, emphasis = true)
+        if (confirmShort) {
+            Caption("将由配对服务换取临时令牌，不能自动续期。仅在信任该服务时使用。")
+            AccountButton("确认并生成新码") {
+                if (id == attempt && !completed && confirmShort && offerShort) {
+                    shortAttempt = id + 1
+                    attempt++
+                }
+            }
+            AccountButton("取消") { confirmShort = false }
+        } else if (exchanging) {
+            Caption(if (session?.pkce == true) "手表正在连接 Spotify…" else "正在保存登录…")
         } else if (waitingLegacy) {
             Caption("旧版配对服务，仅支持短期登录，可能无法读取歌单。")
-            if (account.canRefresh()) {
-                Caption("已保留可续期登录，请先升级配对服务。")
+            if (!account.canStartShortLogin()) {
+                Caption("已保护原有登录，请使用自动续期登录。")
             } else {
                 AccountButton("使用短期登录") { legacyConfirmed = true }
             }
@@ -295,11 +331,15 @@ private fun SpotifyPairingRoute(
             Caption(error ?: "正在创建二维码…")
             if (checkBackend) {
                 Caption(health?.let { "GET · $it" } ?: "检测连接中…", emphasis = true)
+            } else if (offerShort) {
+                AccountButton("尝试短期登录") {
+                    if (id == attempt && !completed) confirmShort = true
+                }
             } else if (error != null) {
                 Caption("点右侧按钮刷新")
             }
         }
-        if (!exchanging) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!exchanging && !confirmShort) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SmallIconBubble(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = { completed = true; onBack() },
@@ -310,7 +350,12 @@ private fun SpotifyPairingRoute(
             if (!exchanging && (error != null || pending != null)) {
                 SmallIconBubble(
                     icon = Icons.Filled.Refresh,
-                    onClick = { if (!completed && id == attempt) attempt++ },
+                    onClick = {
+                        if (!completed && id == attempt && !exchanging) {
+                            shortAttempt = -1
+                            attempt++
+                        }
+                    },
                     contentDescription = "刷新 Spotify 二维码",
                     size = 36.dp,
                     iconSize = 17.dp

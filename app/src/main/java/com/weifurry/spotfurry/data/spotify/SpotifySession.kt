@@ -9,7 +9,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
-internal class SpotifySessionException(val reason: String) : IllegalStateException(reason)
+internal class SpotifySessionException(
+    val reason: String,
+    val tokenIssue: SpotifyTokenIssue? = null
+) : IllegalStateException(reason)
 
 @Serializable
 internal class SpotifyTokens(
@@ -58,6 +61,13 @@ internal class SpotifySession(
 
     fun canRefresh(): Boolean = snapshot()?.renewable() == true
 
+    // Treat unreadable storage as unknown, not as permission to overwrite it.
+    fun canStartShortLogin(): Boolean = try {
+        synchronized(state) { loadLocked()?.renewable() != true }
+    } catch (_: SpotifySessionException) {
+        false
+    }
+
     fun grantedScopes(): Set<String>? = snapshot()?.scopes?.toSet()
 
     fun clear() = synchronized(state) {
@@ -65,7 +75,12 @@ internal class SpotifySession(
         replaceAccountLocked(null)
     }
 
-    suspend fun acceptLegacy(accessToken: String, expiresIn: Int, scope: String?): Result<Unit> = login {
+    suspend fun acceptLegacy(
+        accessToken: String,
+        expiresIn: Int,
+        scope: String?,
+        protectRenewable: Boolean = false
+    ): Result<Unit> = login(protectRenewable) {
         if (!accessToken.isToken() || expiresIn <= 0) throw SpotifySessionException("OAUTH")
         // The old pairing service used an empty string when Spotify omitted scope.
         SpotifyTokens(accessToken, nowMillis() + expiresIn * 1000L, scopes = scope?.takeIf { it.isNotBlank() }?.scopes())
@@ -80,13 +95,18 @@ internal class SpotifySession(
         oauth.exchange(authorizationCode, clientId, redirectUri, verifier).tokens(clientId)
     }
 
-    private suspend fun login(obtain: suspend () -> SpotifyTokens): Result<Unit> = sessionResult {
+    private suspend fun login(
+        protectRenewable: Boolean = false,
+        obtain: suspend () -> SpotifyTokens
+    ): Result<Unit> = sessionResult {
         val attempt = synchronized(state) { ++state.loginAttempt }
         withContext(dispatcher) {
             val tokens = obtain()
             currentCoroutineContext().ensureActive()
             synchronized(state) {
-                if (state.loginAttempt != attempt) throw SpotifySessionException("CHANGED")
+                if (state.loginAttempt != attempt || (protectRenewable && loadLocked()?.renewable() == true)) {
+                    throw SpotifySessionException("CHANGED")
+                }
                 replaceAccountLocked(tokens)
             }
         }

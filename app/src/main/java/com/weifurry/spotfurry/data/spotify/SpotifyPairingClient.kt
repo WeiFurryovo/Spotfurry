@@ -251,10 +251,10 @@ internal suspend fun SpotifySession.acceptPairing(
         if (reply.accessToken != null || !code.isToken() || !id.isToken() || !isValidPairingBackend(redirect)) return invalid()
         return acceptCode(code, id, redirect, verifier)
     }
-    if (!allowLegacy || canRefresh() || reply.authorizationCode != null || reply.clientId != null ||
+    if (!allowLegacy || !canStartShortLogin() || reply.authorizationCode != null || reply.clientId != null ||
         reply.redirectUri != null || reply.tokenType?.equals("Bearer", ignoreCase = true) == false
     ) return invalid()
     val seconds = reply.expiresIn ?: 3600
     if (seconds <= 60) return invalid()
-    return acceptLegacy(reply.accessToken ?: return invalid(), seconds, reply.scope)
+    return acceptLegacy(reply.accessToken ?: return invalid(), seconds, reply.scope, protectRenewable = true)
 }

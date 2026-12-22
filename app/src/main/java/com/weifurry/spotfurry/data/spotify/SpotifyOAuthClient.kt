@@ -1,7 +1,9 @@
 package com.weifurry.spotfurry.data.spotify
 
+import com.weifurry.spotfurry.data.auth.PairingStep
 import java.io.IOException
 import java.io.InputStream
+import java.net.ProtocolException
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -70,59 +72,90 @@ internal class SpotifyOAuthClient(
     private suspend fun request(vararg fields: Pair<String, String>, refreshing: Boolean): SpotifyGrant {
         try {
             val form = fields.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, "UTF-8")}" }
-            val response = post(form.toByteArray(Charsets.UTF_8))
-            when (response.status) {
-                200 -> Unit
-                429 -> throw SpotifySessionException("RATE_LIMIT")
-                408, in 500..599 -> throw SpotifySessionException("NETWORK")
-                400 -> {
-                    // A rejected *code* must never invalidate the user's previous login.
-                    if (refreshing && json.decodeFromString<OAuthError>(response.body).error == "invalid_grant") {
-                        throw SpotifySessionException("EXPIRED")
+            val bytes = form.toByteArray(Charsets.UTF_8)
+            val response = try { post(bytes) } finally { bytes.fill(0) }
+            val status = response.status
+            if (status != 200) {
+                val issue = SpotifyTokenIssue.http(status)
+                when (status) {
+                    429 -> throw SpotifySessionException("RATE_LIMIT", issue)
+                    408, in 500..599 -> throw SpotifySessionException("NETWORK", issue)
+                    400 -> {
+                        val rejected = try {
+                            json.decodeFromString<OAuthError>(response.body).error == "invalid_grant"
+                        } catch (_: IllegalArgumentException) { false }
+                        // A rejected *code* must never invalidate the user's previous login.
+                        if (rejected && refreshing) throw SpotifySessionException("EXPIRED")
+                        if (rejected) throw SpotifySessionException("OAUTH", SpotifyTokenIssue.rejectedCode)
                     }
-                    throw SpotifySessionException("OAUTH")
                 }
-                else -> throw SpotifySessionException("OAUTH")
+                throw SpotifySessionException("OAUTH", issue)
             }
             val grant = json.decodeFromString<SpotifyGrant>(response.body)
             if (!grant.tokenType.equals("Bearer", ignoreCase = true) || grant.expiresIn <= 0 ||
                 !grant.accessToken.isToken() || (!refreshing && grant.refreshToken == null) ||
                 grant.refreshToken?.isToken() == false
-            ) throw SpotifySessionException("OAUTH")
+            ) throw SpotifySessionException("OAUTH", SpotifyTokenIssue.invalidResponse)
             return grant
         } catch (e: CancellationException) {
             throw e
         } catch (e: SpotifySessionException) {
             throw e
-        } catch (_: IOException) {
-            throw SpotifySessionException("NETWORK")
+        } catch (e: IOException) {
+            throw SpotifySessionException("NETWORK", SpotifyTokenIssue.io(PairingStep.SEND, e))
         } catch (_: Exception) {
             // Decoder exceptions can include the entire response. Don't chain or log them.
-            throw SpotifySessionException("OAUTH")
+            throw SpotifySessionException("OAUTH", SpotifyTokenIssue.invalidResponse)
         }
     }
 }
 
 internal fun String.isToken(): Boolean = isNotEmpty() && all { it in '!'..'~' }
 
-private fun postToken(form: ByteArray): SpotifyOAuthResponse {
-    val connection = URL("https://accounts.spotify.com/api/token").openConnection() as HttpsURLConnection
+private inline fun <T> tokenStep(step: PairingStep, action: () -> T): T = try {
+    action()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: SpotifySessionException) {
+    throw e
+} catch (e: IOException) {
+    throw SpotifySessionException("NETWORK", SpotifyTokenIssue.io(step, e))
+} catch (_: Exception) {
+    throw SpotifySessionException("OAUTH", SpotifyTokenIssue.local)
+}
+
+// No redirects, proxy fallback or automatic replay of a one-use authorization code.
+internal fun postToken(
+    form: ByteArray,
+    open: () -> HttpsURLConnection = {
+        URL("https://accounts.spotify.com/api/token").openConnection() as HttpsURLConnection
+    }
+): SpotifyOAuthResponse {
+    val connection = tokenStep(PairingStep.LINK, open)
     try {
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 10_000
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.setFixedLengthStreamingMode(form.size)
-        connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-        connection.setRequestProperty("Accept", "application/json")
-        connection.outputStream.use { it.write(form) }
-        val status = connection.responseCode
-        val body = when (status) {
-            200 -> connection.inputStream.readBody()
-            400 -> connection.errorStream?.readBody().orEmpty()
-            else -> ""
+        tokenStep(PairingStep.LINK) {
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(form.size)
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", "Spotfurry/0.1.0 (Wear OS)")
+            connection.connect()
+        }
+        tokenStep(PairingStep.SEND) { connection.outputStream.use { it.write(form) } }
+        val status = tokenStep(PairingStep.HEAD) {
+            connection.responseCode.also { if (it !in 100..599) throw ProtocolException("No status") }
+        }
+        val body = tokenStep(PairingStep.BODY) {
+            when (status) {
+                200 -> connection.inputStream.readBody()
+                400 -> connection.errorStream?.readBody().orEmpty()
+                else -> ""
+            }
         }
         return SpotifyOAuthResponse(status, body)
     } finally {
@@ -138,5 +171,5 @@ private fun InputStream.readBody(): String = bufferedReader(Charsets.UTF_8).use 
         if (n == -1) return@use String(text, 0, used)
         used += n
     }
-    throw SpotifySessionException("OAUTH")
+    throw SpotifySessionException("OAUTH", SpotifyTokenIssue.invalidResponse)
 }
