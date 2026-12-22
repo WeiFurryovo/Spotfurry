@@ -1,0 +1,527 @@
+package com.weifurry.spotfurry.audio
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.weifurry.spotfurry.R
+import com.weifurry.spotfurry.presentation.MainActivity
+
+/**
+ * Single-owner foreground playback service for offline watch audio samples.
+ * Holds one [ExoPlayer] and one [MediaSession]; UI routes bind via MediaController
+ * and never construct or restart players on lifecycle changes.
+ */
+@OptIn(UnstableApi::class)
+class LocalAudioService : MediaSessionService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var audioManager: AudioManager
+    private var exoPlayer: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private var engine: LocalTrialEngine? = null
+    private var internalMutation = false
+    private var pendingTimeout: Runnable? = null
+    private var noisyReceiverRegistered = false
+    private var deviceCallbackRegistered = false
+
+    private val noisyReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    mainHandler.post { engine?.onOutputDisconnected() }
+                }
+            }
+        }
+
+    private val audioDeviceCallback =
+        object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                if (!hasSafeHeadphoneOutput()) {
+                    engine?.onOutputDisconnected()
+                }
+            }
+        }
+
+    override fun onCreate() {
+        super.onCreate()
+        audioManager = getSystemService(AudioManager::class.java)
+
+        val audioAttributes =
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
+
+        val player =
+            ExoPlayer.Builder(this)
+                .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .build()
+        exoPlayer = player
+
+        val backend =
+            object : LocalTrialBackend {
+                override fun hasSafeOutput(): Boolean = hasSafeHeadphoneOutput()
+
+                override fun prepareAndPlay(index: Int) {
+                    mutatePlayer {
+                        player.stop()
+                        player.clearMediaItems()
+                        player.setMediaItem(buildSampleMediaItem(index))
+                        player.prepare()
+                        player.playWhenReady = true
+                    }
+                }
+
+                override fun pause() {
+                    mutatePlayer {
+                        player.playWhenReady = false
+                    }
+                }
+
+                override fun resume(): ResumeOutcome {
+                    var rePreparing = false
+                    mutatePlayer {
+                        if (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
+                            val idx = engine?.snapshot?.index ?: 0
+                            player.setMediaItem(buildSampleMediaItem(idx))
+                            player.prepare()
+                            rePreparing = true
+                        }
+                        player.playWhenReady = true
+                    }
+                    if (!player.playWhenReady ||
+                        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    ) {
+                        mutatePlayer { player.playWhenReady = false }
+                        return ResumeOutcome.STAY_PAUSED
+                    }
+                    return if (rePreparing || player.playbackState != Player.STATE_READY) {
+                        ResumeOutcome.PREPARING
+                    } else {
+                        ResumeOutcome.PLAYING
+                    }
+                }
+
+                override fun stopAndReleaseSession() {
+                    mutatePlayer {
+                        player.playWhenReady = false
+                        player.stop()
+                        player.clearMediaItems()
+                    }
+                    ServiceCompat.stopForeground(this@LocalAudioService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+
+                override fun currentPositionMs(): Long = player.currentPosition.coerceAtLeast(0L)
+
+                override fun durationMs(): Long {
+                    val duration = player.duration
+                    return if (duration == C.TIME_UNSET || duration < 0L) 0L else duration
+                }
+            }
+
+        val timer =
+            object : LocalTrialTimer {
+                override fun schedule(delayMs: Long, token: Int) {
+                    cancel()
+                    val task = Runnable {
+                        pendingTimeout = null
+                        engine?.onTimeout(token)
+                    }
+                    pendingTimeout = task
+                    mainHandler.postDelayed(task, delayMs)
+                }
+
+                override fun cancel() {
+                    pendingTimeout?.let(mainHandler::removeCallbacks)
+                    pendingTimeout = null
+                }
+            }
+
+        val coordinator =
+            LocalTrialEngine(
+                backend = backend,
+                timer = timer,
+                onSnapshotChanged = ::publishSnapshot
+            )
+        engine = coordinator
+
+        player.addListener(
+            object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (internalMutation) return
+                    if (isPlaying) {
+                        coordinator.onPlaybackReady(isPlaying = true)
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            if (!internalMutation && player.isPlaying) {
+                                coordinator.onPlaybackReady(isPlaying = true)
+                            }
+                        }
+                        Player.STATE_ENDED -> {
+                            coordinator.onTrackEnded()
+                        }
+                        Player.STATE_IDLE -> {
+                            if (!internalMutation && coordinator.snapshot.active) {
+                                coordinator.onExternalStop()
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady) {
+                        when (reason) {
+                            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ->
+                                coordinator.onOutputDisconnected()
+                            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ->
+                                coordinator.onAudioFocusLost()
+                            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+                            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ->
+                                if (!internalMutation) coordinator.onExternalPause()
+                            else -> Unit
+                        }
+                    } else if (!internalMutation && player.playbackState == Player.STATE_READY) {
+                        coordinator.onPlaybackReady(isPlaying = true)
+                    }
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                        // Explicitly pause so playback does not auto-resume unexpectedly when focus returns.
+                        coordinator.onAudioFocusLost()
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    coordinator.onPlayerError()
+                }
+            }
+        )
+
+        val controlledPlayer = TrialForwardingPlayer(player, coordinator)
+        val stopButton =
+            CommandButton.Builder(CommandButton.ICON_STOP)
+                .setDisplayName("停止")
+                .setSessionCommand(SessionCommand(ACTION_TRIAL_STOP, Bundle.EMPTY))
+                .build()
+
+        val launchIntent =
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        val sessionActivity =
+            PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+        val session =
+            MediaSession.Builder(this, controlledPlayer)
+                .setId(SESSION_ID)
+                .setSessionActivity(sessionActivity)
+                .setMediaButtonPreferences(listOf(stopButton))
+                .setCallback(
+                    object : MediaSession.Callback {
+                        override fun onConnect(
+                            session: MediaSession,
+                            controller: MediaSession.ControllerInfo
+                        ): MediaSession.ConnectionResult {
+                            val builder =
+                                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                                    .buildUpon()
+                                    .add(SessionCommand(ACTION_TRIAL_STOP, Bundle.EMPTY))
+                            if (controller.packageName == packageName) {
+                                builder
+                                    .add(SessionCommand(ACTION_TRIAL_START, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_TRIAL_PAUSE, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_TRIAL_RESUME, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_TRIAL_OTHER, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_TRIAL_SYNC, Bundle.EMPTY))
+                            }
+                            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                                .setAvailableSessionCommands(builder.build())
+                                .build()
+                        }
+
+                        override fun onCustomCommand(
+                            session: MediaSession,
+                            controller: MediaSession.ControllerInfo,
+                            customCommand: SessionCommand,
+                            args: Bundle
+                        ): ListenableFuture<SessionResult> {
+                            val action = customCommand.customAction
+                            if (action != ACTION_TRIAL_STOP && controller.packageName != packageName) {
+                                return Futures.immediateFuture(
+                                    SessionResult(SessionError.ERROR_PERMISSION_DENIED)
+                                )
+                            }
+                            val updated =
+                                when (action) {
+                                    ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
+                                    ACTION_TRIAL_PAUSE -> coordinator.dispatch(TrialCommand.PAUSE)
+                                    ACTION_TRIAL_RESUME -> coordinator.dispatch(TrialCommand.RESUME)
+                                    ACTION_TRIAL_OTHER -> coordinator.dispatch(TrialCommand.OTHER)
+                                    ACTION_TRIAL_STOP -> coordinator.dispatch(TrialCommand.STOP)
+                                    ACTION_TRIAL_SYNC -> coordinator.syncPosition()
+                                    else -> return Futures.immediateFuture(
+                                        SessionResult(SessionError.ERROR_NOT_SUPPORTED)
+                                    )
+                                }
+                            return Futures.immediateFuture(
+                                SessionResult(SessionResult.RESULT_SUCCESS, updated.toBundle())
+                            )
+                        }
+                    }
+                )
+                .build()
+        mediaSession = session
+        publishSnapshot(coordinator.snapshot)
+
+        ContextCompat.registerReceiver(
+            this,
+            noisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        noisyReceiverRegistered = true
+
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        deviceCallbackRegistered = true
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val current = engine?.snapshot
+        if (current == null || current.phase != TrialPhase.PLAYING) {
+            engine?.release()
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        pendingTimeout?.let(mainHandler::removeCallbacks)
+        pendingTimeout = null
+
+        if (deviceCallbackRegistered) {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            deviceCallbackRegistered = false
+        }
+        if (noisyReceiverRegistered) {
+            unregisterReceiver(noisyReceiver)
+            noisyReceiverRegistered = false
+        }
+
+        engine?.release()
+        engine = null
+
+        mediaSession?.release()
+        mediaSession = null
+
+        exoPlayer?.release()
+        exoPlayer = null
+
+        super.onDestroy()
+    }
+
+    private fun hasSafeHeadphoneOutput(): Boolean =
+        audioManager
+            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { isSafeExternalMediaOutputType(it.type) }
+
+    private fun buildSampleMediaItem(index: Int): MediaItem {
+        val safeIndex = index.coerceIn(SAMPLE_RAW_RESOURCES.indices)
+        val rawResId = SAMPLE_RAW_RESOURCES[safeIndex]
+        val uri =
+            Uri.Builder()
+                .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+                .authority(packageName)
+                .appendPath(rawResId.toString())
+                .build()
+        val metadata =
+            MediaMetadata.Builder()
+                .setTitle(TrialSnapshot.trackTitles[safeIndex])
+                .setArtist("Spotfurry 本地样音")
+                .setSubtitle("离线试听 · 非 Spotify")
+                .setIsPlayable(true)
+                .build()
+        return MediaItem.Builder()
+            .setMediaId("local-trial-$safeIndex")
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun publishSnapshot(snapshot: TrialSnapshot) {
+        mediaSession?.setSessionExtras(snapshot.toBundle())
+    }
+
+    private inline fun mutatePlayer(block: () -> Unit) {
+        val prev = internalMutation
+        internalMutation = true
+        try {
+            block()
+        } finally {
+            internalMutation = prev
+        }
+    }
+
+    private class TrialForwardingPlayer(
+        player: Player,
+        private val engine: LocalTrialEngine
+    ) : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands {
+            val builder =
+                super.getAvailableCommands()
+                    .buildUpon()
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_STOP)
+                    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_METADATA)
+                    .add(Player.COMMAND_GET_TIMELINE)
+            if (engine.snapshot.allows(TrialCommand.OTHER)) {
+                builder
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            } else {
+                builder
+                    .remove(Player.COMMAND_SEEK_TO_NEXT)
+                    .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            }
+            return builder.build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            availableCommands.contains(command)
+
+        override fun hasNextMediaItem(): Boolean = engine.snapshot.allows(TrialCommand.OTHER)
+
+        override fun hasPreviousMediaItem(): Boolean = engine.snapshot.allows(TrialCommand.OTHER)
+
+        override fun play() {
+            // Only allow external media controls to resume an active paused session;
+            // starting from IDLE/STOPPED/ENDED requires an explicit tap in LocalAudioRoute.
+            if (engine.snapshot.phase == TrialPhase.PAUSED) {
+                engine.dispatch(TrialCommand.RESUME)
+            }
+        }
+
+        override fun pause() {
+            engine.dispatch(TrialCommand.PAUSE)
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) play() else pause()
+        }
+
+        override fun stop() {
+            engine.dispatch(TrialCommand.STOP)
+        }
+
+        override fun seekToNext() {
+            engine.dispatch(TrialCommand.OTHER)
+        }
+
+        override fun seekToNextMediaItem() {
+            engine.dispatch(TrialCommand.OTHER)
+        }
+
+        override fun seekToPrevious() {
+            engine.dispatch(TrialCommand.OTHER)
+        }
+
+        override fun seekToPreviousMediaItem() {
+            engine.dispatch(TrialCommand.OTHER)
+        }
+    }
+
+    internal companion object {
+        private const val SESSION_ID = "spotfurry_local_audio_trial"
+        private val SAMPLE_RAW_RESOURCES = listOf(R.raw.local_morning, R.raw.local_night)
+
+        const val ACTION_TRIAL_START = "com.weifurry.spotfurry.audio.TRIAL_START"
+        const val ACTION_TRIAL_PAUSE = "com.weifurry.spotfurry.audio.TRIAL_PAUSE"
+        const val ACTION_TRIAL_RESUME = "com.weifurry.spotfurry.audio.TRIAL_RESUME"
+        const val ACTION_TRIAL_OTHER = "com.weifurry.spotfurry.audio.TRIAL_OTHER"
+        const val ACTION_TRIAL_STOP = "com.weifurry.spotfurry.audio.TRIAL_STOP"
+        const val ACTION_TRIAL_SYNC = "com.weifurry.spotfurry.audio.TRIAL_SYNC"
+
+        private const val EXTRA_PHASE = "trial_phase"
+        private const val EXTRA_INDEX = "trial_index"
+        private const val EXTRA_POSITION_MS = "trial_position_ms"
+        private const val EXTRA_DURATION_MS = "trial_duration_ms"
+
+        fun TrialSnapshot.toBundle(): Bundle =
+            Bundle().apply {
+                putString(EXTRA_PHASE, phase.name)
+                putInt(EXTRA_INDEX, index)
+                putLong(EXTRA_POSITION_MS, positionMs)
+                putLong(EXTRA_DURATION_MS, durationMs)
+            }
+
+        fun Bundle.toTrialSnapshotOrNull(): TrialSnapshot? {
+            val phaseName = getString(EXTRA_PHASE) ?: return null
+            val phase = TrialPhase.entries.firstOrNull { it.name == phaseName } ?: return null
+            return TrialSnapshot.sample(
+                phase = phase,
+                index = getInt(EXTRA_INDEX, 0),
+                position = getLong(EXTRA_POSITION_MS, 0L),
+                duration = getLong(EXTRA_DURATION_MS, 0L)
+            )
+        }
+
+        fun commandAction(command: TrialCommand): String =
+            when (command) {
+                TrialCommand.START -> ACTION_TRIAL_START
+                TrialCommand.PAUSE -> ACTION_TRIAL_PAUSE
+                TrialCommand.RESUME -> ACTION_TRIAL_RESUME
+                TrialCommand.OTHER -> ACTION_TRIAL_OTHER
+                TrialCommand.STOP -> ACTION_TRIAL_STOP
+            }
+    }
+}
