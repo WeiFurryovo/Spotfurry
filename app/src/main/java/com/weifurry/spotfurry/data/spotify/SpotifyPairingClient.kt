@@ -22,12 +22,13 @@ import kotlinx.serialization.json.Json
 internal class SpotifyPairingClient(
     private val httpClient: PairingHttpClient = PairingHttpClient()
 ) {
-    suspend fun startPairing(authBaseUrl: String): Result<SpotifyPairingStartResponse> =
+    suspend fun startPairing(authBaseUrl: String, challenge: String? = null): Result<SpotifyPairingStartResponse> =
         runCatching {
             require(isValidPairingBackend(authBaseUrl)) { "无效的配对服务地址" }
             httpClient.requestJson(
                 url = httpClient.endpoint(authBaseUrl, "/api/spotify/pairing/start"),
-                method = "POST"
+                method = "POST",
+                pkceChallenge = challenge
             ) {
                 decodeFromString<SpotifyPairingStartResponse>(it)
             }
@@ -84,13 +85,21 @@ internal class SpotifyPairingClient(
 }
 
 @Serializable
-private data class PairingHealth(val ok: Boolean, val spotifyOAuthConfigured: Boolean? = null)
+private data class PairingHealth(
+    val ok: Boolean,
+    val spotifyOAuthConfigured: Boolean? = null,
+    val spotifyWatchPkceConfigured: Boolean? = null,
+    val spotifyWatchScopesConfigured: Boolean? = null
+)
 
 internal fun Json.healthCode(body: String): String {
     val health = decodeFromString<PairingHealth>(body)
+    // A PKCE-only backend does not require a client secret. Older servers
+    // advertise only their legacy OAuth configuration.
     return when {
         !health.ok -> "NOT-READY"
-        health.spotifyOAuthConfigured == false -> "NO-OAUTH"
+        (health.spotifyWatchPkceConfigured ?: health.spotifyOAuthConfigured) == false -> "NO-OAUTH"
+        health.spotifyWatchScopesConfigured == false -> "SCOPES"
         else -> "OK"
     }
 }
@@ -204,7 +213,8 @@ internal data class SpotifyPairingStartResponse(
     val code: String,
     val pairUrl: String,
     val expiresAt: Long,
-    val pollAfterMs: Int
+    val pollAfterMs: Int,
+    val pkce: Boolean = false
 ) {
     override fun toString() = "SpotifyPairingStartResponse(redacted)"
 }
@@ -213,6 +223,9 @@ internal data class SpotifyPairingStartResponse(
 internal data class SpotifyPairingStatusResponse(
     val status: String,
     val expiresAt: Long? = null,
+    val authorizationCode: String? = null,
+    val clientId: String? = null,
+    val redirectUri: String? = null,
     val accessToken: String? = null,
     val expiresIn: Int? = null,
     val tokenType: String? = null,
@@ -220,4 +233,28 @@ internal data class SpotifyPairingStatusResponse(
     val error: String? = null
 ) {
     override fun toString() = "SpotifyPairingStatusResponse(redacted)"
+}
+
+
+internal suspend fun SpotifySession.acceptPairing(
+    reply: SpotifyPairingStatusResponse,
+    usePkce: Boolean,
+    verifier: String,
+    allowLegacy: Boolean
+): Result<Unit> {
+    fun invalid() = Result.failure<Unit>(SpotifySessionException("OAUTH"))
+    if (reply.status != "authorized" || !reply.error.isNullOrBlank()) return invalid()
+    if (usePkce) {
+        val code = reply.authorizationCode ?: return invalid()
+        val id = reply.clientId ?: return invalid()
+        val redirect = reply.redirectUri ?: return invalid()
+        if (reply.accessToken != null || !code.isToken() || !id.isToken() || !isValidPairingBackend(redirect)) return invalid()
+        return acceptCode(code, id, redirect, verifier)
+    }
+    if (!allowLegacy || canRefresh() || reply.authorizationCode != null || reply.clientId != null ||
+        reply.redirectUri != null || reply.tokenType?.equals("Bearer", ignoreCase = true) == false
+    ) return invalid()
+    val seconds = reply.expiresIn ?: 3600
+    if (seconds <= 60) return invalid()
+    return acceptLegacy(reply.accessToken ?: return invalid(), seconds, reply.scope)
 }

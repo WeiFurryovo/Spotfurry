@@ -149,11 +149,13 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 
 ## Spotify 扫码与遥控
 
-入口：**音乐库 → Spotify 遥控**。未登录时在手机上扫码完成授权，已登录时可进入遥控或清除手表上的登录。手表不打开 WebView。手机只负责配对，播放命令发送给账号下已有的 Spotify 播放设备。
+入口：**音乐库 → Spotify 遥控与账号**。手机浏览器只负责扫码授权，手表不打开 WebView。账号页显示登录能否续期和已知的音乐库授权状态，可以直接重新授权，无须先清除旧登录。
 
-- **演示**：预置歌单与模拟进度，不输出音乐。选择演示歌单会退出遥控视图，不会暂停其他设备。
-- **遥控**：展示 Web API 返回的当前曲目和设备，而非完整的远端队列。即使设备名叫 Watch，也不说明 Spotfurry 在手表上输出了音频。
-- **提示**：没有活跃设备、登录过期或网络错误时不显示虚假的播放进度。登录过期需重新扫码，目前不自动续期。
+- **音乐库**：在「音乐库 → Spotify 音乐库」浏览歌单、歌单曲目和已喜欢的歌曲，每页 10 项。点开歌曲后确认点播，命令发往已有的 Spotify 播放设备。没有可用设备时请先在 Spotify 中开始播放。分享或关注的歌单可能没有曲目访问权限。
+- **遥控**：展示 Web API 返回的当前曲目和设备，而非完整的远端队列。单条命令收到 403 时只提示该操作失败；读取播放状态被拒绝、登录失效或限流时才停止轮询。即使设备名叫 Watch，也不说明 Spotfurry 在手表上输出了音频。
+- **演示**：预置歌单、模拟进度和本地喜欢状态，不输出音乐、不写入 Spotify 收藏。选择演示歌单会退出遥控视图，不会暂停其他设备。
+- **新版授权**：配对服务支持 PKCE 时，手表直接向 Spotify 换取令牌，用 Android Keystore 保护本地存储。需要发请求且令牌临近过期时按需续期；收到 401 最多刷新后重试一次。授权失效仍需扫码。
+- **旧版兼容**：旧配对服务只支持用户明确选择的短期登录，不能把旧令牌自动升级为可续期登录。服务升级后重新授权一次，再确认账号页显示「自动续期已启用」及音乐库权限。
 
 本应用只依赖原有 `SpotfurryAuth` 做扫码授权，未增加音频代理。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
 
@@ -177,7 +179,9 @@ Spotify 扫码登录后端放在独立仓库 `SpotfurryAuth`，当前 Android �
 https://你的 Worker 域名/spotify/callback
 ```
 
-然后在 `SpotfurryAuth` 的 Worker secrets 中配置：
+部署 [SpotfurryAuth 手表协议版本](https://github.com/WeiFurryovo/SpotfurryAuth/tree/12f3cd0ed8c1895be28734d19caf91645ec57310) 或兼容版本。手表创建会话时发送 `X-Spotfurry-PKCE`，仅当响应包含 `pkce: true` 时使用一次性授权码。轮询使用 `Authorization: Bearer`，不在 URL 中放手表密钥。
+
+在 `SpotfurryAuth` 的 Worker 中配置以下值，`SPOTIFY_CLIENT_SECRET` 仅旧版服务端换令牌需要：
 
 ```text
 SPOTIFY_CLIENT_ID=你的 Spotify Client ID

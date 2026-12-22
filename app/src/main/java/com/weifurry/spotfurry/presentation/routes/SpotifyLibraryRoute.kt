@@ -1,0 +1,319 @@
+package com.weifurry.spotfurry.presentation.routes
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.ListHeaderDefaults
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.Playlists
+import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
+import com.weifurry.spotfurry.presentation.components.ActionRowButton
+import com.weifurry.spotfurry.presentation.components.TrackCard
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+// At most one window per level, held in composition only. Returning from a song
+// or a playlist restores the scroll position without fetching the parent again.
+private class LibraryWindow(val query: SpotifyLibraryQuery) {
+    val scroll = TransformingLazyColumnState()
+    var page by mutableStateOf<SpotifyLibraryPage?>(null)
+    var error by mutableStateOf<String?>(null)
+}
+
+// Each opening gets a new identity, even when the user reselects the same row.
+private class SongSelection(val song: SpotifyLibrarySong) {
+    var sending by mutableStateOf(false)
+}
+
+@Composable
+internal fun SpotifyLibraryRoute(
+    session: SpotifySession,
+    client: SpotifyLibraryClient,
+    onBack: () -> Unit,
+    onAccount: () -> Unit,
+    onPlayRemote: suspend (String, () -> Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var root by remember(session, client) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
+    var detail by remember(session, client) { mutableStateOf<LibraryWindow?>(null) }
+    var selected by remember(session, client) { mutableStateOf<SongSelection?>(null) }
+    var leaving by remember(session, client) { mutableStateOf(false) }
+    val window = detail ?: root
+    val selection = selected
+    val song = selection?.song
+    val source = window.query.source
+
+    fun current() = !leaving && window === (detail ?: root) && selection === selected &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun show(query: SpotifyLibraryQuery) {
+        if (!current()) return
+        if (query.source == Playlists) root = LibraryWindow(query) else detail = LibraryWindow(query)
+    }
+
+    fun leave(action: () -> Unit) {
+        if (!current()) return
+        // The same session object can be signed into another account while away.
+        leaving = true
+        selected = null
+        detail = null
+        root = LibraryWindow(SpotifyLibraryQuery())
+        action()
+    }
+
+    fun back() {
+        if (!current()) return
+        when {
+            song != null -> selected = null
+            detail != null -> detail = null
+            else -> leave(onBack)
+        }
+    }
+
+    BackHandler(enabled = detail != null, onBack = ::back)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { leaving = false }
+    LaunchedEffect(lifecycle, window, leaving) {
+        if (leaving || window.page != null || window.error != null) return@LaunchedEffect
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        val result = client.load(session, window.query)
+        currentCoroutineContext().ensureActive()
+        if (leaving || window !== (detail ?: root)) return@LaunchedEffect
+        result.onSuccess { window.page = it }.onFailure { window.error = it.spotifyLibraryHint() }
+    }
+
+    if (leaving) return
+    val spec = rememberTransformationSpec()
+    val scroll = if (song == null) window.scroll else remember(song) { TransformingLazyColumnState() }
+    val title = when {
+        song != null -> "歌曲详情"
+        source == Playlists -> "我的歌单"
+        source == LikedSongs -> "已喜欢的歌曲"
+        else -> "歌单曲目"
+    }
+    key(window, selection) {
+        val detailScope = rememberCoroutineScope()
+        ScreenScaffold(
+            scrollState = scroll,
+            edgeButton = {
+                EdgeButton(onClick = ::back, buttonSize = EdgeButtonSize.ExtraSmall) { Text("返回") }
+            }
+        ) { padding ->
+            TransformingLazyColumn(state = scroll, contentPadding = padding) {
+                item(key = "header") {
+                    ListHeader(
+                        modifier = Modifier.fillMaxWidth().minimumVerticalContentPadding(
+                            ListHeaderDefaults.minimumTopListContentPadding
+                        )
+                    ) {
+                        SpotifyAttribution()
+                        Text(title)
+                    }
+                }
+                if (song != null) {
+                    item(key = "metadata") {
+                        TrackCard(song.name, song.artists.ifBlank { "Spotify" }, transformationSpec = spec)
+                    }
+                    val uri = song.remoteUri
+                    item(key = "remote") {
+                        if (uri == null) {
+                            TrackCard("暂不可播放", "请在 Spotify 中查看", transformationSpec = spec)
+                        } else {
+                            ActionRowButton(
+                                if (selection.sending) "正在点播…" else "在播放设备上点播",
+                                "Spotify 遥控 · 手表不出声",
+                                {
+                                    if (current() && !selection.sending) {
+                                        selection.sending = true
+                                        detailScope.launch {
+                                            try {
+                                                onPlayRemote(uri, ::current)
+                                            } finally {
+                                                selection.sending = false
+                                            }
+                                        }
+                                    }
+                                }, spec
+                            )
+                        }
+                    }
+                } else {
+                    libraryItems(window, spec, ::show, { if (current()) selected = SongSelection(it) }, { leave(onAccount) })
+                }
+                item(key = "spotify-link") {
+                    ActionRowButton("在 Spotify 中打开", "查看原始内容", {
+                        if (current()) context.openSpotifyLink(song?.webUrl ?: source.webUrl)
+                    }, spec)
+                }
+            }
+        }
+    }
+}
+
+private fun TransformingLazyColumnScope.libraryItems(
+    window: LibraryWindow,
+    spec: TransformationSpec,
+    show: (SpotifyLibraryQuery) -> Unit,
+    select: (SpotifyLibrarySong) -> Unit,
+    account: () -> Unit
+) {
+    val query = window.query
+    val source = query.source
+    val page = window.page
+    val error = window.error
+    if (source == Playlists) {
+        item(key = "liked") {
+            ActionRowButton("已喜欢的歌曲", "来自 Spotify", { show(SpotifyLibraryQuery(LikedSongs)) }, spec)
+        }
+    } else {
+        item(key = "playlists") {
+            TrackCard(
+                title = (source as? SpotifyLibraryPlaylist)?.name ?: "已喜欢的歌曲",
+                body = "第 ${query.pageNumber} 页 · 点歌曲查看遥控选项",
+                transformationSpec = spec
+            )
+        }
+    }
+    query.previous()?.let { previous ->
+        item(key = "previous") {
+            ActionRowButton("上一页", "第 ${previous.pageNumber} 页", { show(previous) }, spec)
+        }
+    }
+    if (error != null) {
+        item(key = "failure") {
+            TrackCard("无法读取音乐库", error, transformationSpec = spec)
+        }
+        item(key = "account") {
+            ActionRowButton("账号 / 重新授权", "登录或更新音乐库权限", account, spec)
+        }
+        item(key = "retry") { ActionRowButton("重试", "重新读取本页", { show(query) }, spec) }
+        return
+    }
+    if (page == null) {
+        item(key = "loading") {
+            TrackCard("正在加载…", "Spotify · 第 ${query.pageNumber} 页", transformationSpec = spec)
+        }
+        return
+    }
+    if (page.entries.isEmpty()) {
+        item(key = "empty") {
+            val message = when {
+                query.offset != 0 || page.next != null -> "本页暂无内容"
+                source == Playlists -> "还没有歌单"
+                source == LikedSongs -> "还没有喜欢的歌曲"
+                else -> "歌单暂无曲目"
+            }
+            TrackCard(message, "可稍后刷新", transformationSpec = spec)
+        }
+    }
+    page.entries.forEachIndexed { index, entry ->
+        val position = query.offset + index + 1
+        item(key = "slot-$position") {
+            when (entry) {
+                is SpotifyLibraryPlaylist -> TrackCard(
+                    title = entry.name,
+                    body = entry.itemCount?.let { "$it 项 · 查看歌单" } ?: "查看歌单",
+                    onClick = { show(SpotifyLibraryQuery(entry)) },
+                    transformationSpec = spec
+                )
+                is SpotifyLibrarySong -> TrackCard(
+                    title = entry.name,
+                    body = listOfNotNull(entry.artists.takeIf(String::isNotBlank),
+                        if (entry.playable) null else "暂不可播放").joinToString("\n").ifBlank { "Spotify" },
+                    onClick = { select(entry) },
+                    transformationSpec = spec
+                )
+                null -> TrackCard("第 $position 项不可用", "已失效或不支持", transformationSpec = spec)
+            }
+        }
+    }
+    page.next?.let { next ->
+        item(key = "next") { ActionRowButton("下一页", "第 ${next.pageNumber} 页", { show(next) }, spec) }
+    }
+    item(key = "refresh") {
+        val count = page.total?.let { " · 共 $it 项" }.orEmpty()
+        ActionRowButton("刷新本页", "第 ${query.pageNumber} 页$count", { show(query) }, spec)
+    }
+}
+
+private fun Context.openSpotifyLink(url: String) {
+    // On API 30+ resolveActivity can hide installed handlers. Check availability
+    // by dispatching only on the user's tap and handling a missing/blocked app.
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+    try {
+        startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "手表上没有可打开 Spotify 链接的应用", Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(this, "系统不允许打开 Spotify 链接", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun SpotifyAttribution() {
+    val path = remember { PathParser().parsePathString(SPOTIFY_ICON).toPath() }
+    Canvas(Modifier.padding(end = 12.dp).size(26.dp, 25.dp)) {
+        scale(size.width / 236.05f, pivot = Offset.Zero) { drawPath(path, Color.White) }
+    }
+}
+
+// Spotify's white attribution icon (Primary_Logo_White_RGB.svg), unchanged geometry.
+// https://developer.spotify.com/images/guidelines/design/2024-spotify-logo-icon.zip
+private const val SPOTIFY_ICON =
+    "M 122.37 3.31 C 61.99 0.91 11.1 47.91 8.71 108.29 c -2.4 60.38 44.61 111.26 104.98 113.66 60.38 " +
+    "2.4 111.26 -44.6 113.66 -104.98 C 229.74 56.59 182.74 5.7 122.37 3.31 Z m 46.18 160.28 c -1.36 " +
+    "2.4 -4.01 3.6 -6.59 3.24 -0.79 -0.11 -1.58 -0.37 -2.32 -0.79 -14.46 -8.23 -30.22 -13.59 -46.84 " +
+    "-15.93 -16.62 -2.34 -33.25 -1.53 -49.42 2.4 -3.51 0.85 -7.04 -1.3 -7.89 -4.81 -0.85 -3.51 1.3 " +
+    "-7.04 4.81 -7.89 17.78 -4.32 36.06 -5.21 54.32 -2.64 18.26 2.57 35.58 8.46 51.49 17.51 3.13 " +
+    "1.79 4.23 5.77 2.45 8.91 Z m 14.38 -28.72 c -2.23 4.12 -7.39 5.66 -11.51 3.43 -16.92 -9.15 " +
+    "-35.24 -15.16 -54.45 -17.86 -19.21 -2.7 -38.47 -1.97 -57.26 2.16 -1.02 0.22 -2.03 0.26 -3.01 0.12 " +
+    "-3.41 -0.48 -6.33 -3.02 -7.11 -6.59 -1.01 -4.58 1.89 -9.11 6.47 -10.12 20.77 -4.57 42.06 -5.38 " +
+    "63.28 -2.4 21.21 2.98 41.46 9.62 60.16 19.74 4.13 2.23 5.66 7.38 3.43 11.51 Z m 15.94 -32.38 c " +
+    "-2.1 4.04 -6.47 6.13 -10.73 5.53 -1.15 -0.16 -2.28 -0.52 -3.37 -1.08 -19.7 -10.25 -40.92 -17.02 " +
+    "-63.07 -20.13 -22.15 -3.11 -44.42 -2.45 -66.18 1.97 -5.66 1.15 -11.17 -2.51 -12.32 -8.16 -1.15 " +
+    "-5.66 2.51 -11.17 8.16 -12.32 24.1 -4.89 48.74 -5.62 73.25 -2.18 24.51 3.44 47.99 10.94 69.81 " +
+    "22.29 5.12 2.66 7.11 8.97 4.45 14.09 Z"

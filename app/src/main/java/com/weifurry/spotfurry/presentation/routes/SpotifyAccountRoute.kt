@@ -44,7 +44,10 @@ import androidx.wear.compose.material3.Text
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
-import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
+import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.SpotifyPkce
+import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.data.spotify.acceptPairing
 import com.weifurry.spotfurry.data.spotify.canRetryStatus
 import com.weifurry.spotfurry.data.spotify.isValidPairingBackend
 import com.weifurry.spotfurry.data.spotify.needsHealthCheck
@@ -59,17 +62,18 @@ import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun SpotifyAccountRoute(
-    tokenStore: SpotifyTokenStore,
+    account: SpotifySession,
     onUseRemote: () -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val config = remember(context) { SpotifyPairingConfig.fromResources(context) }
-    var signedIn by remember(tokenStore) { mutableStateOf(tokenStore.validAccessToken().isNotBlank()) }
+    var signedIn by remember(account) { mutableStateOf(account.hasSession()) }
 
+    var reauthorize by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        signedIn = tokenStore.validAccessToken().isNotBlank()
+        signedIn = account.hasSession()
     }
 
     BoxWithConstraints(
@@ -78,7 +82,7 @@ internal fun SpotifyAccountRoute(
         ),
         contentAlignment = Alignment.Center
     ) {
-        if (signedIn) {
+        if (signedIn && !reauthorize) {
             Column(
                 modifier = Modifier.fillMaxWidth(0.73f).verticalScroll(rememberScrollState())
                     .padding(vertical = 22.dp),
@@ -86,17 +90,26 @@ internal fun SpotifyAccountRoute(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Caption("Spotify 遥控", emphasis = true)
-                Caption("控制已有播放设备\n音频不在本应用播放")
+                Caption(if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期")
+                val scopes = account.grantedScopes()
+                Caption(when {
+                    scopes == null -> "旧登录 · 权限待验证"
+                    "playlist-read-private" !in scopes || "user-library-read" !in scopes -> "音乐库权限不完整"
+                    else -> "歌单和收藏已授权"
+                })
                 AccountButton("进入遥控") {
-                    signedIn = tokenStore.validAccessToken().isNotBlank()
+                    signedIn = account.hasSession()
                     if (signedIn) onUseRemote()
                 }
+                AccountButton("重新授权") { reauthorize = true }
                 AccountButton("清除手表登录", onDisconnect)
                 AccountButton("返回", onBack)
             }
         } else {
             val size = minOf(maxWidth, maxHeight)
-            SpotifyPairingRoute(config, tokenStore, onUseRemote, onBack, size.value.toInt())
+            SpotifyPairingRoute(config, account, onUseRemote, {
+                if (reauthorize && signedIn) reauthorize = false else onBack()
+            }, size.value.toInt())
         }
     }
 }
@@ -104,7 +117,7 @@ internal fun SpotifyAccountRoute(
 @Composable
 private fun SpotifyPairingRoute(
     config: SpotifyPairingConfig,
-    tokenStore: SpotifyTokenStore,
+    account: SpotifySession,
     onAuthorized: () -> Unit,
     onBack: () -> Unit,
     diameter: Int
@@ -112,6 +125,9 @@ private fun SpotifyPairingRoute(
     val client = remember { SpotifyPairingClient() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var attempt by remember { mutableIntStateOf(0) }
+    val pkce = remember(attempt) { SpotifyPkce() }
+    var legacyConfirmed by remember(attempt) { mutableStateOf(false) }
+    var exchanging by remember(attempt) { mutableStateOf(false) }
     var session by remember(attempt) { mutableStateOf<SpotifyPairingStartResponse?>(null) }
     var error by remember(attempt) { mutableStateOf<String?>(null) }
     var completed by remember(attempt) { mutableStateOf(false) }
@@ -144,7 +160,7 @@ private fun SpotifyPairingRoute(
         }
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         if (!current()) return@LaunchedEffect
-        val result = client.startPairing(config.authBaseUrl)
+        val result = client.startPairing(config.authBaseUrl, pkce.challenge)
         currentCoroutineContext().ensureActive()
         if (!current()) return@LaunchedEffect
         val created = result.getOrElse {
@@ -159,9 +175,32 @@ private fun SpotifyPairingRoute(
         session = created
     }
 
-    val pending = session?.takeIf { current() }
+    val waitingLegacy = session?.pkce == false && !legacyConfirmed && current()
+    val pending = session?.takeIf { current() && !exchanging }
+    // Code delivery is one-shot. Keep the exchange separate from the background-paused
+    // polling effect: a returned code must not be polled for a second time.
+    var handedOff by remember(attempt) {
+        mutableStateOf<com.weifurry.spotfurry.data.spotify.SpotifyPairingStatusResponse?>(null)
+    }
+    val reply = handedOff
+    if (reply != null) {
+        LaunchedEffect(id, reply) {
+            val outcome = account.acceptPairing(reply, session?.pkce == true, pkce.verifier, legacyConfirmed)
+            currentCoroutineContext().ensureActive()
+            if (!current()) return@LaunchedEffect
+            handedOff = null
+            session = null
+            exchanging = false
+            if (outcome.isFailure) {
+                error = outcome.exceptionOrNull()!!.spotifyHint()
+            } else {
+                completed = true
+                onAuthorized()
+            }
+        }
+    }
     if (pending != null) {
-        fun isPending() = current() && session === pending
+        fun isPending() = current() && !exchanging && session === pending
         // Independent deadline: even a stalled GET cannot keep an expired QR on screen.
         LaunchedEffect(id, pending) {
             while (isPending()) {
@@ -174,8 +213,9 @@ private fun SpotifyPairingRoute(
                 delay(remaining.coerceAtMost(30_000L))
             }
         }
-        LaunchedEffect(config, lifecycle, id, pending) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        LaunchedEffect(config, lifecycle, id, pending, waitingLegacy) {
+            if (waitingLegacy) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var failures = 0
                 while (isPending()) {
                     val remaining = pending.expiresAt - System.currentTimeMillis()
@@ -216,15 +256,9 @@ private fun SpotifyPairingRoute(
                             continue
                         }
                         status.status == "authorized" -> {
-                            val token = status.accessToken.orEmpty()
-                            val seconds = status.expiresIn ?: 3_600
-                            if (token.isBlank() || seconds <= 60) {
-                                error = "登录结果无效，请刷新"
-                            } else {
-                                tokenStore.saveAccessToken(token, seconds)
-                                completed = true
-                                onAuthorized()
-                            }
+                            exchanging = true
+                            handedOff = status
+                            break
                         }
                         else -> error = "P2 · 配对状态异常，请刷新"
                     }
@@ -243,7 +277,16 @@ private fun SpotifyPairingRoute(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Caption(if (error == null) "手机扫码" else "配对诊断 V2", emphasis = true)
-        if (visible != null) {
+        if (exchanging) {
+            Caption("正在完成授权…")
+        } else if (waitingLegacy) {
+            Caption("旧版配对服务，仅支持短期登录，可能无法读取歌单。")
+            if (account.canRefresh()) {
+                Caption("已保留可续期登录，请先升级配对服务。")
+            } else {
+                AccountButton("使用短期登录") { legacyConfirmed = true }
+            }
+        } else if (visible != null) {
             Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
                 QrCodeImage(visible.pairUrl, "Spotify 配对二维码", Modifier.size(qrSize))
             }
@@ -256,7 +299,7 @@ private fun SpotifyPairingRoute(
                 Caption("点右侧按钮刷新")
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!exchanging) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SmallIconBubble(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = { completed = true; onBack() },
@@ -264,7 +307,7 @@ private fun SpotifyPairingRoute(
                 size = 36.dp,
                 iconSize = 17.dp
             )
-            if (error != null || pending != null) {
+            if (!exchanging && (error != null || pending != null)) {
                 SmallIconBubble(
                     icon = Icons.Filled.Refresh,
                     onClick = { if (!completed && id == attempt) attempt++ },

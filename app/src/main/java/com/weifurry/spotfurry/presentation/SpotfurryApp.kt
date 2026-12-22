@@ -16,7 +16,16 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.navigation3.rememberSwipeDismissableSceneStrategy
-import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import android.widget.Toast
+import com.weifurry.spotfurry.presentation.player.applySpotifyPlaybackFailure
+import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
+import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
+import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
+import com.weifurry.spotfurry.presentation.routes.SpotifyLibraryRoute
+import com.weifurry.spotfurry.presentation.navigation.SpotifyLibraryScreen
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackSnapshot
 import com.weifurry.spotfurry.data.spotify.SpotifyRepeatMode
@@ -36,6 +45,8 @@ import com.weifurry.spotfurry.presentation.navigation.openOnce
 import com.weifurry.spotfurry.presentation.player.RemoteCommand
 import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue
 import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
+import com.weifurry.spotfurry.presentation.player.blockedBy
+import com.weifurry.spotfurry.presentation.player.description
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 import com.weifurry.spotfurry.presentation.routes.HomeRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicPairingRoute
@@ -53,16 +64,17 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SpotfurryApp() {
     val context = LocalContext.current
-    val spotifyTokenStore = remember(context) { SpotifyTokenStore(context) }
-    val stateSaver = remember(spotifyTokenStore) {
+    val spotifySession = remember(context) { SpotifySession(SpotifyTokenStore(context)) }
+    val libraryClient = remember { SpotifyLibraryClient() }
+    val stateSaver = remember(spotifySession) {
         Saver<SpotfurryState, String>(
             save = { it.saveSelection() },
-            restore = { SpotfurryState.restoreSelection(it, spotifyTokenStore.validAccessToken().isNotBlank()) }
+            restore = { SpotfurryState.restoreSelection(it, spotifySession.hasSession()) }
         )
     }
     val appState = rememberSaveable(saver = stateSaver) {
         SpotfurryState.preview().apply {
-            if (spotifyTokenStore.validAccessToken().isNotBlank()) openSpotifyRemote()
+            if (spotifySession.hasSession()) openSpotifyRemote()
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -76,57 +88,14 @@ internal fun SpotfurryApp() {
         backStack.openOnce(screen)
     }
 
-    fun disconnectSpotify(title: String) {
-        spotifyTokenStore.clear()
-        appState.disconnectSpotify(title)
-    }
-
-    fun applySpotifyPlaybackFailure(error: Throwable) {
-        val apiException = error.spotifyApiException()
-        when (apiException?.statusCode) {
-            HTTP_UNAUTHORIZED -> {
-                disconnectSpotify("Spotify 登录已过期")
-            }
-
-            429 -> {
-                appState.suspendSpotify(
-                    title = "Spotify 暂时限制请求",
-                    detail = "请稍后再进入遥控"
-                )
-            }
-
-            HTTP_FORBIDDEN -> {
-                appState.suspendSpotify(
-                    title = "Spotify 权限不足",
-                    detail = "请检查账号权限或播放设备"
-                )
-            }
-
-            HTTP_NO_ACTIVE_DEVICE -> {
-                appState.showSpotifyPlaybackNotice(
-                    title = "没有可用播放设备",
-                    detail = "请先在 Spotify 里选择一个播放设备"
-                )
-            }
-
-            else -> {
-                appState.showSpotifyPlaybackNotice(
-                    title = "无法读取 Spotify",
-                    detail = "请检查网络后重试"
-                )
-            }
-        }
+    fun inform(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
     suspend fun refreshSpotifyPlayback(generation: Int): Boolean {
         if (!appState.acceptsSpotifyResult(generation)) return false
-        val accessToken = spotifyTokenStore.validAccessToken()
-        if (accessToken.isBlank()) {
-            disconnectSpotify("Spotify 登录已过期")
-            return false
-        }
         val read = appState.beginSpotifyRead()
-        val result = spotifyPlaybackClient.currentPlayback(accessToken)
+        val result = spotifySession.authorized(READ_PLAYBACK, spotifyPlaybackClient::currentPlayback)
         currentCoroutineContext().ensureActive()
         if (!appState.acceptsSpotifyResult(generation, read)) return false
         var isPlaying = false
@@ -156,11 +125,12 @@ internal fun SpotfurryApp() {
                     repeatMode = playback.repeatMode.toRepeatMode(),
                     volumePercent = playback.volumePercent,
                     deviceName = playback.deviceName,
-                    positionMs = playback.positionMs
+                    positionMs = playback.positionMs,
+                    disallowed = playback.disallowed
                 )
                 isPlaying = playback.isPlaying
             }
-            .onFailure(::applySpotifyPlaybackFailure)
+            .onFailure { appState.applySpotifyPlaybackFailure(it, inform = ::inform) }
 
         return isPlaying
     }
@@ -171,17 +141,22 @@ internal fun SpotfurryApp() {
             return
         }
         if (appState.isSpotifyNotice) return
+        if (tap.blockedBy(appState)) {
+            inform("${tap.description()} · 当前设备或内容不支持")
+            return
+        }
         val generation = appState.spotifyGeneration
         coroutineScope.launch {
             if (!appState.acceptsSpotifyResult(generation)) return@launch
+            if (commands.isStartingTrack(generation)) {
+                inform("正在点播，请稍后重试")
+                return@launch
+            }
             commands.submit(
                 state = appState,
                 tap = tap,
                 send = { action ->
-                    val token = spotifyTokenStore.validAccessToken()
-                    if (token.isBlank()) {
-                        Result.failure(SpotifyApiException(HTTP_UNAUTHORIZED))
-                    } else {
+                    spotifySession.authorized(CONTROL_PLAYBACK) { token ->
                         when (action) {
                             is RemoteCommand.Play -> if (action.enabled) {
                                 spotifyPlaybackClient.resume(token)
@@ -197,9 +172,27 @@ internal fun SpotfurryApp() {
                     }
                 },
                 refresh = { refreshSpotifyPlayback(generation) },
-                failure = ::applySpotifyPlaybackFailure
+                failure = { appState.applySpotifyPlaybackFailure(it, tap.description(), ::inform) }
             )
         }
+    }
+
+    suspend fun playFromLibrary(uri: String, stillSelected: () -> Boolean) {
+        commands.startTrack(
+            state = appState,
+            isCurrent = { backStack.lastOrNull() == SpotifyLibraryScreen && stillSelected() },
+            busy = { inform("上一操作尚未完成，请稍后重试") },
+            send = {
+                spotifySession.authorized(CONTROL_PLAYBACK) { token -> spotifyPlaybackClient.playTrack(token, uri) }
+            },
+            complete = { result ->
+                result.onFailure { inform("点播 · ${it.spotifyHint()}") }.onSuccess {
+                    appState.openSpotifyRemote()
+                    backStack.backFrom(SpotifyLibraryScreen)
+                    navigateTo(NowPlayingScreen)
+                }
+            }
+        )
     }
 
     fun togglePlayPause() = dispatch(Tap.PlayPause, appState::togglePlayPause)
@@ -273,6 +266,7 @@ internal fun SpotfurryApp() {
                                 state = appState,
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
+                                onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
                                 onOpenSpotifyAccount = {
                                     navigateTo(SpotifyAccountScreen)
                                 },
@@ -303,9 +297,21 @@ internal fun SpotfurryApp() {
                                 onBack = { backStack.backFrom(AppleMusicPairingScreen) }
                             )
                         }
+                        entry<SpotifyLibraryScreen> {
+                            SpotifyLibraryRoute(
+                                session = spotifySession,
+                                client = libraryClient,
+                                onBack = { backStack.backFrom(SpotifyLibraryScreen) },
+                                onAccount = {
+                                    backStack.backFrom(SpotifyLibraryScreen)
+                                    navigateTo(SpotifyAccountScreen)
+                                },
+                                onPlayRemote = ::playFromLibrary
+                            )
+                        }
                         entry<SpotifyAccountScreen> {
                             SpotifyAccountRoute(
-                                tokenStore = spotifyTokenStore,
+                                account = spotifySession,
                                 onUseRemote = {
                                     if (backStack.lastOrNull() == SpotifyAccountScreen) {
                                         appState.openSpotifyRemote()
@@ -315,8 +321,13 @@ internal fun SpotfurryApp() {
                                 },
                                 onDisconnect = {
                                     if (backStack.lastOrNull() == SpotifyAccountScreen) {
-                                        disconnectSpotify("Spotify 已退出")
-                                        backStack.removeLastOrNull()
+                                        try {
+                                            spotifySession.clear()
+                                            appState.disconnectSpotify("Spotify 已退出")
+                                            backStack.removeLastOrNull()
+                                        } catch (_: SpotifySessionException) {
+                                            inform("无法清除登录，请稍后重试")
+                                        }
                                     }
                                 },
                                 onBack = { backStack.backFrom(SpotifyAccountScreen) }
@@ -358,19 +369,5 @@ private fun RepeatMode.asSpotifyMode(): SpotifyRepeatMode =
         RepeatMode.Track -> SpotifyRepeatMode.Track
     }
 
-private fun Throwable.spotifyApiException(): SpotifyApiException? {
-    var current: Throwable? = this
-    while (current != null) {
-        if (current is SpotifyApiException) {
-            return current
-        }
-        current = current.cause
-    }
-    return null
-}
-
 private const val SPOTIFY_ACTIVE_POLL_INTERVAL_MS = 5_000L
 private const val SPOTIFY_IDLE_POLL_INTERVAL_MS = 10_000L
-private const val HTTP_UNAUTHORIZED = 401
-private const val HTTP_FORBIDDEN = 403
-private const val HTTP_NO_ACTIVE_DEVICE = 404

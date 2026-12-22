@@ -17,7 +17,34 @@ internal sealed interface RemoteCommand {
 internal class RemoteCommandQueue {
     private var active: Batch? = null
 
-    fun isBusy(generation: Int) = active?.generation == generation
+    private var libraryGeneration: Int? = null
+
+    fun isBusy(generation: Int) = active?.generation == generation || isStartingTrack(generation)
+    fun isStartingTrack(generation: Int) = libraryGeneration == generation
+
+    // A track can be selected even when the current view is a preview or a notice.
+    // It must never queue behind another action or navigate after the detail closed.
+    suspend fun startTrack(
+        state: SpotfurryState,
+        isCurrent: () -> Boolean,
+        send: suspend () -> Result<Unit>,
+        busy: () -> Unit,
+        complete: (Result<Unit>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return
+        val generation = state.spotifyGeneration
+        if (isBusy(generation)) return busy()
+        libraryGeneration = generation
+        state.invalidateSpotifyReads()
+        try {
+            val result = send()
+            currentCoroutineContext().ensureActive()
+            if (generation == state.spotifyGeneration && isCurrent()) complete(result)
+        } finally {
+            if (libraryGeneration == generation) libraryGeneration = null
+        }
+    }
 
     private class Batch(val generation: Int, state: SpotfurryState) {
         val pending = ArrayDeque<RemoteCommand>()
@@ -71,7 +98,7 @@ internal class RemoteCommandQueue {
         failure: (Throwable) -> Unit
     ) {
         val generation = state.spotifyGeneration
-        if (!state.acceptsSpotifyResult(generation) || state.isSpotifyNotice) return
+        if (!state.acceptsSpotifyResult(generation) || state.isSpotifyNotice || isStartingTrack(generation)) return
         val running = active?.takeIf { it.generation == generation }
         val batch = running ?: Batch(generation, state)
         if (!batch.add(tap)) return
@@ -102,4 +129,29 @@ internal fun RepeatMode.nextMode() = when (this) {
     RepeatMode.Off -> RepeatMode.Queue
     RepeatMode.Queue -> RepeatMode.Track
     RepeatMode.Track -> RepeatMode.Off
+}
+
+internal fun RemoteCommandQueue.Tap.description() = when (this) {
+    RemoteCommandQueue.Tap.PlayPause -> "播放/暂停"
+    RemoteCommandQueue.Tap.Next -> "下一首"
+    RemoteCommandQueue.Tap.Previous -> "上一首"
+    RemoteCommandQueue.Tap.Shuffle -> "随机播放"
+    RemoteCommandQueue.Tap.Repeat -> "循环模式"
+    is RemoteCommandQueue.Tap.Volume -> "音量"
+}
+
+internal fun RemoteCommandQueue.Tap.blockedBy(state: SpotfurryState): Boolean {
+    val blocked = state.disallowed
+    return when (this) {
+        RemoteCommandQueue.Tap.PlayPause -> (if (state.isPlaying) "pausing" else "resuming") in blocked
+        RemoteCommandQueue.Tap.Next -> "skipping_next" in blocked
+        RemoteCommandQueue.Tap.Previous -> "skipping_prev" in blocked
+        RemoteCommandQueue.Tap.Shuffle -> "toggling_shuffle" in blocked
+        RemoteCommandQueue.Tap.Repeat -> when (state.repeatMode.nextMode()) {
+            RepeatMode.Track -> "toggling_repeat_track" in blocked
+            RepeatMode.Queue -> "toggling_repeat_context" in blocked
+            RepeatMode.Off -> "toggling_repeat_track" in blocked
+        }
+        is RemoteCommandQueue.Tap.Volume -> state.volumePercent == null
+    }
 }

@@ -182,6 +182,16 @@ class PairingDiagnosticsTest {
         assertEquals("CONFIG", runBlocking { SpotifyPairingClient().checkHealth("http://example.org") })
     }
 
+    @Test fun watchConfigTakesPrecedenceOverLegacyOAuth() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        assertEquals("OK", json.healthCode("""{"ok":true,"spotifyWatchPkce":true,
+            "spotifyOAuthConfigured":false,"spotifyWatchPkceConfigured":true,"spotifyWatchScopesConfigured":true}"""))
+        assertEquals("NO-OAUTH", json.healthCode("""{"ok":true,"spotifyOAuthConfigured":true,
+            "spotifyWatchPkceConfigured":false,"spotifyWatchScopesConfigured":false}"""))
+        assertEquals("SCOPES", json.healthCode("""{"ok":true,"spotifyWatchPkceConfigured":true,
+            "spotifyWatchScopesConfigured":false}"""))
+    }
+
     private fun request(c: FakeConnection, method: String = "GET"): Result<SpotifyPairingStatusResponse> = runBlocking {
         val endpoint = URL(null, "https://example.org/pairing", object : URLStreamHandler() {
             override fun openConnection(url: URL) = c

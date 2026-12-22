@@ -44,6 +44,7 @@ internal class PairingHttpClient(
         method: String,
         bearerToken: String? = null,
         timeoutMs: Int = CONNECTION_TIMEOUT_MS,
+        pkceChallenge: String? = null,
         decode: Json.(String) -> T
     ): T = withContext(dispatcher) {
         val connection = atStep(PairingStep.LINK) { url.openConnection() as HttpURLConnection }
@@ -56,6 +57,10 @@ internal class PairingHttpClient(
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Spotfurry/0.1.0 (Wear OS)")
             bearerToken?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            pkceChallenge?.let {
+                require(method == "POST" && it.matches(Regex("[A-Za-z0-9_-]{43}")))
+                connection.setRequestProperty("X-Spotfurry-PKCE", it)
+            }
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(0)

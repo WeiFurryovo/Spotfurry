@@ -53,7 +53,7 @@ internal class SpotfurryState internal constructor(
     private var likedTrackIds by mutableStateOf(emptySet<String>())
 
     val isLiked: Boolean
-        get() = !isSpotifyNotice && queue.isNotEmpty() && currentTrack.id in likedTrackIds
+        get() = !isSpotifyPlayback && queue.isNotEmpty() && currentTrack.id in likedTrackIds
 
     private var shuffleOrder by mutableStateOf(emptyList<String>())
 
@@ -82,6 +82,8 @@ internal class SpotfurryState internal constructor(
     private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifySuspended }
 
     private var origin by mutableStateOf(Origin.Preview)
+    var disallowed: Set<String> = emptySet()
+        private set
     private var remoteDeviceName by mutableStateOf<String?>(null)
 
     // A scope change invalidates pending reads, including errors from a previous account.
@@ -196,6 +198,7 @@ internal class SpotfurryState internal constructor(
             volumePercent = 72
         }
         origin = Origin.Preview
+        disallowed = emptySet()
         remoteDeviceName = null
         queue = playlist.tracks
         currentTrackId = playlist.tracks.firstOrNull()?.id ?: EmptyTrack.id
@@ -213,7 +216,8 @@ internal class SpotfurryState internal constructor(
         repeatMode: RepeatMode,
         volumePercent: Int?,
         deviceName: String?,
-        positionMs: Long? = null
+        positionMs: Long? = null,
+        disallowed: Set<String> = emptySet()
     ) {
         queue = listOf(track)
         currentTrackId = track.id
@@ -230,6 +234,7 @@ internal class SpotfurryState internal constructor(
         this.repeatMode = repeatMode
         // Do not fall back to the demo volume when the current device reports none.
         this.volumePercent = volumePercent?.takeIf { it in 0..100 }
+        this.disallowed = disallowed
         origin = Origin.SpotifyRemote
         remoteDeviceName = deviceName?.takeIf { it.isNotBlank() }
         rebuildShuffleOrderIfNeeded()
@@ -253,6 +258,7 @@ internal class SpotfurryState internal constructor(
         isPlaying = false
         origin = Origin.SpotifyNotice
         hasProgress = false
+        disallowed = emptySet()
         remoteDeviceName = null
         volumePercent = null
         shuffleOrder = emptyList()
@@ -309,7 +315,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun toggleLike() {
-        if (isSpotifyNotice || queue.isEmpty()) {
+        if (isSpotifyPlayback || queue.isEmpty()) {
             return
         }
 

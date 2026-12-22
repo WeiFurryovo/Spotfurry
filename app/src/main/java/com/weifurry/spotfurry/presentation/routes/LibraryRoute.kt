@@ -24,6 +24,7 @@ internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenAppleMusic: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
+    onOpenSpotifyLibrary: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit
 ) {
     val listState = rememberTransformingLazyColumnState()
@@ -58,6 +59,22 @@ internal fun LibraryRoute(
                     Text("音乐库")
                 }
             }
+            item(key = "spotify-library") {
+                TrackCard(
+                    title = "Spotify 音乐库",
+                    body = "我的歌单 · 已喜欢的歌曲",
+                    onClick = onOpenSpotifyLibrary,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "spotify-account") {
+                TrackCard(
+                    title = "Spotify 遥控与账号",
+                    body = "扫码登录、授权状态与设备遥控",
+                    onClick = onOpenSpotifyAccount,
+                    transformationSpec = transformationSpec
+                )
+            }
             item(key = "fixed-playlists") {
                 TrackCard(
                     title = "演示歌单",
@@ -70,14 +87,6 @@ internal fun LibraryRoute(
                     title = "Apple Music 实验",
                     body = "检测 MusicKit SDK，登录后测试在手表内在线播放",
                     onClick = onOpenAppleMusic,
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "spotify-account") {
-                TrackCard(
-                    title = "Spotify 遥控",
-                    body = "手机扫码登录，控制已有播放设备。手表端不播放音频。",
-                    onClick = onOpenSpotifyAccount,
                     transformationSpec = transformationSpec
                 )
             }

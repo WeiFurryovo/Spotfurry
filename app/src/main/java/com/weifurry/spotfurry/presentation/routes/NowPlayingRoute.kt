@@ -86,13 +86,15 @@ internal fun NowPlayingRoute(
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "like") {
-                ActionRowButton(
-                    label = if (state.isLiked) "已喜欢" else "喜欢歌曲",
-                    detail = "把这首歌加入手表收藏",
-                    onClick = state::toggleLike,
-                    transformationSpec = transformationSpec
-                )
+            if (!state.isSpotifyPlayback) {
+                item(key = "like") {
+                    ActionRowButton(
+                        label = if (state.isLiked) "已喜欢" else "喜欢歌曲",
+                        detail = "仅收藏演示歌曲",
+                        onClick = state::toggleLike,
+                        transformationSpec = transformationSpec
+                    )
+                }
             }
             item(key = "shuffle") {
                 ActionRowButton(
