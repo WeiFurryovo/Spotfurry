@@ -1,5 +1,7 @@
 # Spotfurry
 
+> **接手开发先读 [HANDOFF.md](HANDOFF.md)（2026-12-22）。** 本分支 `experiment/wear-local-audio` 是未完成的本地音频实验快照，仍缺 `LocalAudioRoute` 和 `LocalAudioService`，不能直接构建。需要可构建的 P0-04 请用 [review/wear-playback 的 65549b9](https://github.com/WeiFurryovo/Spotfurry/tree/65549b9abcbe5422b928a94197c49dfcaf11fae2)，不要从旧 `main` 开始。Spotify 手表本机全曲播放尚未实现。
+
 Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照抄手机端播放器，而是先做出一个适合圆形小屏的 `流媒体播放体验`。
 
 当前仓库已经初始化为一个可继续扩展的首版工程骨架，重点先放在三个问题：
