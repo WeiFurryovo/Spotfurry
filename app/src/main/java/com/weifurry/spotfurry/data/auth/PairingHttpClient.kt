@@ -3,6 +3,7 @@ package com.weifurry.spotfurry.data.auth
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.ProtocolException
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -13,11 +14,26 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-// Do not include a response body, URL, session identifier or token in an error.
+// Only fixed labels and numeric codes leave the transport layer as display text.
 internal class PairingHttpError(val status: Int, val cloudflareCode: Int? = null) :
     IOException("HTTP $status" + (cloudflareCode?.let { " · CF $it" } ?: ""))
 
 internal class PairingFormatError : IOException("Invalid pairing response")
+
+// Labels describe the operation in progress, not a guessed wire-level cause.
+internal enum class PairingStep { LINK, SEND, HEAD, BODY }
+
+internal class PairingIoError(val step: PairingStep, cause: IOException) :
+    IOException("Pairing I/O: ${step.name}", cause)
+
+private inline fun <T> atStep(step: PairingStep, action: () -> T): T =
+    try {
+        action()
+    } catch (e: PairingFormatError) {
+        throw e
+    } catch (e: IOException) {
+        throw PairingIoError(step, e)
+    }
 
 internal class PairingHttpClient(
     private val json: Json = Json { ignoreUnknownKeys = true },
@@ -27,25 +43,33 @@ internal class PairingHttpClient(
         url: URL,
         method: String,
         bearerToken: String? = null,
+        timeoutMs: Int = CONNECTION_TIMEOUT_MS,
         decode: Json.(String) -> T
     ): T = withContext(dispatcher) {
-        val connection = url.openConnection() as HttpURLConnection
+        val connection = atStep(PairingStep.LINK) { url.openConnection() as HttpURLConnection }
         try {
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            connection.connectTimeout = CONNECTION_TIMEOUT_MS
-            connection.readTimeout = CONNECTION_TIMEOUT_MS
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Spotfurry/0.1.0 (Wear OS)")
             bearerToken?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
             if (method == "POST") {
-                // The start endpoint expects no payload. Explicitly finish the zero-byte upload.
                 connection.doOutput = true
                 connection.setFixedLengthStreamingMode(0)
-                connection.outputStream.use { it.flush() }
             }
-            val status = connection.responseCode
+            atStep(PairingStep.LINK) { connection.connect() }
+            if (method == "POST") {
+                // No request body. Closing the output completes the empty upload.
+                atStep(PairingStep.SEND) { connection.outputStream.use { } }
+            }
+            val status = atStep(PairingStep.HEAD) {
+                connection.responseCode.also {
+                    if (it !in 100..599) throw ProtocolException("Invalid status line")
+                }
+            }
             if (status !in 200..299) {
                 val edgeCode = try {
                     connection.errorStream?.use { stream ->
@@ -60,7 +84,7 @@ internal class PairingHttpClient(
                 }
                 throw PairingHttpError(status, edgeCode)
             }
-            val body = connection.inputStream.use { it.readLimited() }
+            val body = atStep(PairingStep.BODY) { connection.inputStream.use { it.readLimited() } }
             if (!body.trimStart().startsWith('{')) throw PairingFormatError()
             try {
                 json.decode(body)

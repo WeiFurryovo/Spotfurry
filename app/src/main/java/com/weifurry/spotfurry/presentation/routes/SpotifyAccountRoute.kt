@@ -44,6 +44,7 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
 import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
 import com.weifurry.spotfurry.data.spotify.canRetryStatus
+import com.weifurry.spotfurry.data.spotify.needsHealthCheck
 import com.weifurry.spotfurry.data.spotify.pairingHint
 import com.weifurry.spotfurry.data.spotify.validationHint
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
@@ -107,6 +108,20 @@ private fun SpotifyPairingRoute(
     var error by remember(attempt) { mutableStateOf<String?>(null) }
     var completed by remember(attempt) { mutableStateOf(false) }
     var warning by remember(attempt) { mutableStateOf<String?>(null) }
+    var checkBackend by remember(attempt) { mutableStateOf(false) }
+    var health by remember(attempt) { mutableStateOf<String?>(null) }
+
+    // The failed POST stays failed. Only the read-only check can resume with the screen.
+    LaunchedEffect(config, lifecycle, attempt, checkBackend) {
+        if (!checkBackend) return@LaunchedEffect
+        val id = attempt
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (completed || id != attempt || health != null) return@repeatOnLifecycle
+            val outcome = client.checkHealth(config.authBaseUrl)
+            currentCoroutineContext().ensureActive()
+            if (!completed && id == attempt) health = outcome
+        }
+    }
 
     // Keep a pending QR across a short trip to the watch face. Never accept a stale response.
     LaunchedEffect(config, lifecycle, attempt) {
@@ -123,6 +138,7 @@ private fun SpotifyPairingRoute(
                 if (activeAttempt != attempt || completed) return@repeatOnLifecycle
                 val created = result.getOrElse {
                     error = "创建失败 · S1\n${it.pairingHint()}"
+                    checkBackend = it.needsHealthCheck()
                     return@repeatOnLifecycle
                 }
                 created.validationHint()?.let {
@@ -154,6 +170,7 @@ private fun SpotifyPairingRoute(
                         continue
                     }
                     error = "查询失败 · P1\n${failure.pairingHint()}"
+                    checkBackend = failure.needsHealthCheck()
                     break
                 }
                 warning = null
@@ -186,7 +203,7 @@ private fun SpotifyPairingRoute(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Caption(if (error == null) "手机扫码" else "配对诊断", emphasis = true)
+        Caption(if (error == null) "手机扫码" else "配对诊断 V2", emphasis = true)
         if (visible != null) {
             Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
                 QrCodeImage(visible.pairUrl, "Spotify 配对二维码", Modifier.size(qrSize))
@@ -194,7 +211,11 @@ private fun SpotifyPairingRoute(
             Caption(warning ?: "配对码 ${visible.code}")
         } else {
             Caption(error ?: if (completed) "已登录" else "正在创建二维码…")
-            if (error != null) Caption("点右侧按钮刷新")
+            if (checkBackend) {
+                Caption(health?.let { "GET · $it" } ?: "检测连接中…", emphasis = true)
+            } else if (error != null) {
+                Caption("点右侧按钮刷新")
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SmallIconBubble(

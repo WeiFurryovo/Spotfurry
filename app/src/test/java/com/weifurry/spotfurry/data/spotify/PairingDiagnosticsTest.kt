@@ -3,6 +3,8 @@ package com.weifurry.spotfurry.data.spotify
 import com.weifurry.spotfurry.data.auth.PairingFormatError
 import com.weifurry.spotfurry.data.auth.PairingHttpClient
 import com.weifurry.spotfurry.data.auth.PairingHttpError
+import com.weifurry.spotfurry.data.auth.PairingIoError
+import com.weifurry.spotfurry.data.auth.PairingStep
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -111,6 +113,64 @@ class PairingDiagnosticsTest {
         }
     }
 
+    @Test fun ioErrorsAreTaggedAtTheFailingOperation() {
+        for (step in com.weifurry.spotfurry.data.auth.PairingStep.values()) {
+            val c = FakeConnection(200, "{}", step)
+            val failure = request(c, "POST").exceptionOrNull()!!
+            val wrapped = IllegalStateException("start failed", failure)
+            assertEquals("${step.name}-RESET", wrapped.diagnosticCode())
+            assertTrue(wrapped.pairingHint().contains("${step.name}-RESET"))
+            assertFalse(wrapped.pairingHint().contains("private-test-marker"))
+            assertTrue(wrapped.needsHealthCheck())
+            assertTrue(c.disconnected)
+        }
+    }
+
+    @Test fun nestedErrorsOnlyExposeFixedDiagnostics() {
+        val cases = listOf(
+            UnknownHostException() to "DNS",
+            SocketTimeoutException() to "TIMEOUT",
+            java.io.EOFException() to "EOF",
+            javax.net.ssl.SSLPeerUnverifiedException("private-test-marker") to "CERT",
+            SSLHandshakeException("private-test-marker") to "TLS",
+            ConnectException("ECONNREFUSED") to "REFUSED",
+            IOException("EPIPE") to "PIPE",
+            IOException("ENETUNREACH") to "NO-ROUTE",
+            java.net.ProtocolException("private-test-marker") to "PROTOCOL",
+            java.net.SocketException("private-test-marker") to "SOCKET",
+            IOException("private-test-marker") to "IO"
+        )
+        for ((cause, expected) in cases) {
+            val error = PairingIoError(PairingStep.LINK, cause)
+            assertEquals("LINK-$expected", error.diagnosticCode())
+            assertFalse(error.pairingHint().contains("private-test-marker"))
+        }
+    }
+
+    @Test fun denialAndCancellationDoNotStartExtraRequests() {
+        assertFalse(PairingHttpError(403, 1010).needsHealthCheck())
+        assertFalse(PairingHttpError(429).needsHealthCheck())
+        assertFalse(IllegalStateException(CancellationException("cancelled")).needsHealthCheck())
+        assertFalse(PairingIoError(PairingStep.HEAD, java.net.ProtocolException()).canRetryStatus())
+        assertEquals("CF1010", PairingHttpError(403, 1010).diagnosticCode())
+        assertEquals("HTTP429", PairingHttpError(429).diagnosticCode())
+    }
+
+    @Test fun noStatusLineIsNotAServerErrorCode() {
+        val failure = request(FakeConnection(-1, "")).exceptionOrNull()!!
+        assertEquals("HEAD-PROTOCOL", failure.diagnosticCode())
+        assertFalse(failure.canRetryStatus())
+    }
+
+    @Test fun healthOnlyReportsConnectivityAndConfiguration() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        assertEquals("OK", json.healthCode("""{"ok":true,"other":"ignored"}"""))
+        assertEquals("OK", json.healthCode("""{"ok":true,"spotifyOAuthConfigured":true}"""))
+        assertEquals("NO-OAUTH", json.healthCode("""{"ok":true,"spotifyOAuthConfigured":false}"""))
+        assertEquals("NOT-READY", json.healthCode("""{"ok":false}"""))
+        assertEquals("CONFIG", runBlocking { SpotifyPairingClient().checkHealth("http://example.org") })
+    }
+
     private fun request(c: FakeConnection, method: String = "GET"): Result<SpotifyPairingStatusResponse> = runBlocking {
         val endpoint = URL(null, "https://example.org/pairing", object : URLStreamHandler() {
             override fun openConnection(url: URL) = c
@@ -122,17 +182,36 @@ class PairingDiagnosticsTest {
         }
     }
 
-    private class FakeConnection(private val status: Int, private val content: String) :
-        HttpURLConnection(URI("https://example.org/").toURL()) {
+    private class FakeConnection(
+        private val status: Int,
+        private val content: String,
+        private val failAt: PairingStep? = null
+    ) : HttpURLConnection(URI("https://example.org/").toURL()) {
         val written = ByteArrayOutputStream()
         val fixedSize get() = fixedContentLength
         var disconnected = false
-        override fun connect() = Unit
+
+        private fun checkStep(step: PairingStep) {
+            if (failAt == step) {
+                throw java.net.SocketException("ECONNRESET private-test-marker")
+            }
+        }
+
+        override fun connect() = checkStep(PairingStep.LINK)
         override fun disconnect() { disconnected = true }
         override fun usingProxy() = false
-        override fun getResponseCode() = status
-        override fun getInputStream() = ByteArrayInputStream(content.toByteArray())
+        override fun getResponseCode(): Int {
+            checkStep(PairingStep.HEAD)
+            return status
+        }
+        override fun getInputStream(): ByteArrayInputStream {
+            checkStep(PairingStep.BODY)
+            return ByteArrayInputStream(content.toByteArray())
+        }
         override fun getErrorStream() = inputStream
-        override fun getOutputStream() = written
+        override fun getOutputStream(): ByteArrayOutputStream {
+            checkStep(PairingStep.SEND)
+            return written
+        }
     }
 }
