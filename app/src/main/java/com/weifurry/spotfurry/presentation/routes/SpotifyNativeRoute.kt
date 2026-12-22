@@ -52,6 +52,7 @@ import com.weifurry.spotfurry.audio.formatMillisClock
 import com.weifurry.spotfurry.presentation.components.ActionRowButton
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
 import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.spotifynative.AccountProductCheck
 import com.weifurry.spotfurry.spotifynative.DevicePollOutcome
 import com.weifurry.spotfurry.spotifynative.LibrespotBridge
 import com.weifurry.spotfurry.spotifynative.NativePlaybackPhase
@@ -61,6 +62,7 @@ import com.weifurry.spotfurry.spotifynative.SpotifyDeviceAuthClient
 import com.weifurry.spotfurry.spotifynative.SpotifyDeviceAuthSession
 import com.weifurry.spotfurry.spotifynative.SpotifyNativeAudioService
 import com.weifurry.spotfurry.spotifynative.SpotifyNativeAudioService.Companion.toNativeSnapshotOrNull
+import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -83,6 +85,7 @@ internal fun SpotifyNativeRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mainExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
     val deviceAuthClient = remember { SpotifyDeviceAuthClient() }
+    val drmReport = remember { WatchDrmProbe.inspect() }
 
     var snapshot by remember { mutableStateOf(NativePlaybackSnapshot()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -285,7 +288,25 @@ internal fun SpotifyNativeRoute(
                 }
                 is DevicePollOutcome.Authorized -> {
                     pairingWithCore = true
-                    authStatus = "已拿到授权，正在连接 Spotify 保存本机凭证…"
+                    authStatus = "已拿到授权，正在校验账号订阅类型…"
+                    when (val check = deviceAuthClient.checkAccountProduct(outcome.accessToken)) {
+                        is AccountProductCheck.NonPremium -> {
+                            pairingWithCore = false
+                            deviceSession = null
+                            authStatus =
+                                "当前账号为免费账号（${check.product}），librespot 仅支持 Spotify Premium，已安全拦截避免闪退。"
+                            break
+                        }
+                        is AccountProductCheck.Failed -> {
+                            pairingWithCore = false
+                            deviceSession = null
+                            authStatus = check.message
+                            break
+                        }
+                        AccountProductCheck.Premium -> {
+                            authStatus = "已确认 Premium，正在连接 Spotify 保存本机凭证…"
+                        }
+                    }
                     val pairArgs =
                         Bundle().apply {
                             putString(SpotifyNativeAudioService.EXTRA_ACCESS_TOKEN, outcome.accessToken)
@@ -358,6 +379,14 @@ internal fun SpotifyNativeRoute(
                 ) {
                     Text("Spotify 本机播放")
                 }
+            }
+
+            item(key = "native-drm-probe") {
+                TrackCard(
+                    title = "本机 Widevine / 硬件检测",
+                    body = drmReport.summary(),
+                    transformationSpec = transformationSpec
+                )
             }
 
             if (!LibrespotBridge.isAvailable) {

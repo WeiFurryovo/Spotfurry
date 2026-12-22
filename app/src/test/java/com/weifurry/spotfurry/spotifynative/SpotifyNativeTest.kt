@@ -139,6 +139,53 @@ class SpotifyNativeTest {
     }
 
     @Test
+    fun accountProductCheckBlocksFreeAccountsBeforeLibrespotConnect() = runBlocking {
+        var nextGet = DeviceHttpReply(200, """{"id":"u1","product":"free"}""")
+        val client =
+            SpotifyDeviceAuthClient(
+                get = { _, _ -> nextGet },
+                dispatcher = Dispatchers.Unconfined
+            )
+
+        assertEquals(AccountProductCheck.NonPremium("free"), client.checkAccountProduct("tok"))
+
+        nextGet = DeviceHttpReply(200, """{"id":"u1","product":"premium"}""")
+        assertEquals(AccountProductCheck.Premium, client.checkAccountProduct("tok"))
+
+        nextGet = DeviceHttpReply(401, """{"error":{"status":401}}""")
+        assertTrue(client.checkAccountProduct("tok") is AccountProductCheck.Failed)
+    }
+
+    @Test
+    fun watchDrmReportFormatsSupportedAndUnsupportedStates() {
+        val supported =
+            WatchDrmReport(
+                widevineSupported = true,
+                widevineMp4AudioSupported = true,
+                securityLevel = "L3",
+                vendor = "Google",
+                version = "16.0.0",
+                abis = "armeabi-v7a",
+                nativeCoreLoaded = true
+            ).summary()
+        assertTrue(supported.contains("Widevine：支持（L3 · 支持 audio/mp4）"))
+        assertTrue(supported.contains("Google / 16.0.0"))
+        assertTrue(supported.contains("armeabi-v7a"))
+
+        val unsupported =
+            WatchDrmReport(
+                widevineSupported = false,
+                widevineMp4AudioSupported = false,
+                securityLevel = null,
+                vendor = null,
+                version = null,
+                abis = "armeabi-v7a",
+                nativeCoreLoaded = true
+            ).summary()
+        assertTrue(unsupported.contains("Widevine：不支持"))
+    }
+
+    @Test
     fun trackUriValidatorAcceptsStandardTrackAndEpisodeOnly() {
         assertTrue(isPlayableSpotifyTrackUri("spotify:track:4cOdK2wGLETKBW3PvgPWqT"))
         assertTrue(isPlayableSpotifyTrackUri("spotify:episode:512ojhOuo1ktJprKbVcKyQ"))
