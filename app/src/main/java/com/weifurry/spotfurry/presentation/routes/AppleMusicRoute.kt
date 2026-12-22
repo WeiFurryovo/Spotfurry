@@ -12,6 +12,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.EdgeButton
@@ -43,6 +45,11 @@ internal fun AppleMusicRoute(
     var hasMusicUserToken by remember { mutableStateOf(tokenStore.hasMusicUserToken) }
     var statusMessage by remember {
         mutableStateOf("先检查 SDK 和本地配置，然后在真机上登录 Apple Music。")
+    }
+
+    // The pairing screen can update the store while this entry stays composed.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasMusicUserToken = tokenStore.hasMusicUserToken
     }
 
     fun refreshAvailability() {
@@ -121,7 +128,6 @@ internal fun AppleMusicRoute(
                 TrackCard(
                     title = "实验播放模式",
                     body = statusBody(config, availability, hasMusicUserToken, statusMessage),
-                    onClick = {},
                     transformationSpec = transformationSpec
                 )
             }
@@ -162,7 +168,15 @@ internal fun AppleMusicRoute(
                         bridge
                             .createAuthenticationIntent(context, config.developerToken)
                             .fold(
-                                onSuccess = authLauncher::launch,
+                                onSuccess = { intent ->
+                                    try {
+                                        authLauncher.launch(intent)
+                                    } catch (_: android.content.ActivityNotFoundException) {
+                                        statusMessage = "手表没有可用的 Apple Music 登录应用，请使用扫码登录。"
+                                    } catch (_: SecurityException) {
+                                        statusMessage = "系统不允许启动登录页，请使用扫码登录。"
+                                    }
+                                },
                                 onFailure = {
                                     statusMessage = it.message ?: "无法启动 Apple Music 登录"
                                 }

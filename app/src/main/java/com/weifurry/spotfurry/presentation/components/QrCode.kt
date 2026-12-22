@@ -3,6 +3,11 @@ package com.weifurry.spotfurry.presentation.components
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.wear.compose.material3.Text
+import com.google.zxing.WriterException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -22,9 +27,21 @@ internal fun QrCodeImage(
 ) {
     val qrImage =
         remember(content) {
-            createQrBitmap(content = content, pixelSize = QR_BITMAP_SIZE).asImageBitmap()
+            try {
+                createQrBitmap(content = content, pixelSize = QR_BITMAP_SIZE).asImageBitmap()
+            } catch (_: WriterException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
         }
 
+    if (qrImage == null) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text("二维码无效，请刷新", color = Color.Black)
+        }
+        return
+    }
     Image(
         bitmap = qrImage,
         contentDescription = contentDescription,

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material3.Text
@@ -44,6 +46,7 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
 import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
 import com.weifurry.spotfurry.data.spotify.canRetryStatus
+import com.weifurry.spotfurry.data.spotify.isValidPairingBackend
 import com.weifurry.spotfurry.data.spotify.needsHealthCheck
 import com.weifurry.spotfurry.data.spotify.pairingHint
 import com.weifurry.spotfurry.data.spotify.validationHint
@@ -52,6 +55,7 @@ import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun SpotifyAccountRoute(
@@ -63,6 +67,10 @@ internal fun SpotifyAccountRoute(
     val context = LocalContext.current
     val config = remember(context) { SpotifyPairingConfig.fromResources(context) }
     var signedIn by remember(tokenStore) { mutableStateOf(tokenStore.validAccessToken().isNotBlank()) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        signedIn = tokenStore.validAccessToken().isNotBlank()
+    }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().clip(CircleShape).background(
@@ -123,81 +131,112 @@ private fun SpotifyPairingRoute(
         }
     }
 
-    // Keep a pending QR across a short trip to the watch face. Never accept a stale response.
-    LaunchedEffect(config, lifecycle, attempt) {
-        val activeAttempt = attempt
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (completed || error != null) return@repeatOnLifecycle
-            if (!config.authBaseUrl.startsWith("https://", ignoreCase = true)) {
-                error = "请配置 HTTPS 配对服务"
-                return@repeatOnLifecycle
-            }
-            val current = session ?: run {
-                val result = client.startPairing(config.authBaseUrl)
-                currentCoroutineContext().ensureActive()
-                if (activeAttempt != attempt || completed) return@repeatOnLifecycle
-                val created = result.getOrElse {
-                    error = "创建失败 · S1\n${it.pairingHint()}"
-                    checkBackend = it.needsHealthCheck()
-                    return@repeatOnLifecycle
-                }
-                created.validationHint()?.let {
-                    error = "会话无效 · S2\n$it"
-                    return@repeatOnLifecycle
-                }
-                session = created
-                created
-            }
-            var failures = 0
-            while (activeAttempt == attempt && error == null && !completed) {
-                val remainingMs = current.expiresAt - System.currentTimeMillis()
-                if (remainingMs <= 0) {
+    // Creating a session is not idempotent. Once the screen is visible, keep
+    // this one request alive across a short STOP/START, but not a refresh or exit.
+    val id = attempt
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    fun current() = id == attempt && !completed && error == null
+    LaunchedEffect(config, id) {
+        if (session != null || !current()) return@LaunchedEffect
+        if (!isValidPairingBackend(config.authBaseUrl)) {
+            error = "请配置 HTTPS 配对服务"
+            return@LaunchedEffect
+        }
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+        if (!current()) return@LaunchedEffect
+        val result = client.startPairing(config.authBaseUrl)
+        currentCoroutineContext().ensureActive()
+        if (!current()) return@LaunchedEffect
+        val created = result.getOrElse {
+            error = "创建失败 · S1\n${it.pairingHint()}"
+            checkBackend = it.needsHealthCheck()
+            return@LaunchedEffect
+        }
+        created.validationHint()?.let {
+            error = "会话无效 · S2\n$it"
+            return@LaunchedEffect
+        }
+        session = created
+    }
+
+    val pending = session?.takeIf { current() }
+    if (pending != null) {
+        fun isPending() = current() && session === pending
+        // Independent deadline: even a stalled GET cannot keep an expired QR on screen.
+        LaunchedEffect(id, pending) {
+            while (isPending()) {
+                val remaining = pending.expiresAt - System.currentTimeMillis()
+                if (remaining <= 0) {
                     error = "EXPIRED · 二维码已过期\n请核对时间后刷新"
+                    session = null
                     break
                 }
-                val interval = current.pollAfterMs.coerceAtLeast(1_000).toLong()
-                delay(minOf(interval * (1 + failures), remainingMs))
-                if (activeAttempt != attempt || completed) break
-                if (System.currentTimeMillis() >= current.expiresAt) continue
-                val result = client.checkStatus(config.authBaseUrl, current.sessionId, current.watchSecret)
-                currentCoroutineContext().ensureActive()
-                if (activeAttempt != attempt || completed) break
-                val failure = result.exceptionOrNull()
-                if (failure != null) {
-                    if (failure.canRetryStatus() && failures < 2) {
-                        failures++
-                        warning = "网络波动 · 重试 $failures/2"
-                        continue
+                delay(remaining.coerceAtMost(30_000L))
+            }
+        }
+        LaunchedEffect(config, lifecycle, id, pending) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var failures = 0
+                while (isPending()) {
+                    val remaining = pending.expiresAt - System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        error = "二维码已过期，请刷新"
+                        session = null
+                        break
                     }
-                    error = "查询失败 · P1\n${failure.pairingHint()}"
-                    checkBackend = failure.needsHealthCheck()
-                    break
-                }
-                warning = null
-                failures = 0
-                val status = result.getOrThrow()
-                when (status.status) {
-                    "pending" -> continue
-                    "authorized" -> {
-                        val token = status.accessToken.orEmpty()
-                        val seconds = status.expiresIn ?: 3_600
-                        if (token.isBlank() || seconds <= 60) {
-                            error = "登录结果无效，请刷新"
-                        } else {
-                            tokenStore.saveAccessToken(token, seconds)
-                            completed = true
-                            onAuthorized()
+                    val interval = pending.pollAfterMs.coerceAtLeast(1_000).toLong()
+                    delay(minOf(interval * (1 + failures), remaining))
+                    if (!isPending()) break
+                    if (System.currentTimeMillis() >= pending.expiresAt) continue
+                    val result = client.checkStatus(config.authBaseUrl, pending.sessionId, pending.watchSecret)
+                    currentCoroutineContext().ensureActive()
+                    if (!isPending()) break
+                    val failure = result.exceptionOrNull()
+                    if (failure != null) {
+                        if (failure.canRetryStatus() && failures < 2) {
+                            failures++
+                            warning = "网络波动 · 重试 $failures/2"
+                            continue
                         }
+                        error = "查询失败 · P1\n${failure.pairingHint()}"
+                        checkBackend = failure.needsHealthCheck()
+                        session = null
+                        break
                     }
-                    "expired" -> error = "二维码已过期，请刷新"
-                    else -> error = "P2 · 配对状态异常，请刷新"
+                    warning = null
+                    failures = 0
+                    val status = result.getOrThrow()
+                    val deadline = minOf(pending.expiresAt, status.expiresAt ?: pending.expiresAt)
+                    when {
+                        deadline <= System.currentTimeMillis() || status.status == "expired" ->
+                            error = "二维码已过期，请刷新"
+                        !status.error.isNullOrBlank() -> error = "P2 · 配对失败，请刷新"
+                        status.status == "pending" -> {
+                            if (deadline < pending.expiresAt) session = pending.copy(expiresAt = deadline)
+                            continue
+                        }
+                        status.status == "authorized" -> {
+                            val token = status.accessToken.orEmpty()
+                            val seconds = status.expiresIn ?: 3_600
+                            if (token.isBlank() || seconds <= 60) {
+                                error = "登录结果无效，请刷新"
+                            } else {
+                                tokenStore.saveAccessToken(token, seconds)
+                                completed = true
+                                onAuthorized()
+                            }
+                        }
+                        else -> error = "P2 · 配对状态异常，请刷新"
+                    }
+                    session = null
+                    break
                 }
             }
         }
     }
-
-    val qrSize = (diameter - 110).coerceIn(76, 122).dp
-    val visible = session?.takeIf { error == null && !completed }
+    if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED) || completed) return
+    val qrSize = (diameter - 124).coerceIn(78, 124).dp
+    val visible = pending?.takeIf { it.expiresAt > System.currentTimeMillis() }
     Column(
         modifier = Modifier.fillMaxWidth(0.82f).verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -210,7 +249,7 @@ private fun SpotifyPairingRoute(
             }
             Caption(warning ?: "配对码 ${visible.code}")
         } else {
-            Caption(error ?: if (completed) "已登录" else "正在创建二维码…")
+            Caption(error ?: "正在创建二维码…")
             if (checkBackend) {
                 Caption(health?.let { "GET · $it" } ?: "检测连接中…", emphasis = true)
             } else if (error != null) {
@@ -225,13 +264,15 @@ private fun SpotifyPairingRoute(
                 size = 36.dp,
                 iconSize = 17.dp
             )
-            SmallIconBubble(
-                icon = Icons.Filled.Refresh,
-                onClick = { attempt++ },
-                contentDescription = "刷新 Spotify 二维码",
-                size = 36.dp,
-                iconSize = 17.dp
-            )
+            if (error != null || pending != null) {
+                SmallIconBubble(
+                    icon = Icons.Filled.Refresh,
+                    onClick = { if (!completed && id == attempt) attempt++ },
+                    contentDescription = "刷新 Spotify 二维码",
+                    size = 36.dp,
+                    iconSize = 17.dp
+                )
+            }
         }
     }
 }

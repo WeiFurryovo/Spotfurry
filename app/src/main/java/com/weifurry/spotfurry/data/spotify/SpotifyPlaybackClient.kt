@@ -2,6 +2,7 @@ package com.weifurry.spotfurry.data.spotify
 
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -105,7 +106,7 @@ internal class SpotifyPlaybackClient(
         val currentItem = item ?: return null
         val title = currentItem.name.trim().ifBlank { return null }
         val durationMs = currentItem.durationMs.coerceAtLeast(0)
-        val durationSeconds = (durationMs / 1000L).toInt().coerceAtLeast(0)
+        val durationSeconds = (durationMs / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val progress = progressMs?.takeIf { durationMs > 0 && it >= 0 }
             ?.let { (it.toFloat() / durationMs.toFloat()).coerceAtMost(1f) }
 
@@ -115,6 +116,7 @@ internal class SpotifyPlaybackClient(
             artist = currentItem.artistLabel(),
             durationSeconds = durationSeconds,
             progress = progress,
+            positionMs = progressMs?.takeIf { durationMs > 0 && it >= 0 }?.coerceAtMost(durationMs),
             isPlaying = isPlaying,
             shuffleEnabled = shuffleState,
             repeatMode = repeatState.toSpotifyRepeatMode(),
@@ -153,54 +155,42 @@ internal class SpotifyPlaybackClient(
         pathAndQuery: String
     ): SpotifyApiResponse =
         withContext(dispatcher) {
+            cooldown.checkAllowed()
             val connection =
                 (URL("$SPOTIFY_API_BASE$pathAndQuery").openConnection() as HttpURLConnection)
             try {
                 connection.requestMethod = method
+                connection.useCaches = false
+                connection.instanceFollowRedirects = false
                 connection.connectTimeout = CONNECTION_TIMEOUT_MS
                 connection.readTimeout = CONNECTION_TIMEOUT_MS
                 connection.setRequestProperty("accept", "application/json")
                 connection.setRequestProperty("authorization", "Bearer $accessToken")
 
                 val statusCode = connection.responseCode
-                val body = connection.readResponseBody(statusCode)
                 if (statusCode !in 200..299) {
-                    throw SpotifyApiException(
-                        statusCode = statusCode,
-                        detail = body.ifBlank { "HTTP $statusCode" }
-                    )
+                    if (statusCode == 429) cooldown.onRateLimited(connection.getHeaderField("Retry-After"))
+                    throw SpotifyApiException(statusCode)
                 }
-
-                SpotifyApiResponse(
-                    statusCode = statusCode,
-                    body = body
-                )
+                val body = if (statusCode == HTTP_NO_CONTENT || method != "GET") ""
+                    else connection.inputStream.bufferedReader().use { it.readText() }
+                SpotifyApiResponse(statusCode, body)
             } finally {
                 connection.disconnect()
             }
         }
 
-    private fun HttpURLConnection.readResponseBody(statusCode: Int): String {
-        val stream =
-            if (statusCode in 200..299) {
-                inputStream
-            } else {
-                errorStream
-            }
-
-        return stream
-            ?.bufferedReader()
-            ?.use { it.readText() }
-            .orEmpty()
-    }
-
     private fun <T> Result<T>.mapFailure(prefix: String): Result<T> =
         fold(
             onSuccess = { Result.success(it) },
-            onFailure = { Result.failure(IllegalStateException("$prefix：${it.message}", it)) }
+            onFailure = {
+                if (it is CancellationException) throw it
+                Result.failure(IllegalStateException(prefix, it))
+            }
         )
 
     private companion object {
+        val cooldown = PlaybackCooldown()
         const val SPOTIFY_API_BASE = "https://api.spotify.com/v1"
         const val CONNECTION_TIMEOUT_MS = 10_000
         const val HTTP_NO_CONTENT = 204
@@ -218,6 +208,7 @@ internal data class SpotifyPlaybackSnapshot(
     val artist: String,
     val durationSeconds: Int,
     val progress: Float?,
+    val positionMs: Long?,
     val restricted: Boolean,
     val isPlaying: Boolean,
     val shuffleEnabled: Boolean,
@@ -232,10 +223,21 @@ internal enum class SpotifyRepeatMode(val apiValue: String) {
     Track("track")
 }
 
-internal class SpotifyApiException(
-    val statusCode: Int,
-    detail: String
-) : IllegalStateException("Spotify API $statusCode：$detail")
+internal class SpotifyApiException(val statusCode: Int) : IllegalStateException("Spotify API $statusCode")
+
+internal class PlaybackCooldown(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    @Volatile private var blockedUntil = Long.MIN_VALUE
+
+    @Synchronized fun onRateLimited(header: String?) {
+        val seconds = header?.trim()?.toLongOrNull()?.takeIf { it >= 0 } ?: 30L
+        val duration = seconds.coerceIn(1L, Int.MAX_VALUE.toLong()) * 1000L
+        blockedUntil = maxOf(blockedUntil, nowMs() + duration)
+    }
+
+    fun checkAllowed() {
+        if (nowMs() < blockedUntil) throw SpotifyApiException(429)
+    }
+}
 
 @Serializable
 private data class SpotifyPlaybackResponse(

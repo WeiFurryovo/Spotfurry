@@ -42,12 +42,13 @@ internal fun StatusPill(
                     color = if (active) Color(0xFF24442E) else Color(0xFF2A2A2A),
                     shape = RoundedCornerShape(50)
                 )
-                .padding(horizontal = 9.dp, vertical = 3.dp),
+                .padding(horizontal = 7.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             fontSize = 9.sp,
+            lineHeight = 12.sp,
             color = if (active) Color(0xFF99F7B2) else Color(0xFF9A9A9A),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -131,27 +132,17 @@ internal fun SecondaryPlayerButton(
     size: Dp,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier =
-            modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(Color(0xFF1F1F1F))
-                .border(
-                    width = 1.dp,
-                    color = Color(0xFF2B2B2B),
-                    shape = CircleShape
-                )
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = Color(0xFFD8D8D8),
-            modifier = Modifier.size(size * 0.46f)
-        )
-    }
+    SmallIconBubble(
+        icon = icon,
+        onClick = onClick,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        size = size,
+        iconSize = size * 0.46f,
+        bubbleColor = Color(0xFF1F1F1F),
+        borderColor = Color(0xFF2B2B2B),
+        iconTint = Color(0xFFD8D8D8)
+    )
 }
 
 @Composable
@@ -167,31 +158,23 @@ internal fun SmallIconBubble(
     borderColor: Color = Color(0xFF2D2D2D),
     iconTint: Color = Color(0xFFE5E5E5)
 ) {
+    // A caller can reserve a larger tap target without enlarging the visible bubble.
     Box(
-        modifier =
-            modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(
-                    if (highlighted) {
-                        Color(0xFF303030)
-                    } else {
-                        bubbleColor
-                    }
-                )
-                .border(
-                    width = 1.dp,
-                    color = borderColor,
-                    shape = CircleShape
-                )
-                .clickable(onClick = onClick),
+        modifier = modifier.clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(
+            modifier = Modifier.size(size)
+                .background(if (highlighted) Color(0xFF303030) else bubbleColor, CircleShape)
+                .border(1.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }

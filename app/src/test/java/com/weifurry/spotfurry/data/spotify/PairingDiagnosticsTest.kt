@@ -61,6 +61,17 @@ class PairingDiagnosticsTest {
         }
     }
 
+    @Test fun backendAndSessionMetadataAreValidatedAndRedacted() {
+        assertTrue(isValidPairingBackend("https://example.org/auth/"))
+        for (url in listOf("http://example.org/", "https://example.org:70000/", "https://user@example.org/", "https://example.org/?secret=yes", "https://example.org/#a")) {
+            assertFalse(isValidPairingBackend(url))
+        }
+        assertTrue(session.copy(code = "not\\nvalid").validationHint() != null)
+        assertTrue(session.copy(pairUrl = "https://example.org:65536/").validationHint() != null)
+        assertFalse(session.toString().contains(session.watchSecret))
+        assertFalse(SpotifyPairingStatusResponse("authorized", accessToken = "sensitive-marker").toString().contains("sensitive-marker"))
+    }
+
     @Test fun noRetriesForAccessDenialsInvalidDataOrCancellation() {
         listOf(PairingHttpError(403, 1010), PairingHttpError(401), PairingHttpError(429),
             PairingHttpError(302), PairingFormatError(), SSLHandshakeException("test"),

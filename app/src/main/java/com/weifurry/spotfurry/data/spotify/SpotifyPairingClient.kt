@@ -24,7 +24,7 @@ internal class SpotifyPairingClient(
 ) {
     suspend fun startPairing(authBaseUrl: String): Result<SpotifyPairingStartResponse> =
         runCatching {
-            require(authBaseUrl.isNotBlank()) { "缺少 Spotify 授权后端地址" }
+            require(isValidPairingBackend(authBaseUrl)) { "无效的配对服务地址" }
             httpClient.requestJson(
                 url = httpClient.endpoint(authBaseUrl, "/api/spotify/pairing/start"),
                 method = "POST"
@@ -36,7 +36,7 @@ internal class SpotifyPairingClient(
     // A single optional, unauthenticated GET on the same backend. Never replay a
     // start POST to diagnose an ambiguous result, and never send the watch secret.
     suspend fun checkHealth(authBaseUrl: String): String {
-        if (!authBaseUrl.startsWith("https://", ignoreCase = true)) return "CONFIG"
+        if (!isValidPairingBackend(authBaseUrl)) return "CONFIG"
         return try {
             httpClient.requestJson(
                 url = httpClient.endpoint(authBaseUrl, "/api/health"),
@@ -56,7 +56,7 @@ internal class SpotifyPairingClient(
         watchSecret: String
     ): Result<SpotifyPairingStatusResponse> =
         runCatching {
-            require(authBaseUrl.isNotBlank()) { "缺少 Spotify 授权后端地址" }
+            require(isValidPairingBackend(authBaseUrl)) { "无效的配对服务地址" }
             require(sessionId.isNotBlank()) { "缺少 Spotify sessionId" }
             require(watchSecret.isNotBlank()) { "缺少 Spotify watchSecret" }
 
@@ -176,12 +176,22 @@ internal fun Throwable.canRetryStatus(): Boolean {
     return chain.any { it is IOException }
 }
 
+private val pairingCode = Regex("[A-Za-z0-9-]{1,16}")
+
+internal fun isValidPairingBackend(value: String): Boolean {
+    val address = runCatching { URI(value) }.getOrNull() ?: return false
+    return address.scheme.equals("https", ignoreCase = true) && !address.host.isNullOrBlank() &&
+        address.rawUserInfo == null && address.rawQuery == null && address.rawFragment == null &&
+        (address.port == -1 || address.port in 1..65535)
+}
+
 internal fun SpotifyPairingStartResponse.validationHint(): String? {
-    if (sessionId.isBlank() || watchSecret.isBlank() || code.isBlank()) return "SESSION · 配对信息不全"
+    if (sessionId.isBlank() || watchSecret.isBlank() || !pairingCode.matches(code)) return "SESSION · 配对信息不全"
     if (pairUrl.toByteArray().size > 1500) return "URL · 配对地址过长"
     val address = runCatching { URI(pairUrl) }.getOrNull()
     if (address == null || !address.scheme.equals("https", ignoreCase = true) ||
-        address.host.isNullOrBlank() || address.rawUserInfo != null
+        address.host.isNullOrBlank() || address.rawUserInfo != null ||
+        (address.port != -1 && address.port !in 1..65535)
     ) return "URL · 配对地址无效"
     if (expiresAt <= 0 || pollAfterMs <= 0) return "FORMAT · 时间参数异常"
     return null
@@ -195,7 +205,9 @@ internal data class SpotifyPairingStartResponse(
     val pairUrl: String,
     val expiresAt: Long,
     val pollAfterMs: Int
-)
+) {
+    override fun toString() = "SpotifyPairingStartResponse(redacted)"
+}
 
 @Serializable
 internal data class SpotifyPairingStatusResponse(
@@ -206,4 +218,6 @@ internal data class SpotifyPairingStatusResponse(
     val tokenType: String? = null,
     val scope: String? = null,
     val error: String? = null
-)
+) {
+    override fun toString() = "SpotifyPairingStatusResponse(redacted)"
+}

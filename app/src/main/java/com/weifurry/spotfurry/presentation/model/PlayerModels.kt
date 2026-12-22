@@ -17,6 +17,7 @@ internal data class Playlist(
     val tracks: List<Track>
 )
 
+@kotlinx.serialization.Serializable
 internal enum class RepeatMode(val label: String) {
     Off("关闭"),
     Queue("列表循环"),

@@ -9,6 +9,10 @@ import com.weifurry.spotfurry.presentation.model.Playlist
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
 import com.weifurry.spotfurry.presentation.model.formatClock
+import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val EmptyTrack =
     Track(
@@ -17,6 +21,19 @@ private val EmptyTrack =
         artist = "等待播放内容",
         durationSeconds = 0
     )
+
+// Only demo identifiers are saved. Never put remote songs, device names or tokens in saved state.
+@Serializable
+private data class PreviewBookmark(
+    val playlist: String,
+    val track: String,
+    val elapsed: Int,
+    val playing: Boolean,
+    val volume: Int,
+    val repeat: RepeatMode,
+    val shuffle: List<String>,
+    val liked: List<String>
+)
 
 internal class SpotfurryState internal constructor(
     val playlists: List<Playlist>,
@@ -48,8 +65,12 @@ internal class SpotfurryState internal constructor(
     var repeatMode by mutableStateOf(RepeatMode.Queue)
         private set
 
-    var progress by mutableFloatStateOf(if (initialQueue.isEmpty()) 0f else 0.22f)
-        private set
+    private var elapsedSeconds by mutableIntStateOf(0)
+    private var remoteProgress by mutableFloatStateOf(0f)
+
+    val progress: Float
+        get() = if (isSpotifyPlayback) remoteProgress
+        else (elapsedSeconds.toFloat() / currentTrack.durationSeconds.coerceAtLeast(1)).coerceIn(0f, 1f)
 
     var hasProgress by mutableStateOf(initialQueue.isNotEmpty())
         private set
@@ -58,7 +79,7 @@ internal class SpotfurryState internal constructor(
         private set
 
     // A remote snapshot (even one named "Watch") is not a local audio session.
-    private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifyDisconnected }
+    private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifySuspended }
 
     private var origin by mutableStateOf(Origin.Preview)
     private var remoteDeviceName by mutableStateOf<String?>(null)
@@ -75,14 +96,21 @@ internal class SpotfurryState internal constructor(
     }
 
     fun disconnectSpotify(title: String) {
+        suspendSpotify(title, "请在音乐库中重新扫码")
+    }
+
+    // A suspended view is not a playable item. Explicitly reopen the remote to retry.
+    fun suspendSpotify(title: String, detail: String) {
         spotifyGeneration++
         if (isSpotifyPlayback) {
-            showSpotifyPlaybackNotice(title, "请在音乐库中重新扫码")
-            origin = Origin.SpotifyDisconnected
+            showSpotifyPlaybackNotice(title, detail)
+            origin = Origin.SpotifySuspended
         }
     }
 
     fun beginSpotifyRead(): Long = ++latestRead
+
+    fun invalidateSpotifyReads() { latestRead++ }
 
     fun acceptsSpotifyResult(generation: Int, read: Long? = null): Boolean =
         shouldPollSpotify && generation == spotifyGeneration && (read == null || read == latestRead)
@@ -94,7 +122,7 @@ internal class SpotfurryState internal constructor(
         get() = origin == Origin.SpotifyRemote || origin == Origin.SpotifyNotice
 
     val isSpotifyNotice: Boolean
-        get() = origin == Origin.SpotifyNotice || origin == Origin.SpotifyDisconnected
+        get() = origin == Origin.SpotifyNotice || origin == Origin.SpotifySuspended
 
     val playbackLabel: String
         get() = when (origin) {
@@ -104,7 +132,7 @@ internal class SpotfurryState internal constructor(
                 else -> "演示暂停"
             }
             Origin.SpotifyRemote -> if (isPlaying) "遥控 · 播放中" else "遥控 · 已暂停"
-            Origin.SpotifyNotice, Origin.SpotifyDisconnected -> "Spotify 提示"
+            Origin.SpotifyNotice, Origin.SpotifySuspended -> "Spotify 提示"
         }
 
     val currentTrack: Track
@@ -129,11 +157,7 @@ internal class SpotfurryState internal constructor(
 
             if (!hasProgress) return "--:-- / ${currentTrack.durationLabel}"
 
-            val elapsed =
-                (currentTrack.durationSeconds * progress)
-                    .toInt()
-                    .coerceIn(0, currentTrack.durationSeconds)
-            return "${formatClock(elapsed)} / ${currentTrack.durationLabel}"
+            return "${formatClock(elapsedSeconds)} / ${currentTrack.durationLabel}"
         }
 
     val nextTrackLabel: String
@@ -144,7 +168,7 @@ internal class SpotfurryState internal constructor(
             }
 
             val nextIndex =
-                nextTrackId()
+                nextTrackId(manual = true)
                     ?.let { id -> queue.indexOfFirst { it.id == id } }
                     ?.takeIf { it != -1 }
                     ?: return "已到队列末尾"
@@ -157,7 +181,7 @@ internal class SpotfurryState internal constructor(
         // Remote rows open the detail screen; only a preview selection starts a timer.
         if (origin != Origin.Preview || track !in queue) return
         currentTrackId = track.id
-        progress = 0f
+        elapsedSeconds = 0
         isPlaying = true
         rebuildShuffleOrderIfNeeded()
     }
@@ -175,7 +199,7 @@ internal class SpotfurryState internal constructor(
         remoteDeviceName = null
         queue = playlist.tracks
         currentTrackId = playlist.tracks.firstOrNull()?.id ?: EmptyTrack.id
-        progress = 0f
+        elapsedSeconds = 0
         isPlaying = playlist.tracks.isNotEmpty()
         hasProgress = playlist.tracks.isNotEmpty()
         rebuildShuffleOrderIfNeeded()
@@ -188,12 +212,19 @@ internal class SpotfurryState internal constructor(
         shuffleEnabled: Boolean,
         repeatMode: RepeatMode,
         volumePercent: Int?,
-        deviceName: String?
+        deviceName: String?,
+        positionMs: Long? = null
     ) {
         queue = listOf(track)
         currentTrackId = track.id
         hasProgress = progress != null && progress.isFinite()
-        this.progress = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        remoteProgress = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val duration = track.durationSeconds.coerceAtLeast(0)
+        elapsedSeconds = if (positionMs == null) {
+            (remoteProgress * duration).roundToInt().coerceIn(0, duration)
+        } else {
+            (positionMs / 1000L).coerceIn(0L, duration.toLong()).toInt()
+        }
         this.isPlaying = isPlaying
         this.shuffleEnabled = shuffleEnabled
         this.repeatMode = repeatMode
@@ -217,7 +248,8 @@ internal class SpotfurryState internal constructor(
             )
         queue = listOf(statusTrack)
         currentTrackId = statusTrack.id
-        progress = 0f
+        elapsedSeconds = 0
+        remoteProgress = 0f
         isPlaying = false
         origin = Origin.SpotifyNotice
         hasProgress = false
@@ -233,7 +265,7 @@ internal class SpotfurryState internal constructor(
         }
 
         if (!isPlaying && progress >= 1f) {
-            progress = 0f
+            elapsedSeconds = 0
         }
         isPlaying = !isPlaying
     }
@@ -244,15 +276,15 @@ internal class SpotfurryState internal constructor(
         }
 
         ensureShuffleOrder()
-        val nextTrackId = nextTrackId()
+        val nextTrackId = nextTrackId(manual = true)
         if (nextTrackId == null) {
-            progress = 1f
+            elapsedSeconds = currentTrack.durationSeconds.coerceAtLeast(0)
             isPlaying = false
             return
         }
 
         currentTrackId = nextTrackId
-        progress = 0f
+        elapsedSeconds = 0
         isPlaying = true
         syncShufflePosition()
     }
@@ -263,7 +295,7 @@ internal class SpotfurryState internal constructor(
         }
 
         if (progress > 0.12f) {
-            progress = 0f
+            elapsedSeconds = 0
             return
         }
 
@@ -271,7 +303,7 @@ internal class SpotfurryState internal constructor(
         val previousTrackId = previousTrackId() ?: currentTrackId
 
         currentTrackId = previousTrackId
-        progress = 0f
+        elapsedSeconds = 0
         isPlaying = true
         syncShufflePosition()
     }
@@ -302,12 +334,7 @@ internal class SpotfurryState internal constructor(
 
     fun cycleRepeat() {
         if (origin != Origin.Preview) return
-        repeatMode =
-            when (repeatMode) {
-                RepeatMode.Off -> RepeatMode.Queue
-                RepeatMode.Queue -> RepeatMode.Track
-                RepeatMode.Track -> RepeatMode.Off
-            }
+        repeatMode = repeatMode.nextMode()
     }
 
     fun changeVolume(delta: Int) {
@@ -320,20 +347,20 @@ internal class SpotfurryState internal constructor(
         if (origin != Origin.Preview || !isPlaying || seconds <= 0 || queue.isEmpty()) return
 
         val durationSeconds = currentTrack.durationSeconds.coerceAtLeast(1)
-        val nextProgress = progress + seconds.toFloat() / durationSeconds
-
-        if (nextProgress < 1f) {
-            progress = nextProgress
+        // Accumulating a fractional Float once per second can miss the exact end of a track.
+        val nextSeconds = elapsedSeconds.toLong() + seconds
+        if (nextSeconds < durationSeconds) {
+            elapsedSeconds = nextSeconds.toInt()
             return
         }
 
         when (repeatMode) {
-            RepeatMode.Track -> progress = 0f
+            RepeatMode.Track -> elapsedSeconds = 0
             RepeatMode.Queue -> skipNext()
             RepeatMode.Off -> {
                 ensureShuffleOrder()
                 if (nextTrackId() == null) {
-                    progress = 1f
+                    elapsedSeconds = currentTrack.durationSeconds.coerceAtLeast(0)
                     isPlaying = false
                 } else {
                     skipNext()
@@ -342,38 +369,32 @@ internal class SpotfurryState internal constructor(
         }
     }
 
-    private fun nextTrackId(): String? {
+    private fun nextTrackId(manual: Boolean = false): String? {
         if (queue.isEmpty()) {
             return null
         }
 
-        if (repeatMode == RepeatMode.Track) {
-            return currentTrackId
-        }
-
+        if (!manual && repeatMode == RepeatMode.Track) return currentTrackId
+        val wrap = repeatMode == RepeatMode.Queue || (manual && repeatMode == RepeatMode.Track)
         if (shuffleEnabled) {
             val order = activeShuffleOrder()
             val nextPosition = currentShufflePosition(order) + 1
             if (nextPosition < order.size) {
                 return order[nextPosition]
             }
-            return if (repeatMode == RepeatMode.Queue) order.firstOrNull() else null
+            return if (wrap) order.firstOrNull() else null
         }
 
         val nextIndex = currentIndex() + 1
         if (nextIndex < queue.size) {
             return queue[nextIndex].id
         }
-        return if (repeatMode == RepeatMode.Queue) queue.firstOrNull()?.id else null
+        return if (wrap) queue.firstOrNull()?.id else null
     }
 
     private fun previousTrackId(): String? {
         if (queue.isEmpty()) {
             return null
-        }
-
-        if (repeatMode == RepeatMode.Track) {
-            return currentTrackId
         }
 
         if (shuffleEnabled) {
@@ -382,14 +403,14 @@ internal class SpotfurryState internal constructor(
             if (previousPosition >= 0) {
                 return order[previousPosition]
             }
-            return if (repeatMode == RepeatMode.Queue) order.lastOrNull() else null
+            return if (repeatMode != RepeatMode.Off) order.lastOrNull() else null
         }
 
         val previousIndex = currentIndex() - 1
         if (previousIndex >= 0) {
             return queue[previousIndex].id
         }
-        return if (repeatMode == RepeatMode.Queue) queue.lastOrNull()?.id else null
+        return if (repeatMode != RepeatMode.Off) queue.lastOrNull()?.id else null
     }
 
     private fun ensureShuffleOrder() {
@@ -451,7 +472,53 @@ internal class SpotfurryState internal constructor(
         return if (index == -1) 0 else index
     }
 
+    fun saveSelection(): String {
+        if (origin == Origin.SpotifySuspended) return "suspended"
+        if (isSpotifyPlayback) return "remote"
+        val playlist = playlists.firstOrNull { it.tracks == queue } ?: return "preview"
+        val demoIds = playlists.flatMap { it.tracks }.map { it.id }.toSet()
+        return Json.encodeToString(
+            PreviewBookmark(
+                playlist.id, currentTrackId, elapsedSeconds, isPlaying, volumePercent ?: 72,
+                repeatMode, if (shuffleEnabled) shuffleOrder else emptyList(),
+                likedTrackIds.filter { it in demoIds }
+            )
+        )
+    }
+
     companion object {
+        fun restoreSelection(saved: String, authenticated: Boolean): SpotfurryState {
+            val state = preview()
+            if (saved == "suspended") {
+                state.openSpotifyRemote()
+                state.suspendSpotify("遥控已暂停", "请从音乐库重新进入")
+                return state
+            }
+            if (saved == "remote") {
+                state.openSpotifyRemote()
+                if (!authenticated) state.disconnectSpotify("Spotify 登录已过期")
+                return state
+            }
+            val bookmark = runCatching { Json.decodeFromString<PreviewBookmark>(saved) }.getOrNull()
+                ?: return state
+            val playlist = state.playlists.firstOrNull { it.id == bookmark.playlist } ?: return state
+            val selected = playlist.tracks.firstOrNull { it.id == bookmark.track } ?: return state
+            state.loadPlaylist(playlist)
+            state.currentTrackId = selected.id
+            state.elapsedSeconds = bookmark.elapsed.coerceIn(0, selected.durationSeconds)
+            state.isPlaying = bookmark.playing
+            state.volumePercent = bookmark.volume.coerceIn(0, 100)
+            state.repeatMode = bookmark.repeat
+            val ids = playlist.tracks.map { it.id }
+            if (bookmark.shuffle.size == ids.size && bookmark.shuffle.toSet() == ids.toSet()) {
+                state.shuffleEnabled = true
+                state.shuffleOrder = bookmark.shuffle
+                state.syncShufflePosition()
+            }
+            state.likedTrackIds = bookmark.liked.toSet().intersect(state.playlists.flatMap { it.tracks }.map { it.id }.toSet())
+            return state
+        }
+
         fun preview(): SpotfurryState {
             val playlists = previewPlaylists()
             val initialQueue = playlists.first().tracks

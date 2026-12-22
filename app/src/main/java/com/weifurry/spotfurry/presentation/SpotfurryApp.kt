@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -29,6 +31,11 @@ import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotifyAccountScreen
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
+import com.weifurry.spotfurry.presentation.navigation.backFrom
+import com.weifurry.spotfurry.presentation.navigation.openOnce
+import com.weifurry.spotfurry.presentation.player.RemoteCommand
+import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue
+import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 import com.weifurry.spotfurry.presentation.routes.HomeRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicPairingRoute
@@ -47,7 +54,13 @@ import kotlinx.coroutines.launch
 internal fun SpotfurryApp() {
     val context = LocalContext.current
     val spotifyTokenStore = remember(context) { SpotifyTokenStore(context) }
-    val appState = remember(spotifyTokenStore) {
+    val stateSaver = remember(spotifyTokenStore) {
+        Saver<SpotfurryState, String>(
+            save = { it.saveSelection() },
+            restore = { SpotfurryState.restoreSelection(it, spotifyTokenStore.validAccessToken().isNotBlank()) }
+        )
+    }
+    val appState = rememberSaveable(saver = stateSaver) {
         SpotfurryState.preview().apply {
             if (spotifyTokenStore.validAccessToken().isNotBlank()) openSpotifyRemote()
         }
@@ -55,13 +68,12 @@ internal fun SpotfurryApp() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val backStack = rememberNavBackStack(HomeScreen)
     val spotifyPlaybackClient = remember { SpotifyPlaybackClient() }
+    val commands = remember(appState) { RemoteCommandQueue() }
     val coroutineScope = rememberCoroutineScope()
     val currentScreen = backStack.lastOrNull()
 
     fun navigateTo(screen: SpotfurryScreen) {
-        if (backStack.lastOrNull() != screen) {
-            backStack.add(screen)
-        }
+        backStack.openOnce(screen)
     }
 
     fun disconnectSpotify(title: String) {
@@ -76,10 +88,17 @@ internal fun SpotfurryApp() {
                 disconnectSpotify("Spotify 登录已过期")
             }
 
+            429 -> {
+                appState.suspendSpotify(
+                    title = "Spotify 暂时限制请求",
+                    detail = "请稍后再进入遥控"
+                )
+            }
+
             HTTP_FORBIDDEN -> {
-                appState.showSpotifyPlaybackNotice(
+                appState.suspendSpotify(
                     title = "Spotify 权限不足",
-                    detail = "清除登录后重新扫码授权"
+                    detail = "请检查账号权限或播放设备"
                 )
             }
 
@@ -136,7 +155,8 @@ internal fun SpotfurryApp() {
                     shuffleEnabled = playback.shuffleEnabled,
                     repeatMode = playback.repeatMode.toRepeatMode(),
                     volumePercent = playback.volumePercent,
-                    deviceName = playback.deviceName
+                    deviceName = playback.deviceName,
+                    positionMs = playback.positionMs
                 )
                 isPlaying = playback.isPlaying
             }
@@ -145,93 +165,52 @@ internal fun SpotfurryApp() {
         return isPlaying
     }
 
-    fun runSpotifyCommand(
-        localAction: () -> Unit,
-        command: suspend (String) -> Result<Unit>
-    ) {
+    fun dispatch(tap: Tap, preview: () -> Unit) {
         if (!appState.isSpotifyPlayback) {
-            localAction()
+            preview()
             return
         }
-
         if (appState.isSpotifyNotice) return
         val generation = appState.spotifyGeneration
-        val accessToken = spotifyTokenStore.validAccessToken()
-        if (accessToken.isBlank()) {
-            disconnectSpotify("Spotify 登录已过期")
-            return
-        }
-
         coroutineScope.launch {
             if (!appState.acceptsSpotifyResult(generation)) return@launch
-            val result = command(accessToken)
-            currentCoroutineContext().ensureActive()
-            if (!appState.acceptsSpotifyResult(generation)) return@launch
-            result.onSuccess { refreshSpotifyPlayback(generation) }
-                .onFailure(::applySpotifyPlaybackFailure)
+            commands.submit(
+                state = appState,
+                tap = tap,
+                send = { action ->
+                    val token = spotifyTokenStore.validAccessToken()
+                    if (token.isBlank()) {
+                        Result.failure(SpotifyApiException(HTTP_UNAUTHORIZED))
+                    } else {
+                        when (action) {
+                            is RemoteCommand.Play -> if (action.enabled) {
+                                spotifyPlaybackClient.resume(token)
+                            } else {
+                                spotifyPlaybackClient.pause(token)
+                            }
+                            RemoteCommand.Next -> spotifyPlaybackClient.skipNext(token)
+                            RemoteCommand.Previous -> spotifyPlaybackClient.skipPrevious(token)
+                            is RemoteCommand.Volume -> spotifyPlaybackClient.setVolume(token, action.value)
+                            is RemoteCommand.Shuffle -> spotifyPlaybackClient.setShuffle(token, action.enabled)
+                            is RemoteCommand.Repeat -> spotifyPlaybackClient.setRepeatMode(token, action.value.asSpotifyMode())
+                        }
+                    }
+                },
+                refresh = { refreshSpotifyPlayback(generation) },
+                failure = ::applySpotifyPlaybackFailure
+            )
         }
     }
 
-    fun togglePlayPause() {
-        val shouldPause = appState.isPlaying
-        runSpotifyCommand(
-            localAction = appState::togglePlayPause,
-            command = { accessToken ->
-                if (shouldPause) {
-                    spotifyPlaybackClient.pause(accessToken)
-                } else {
-                    spotifyPlaybackClient.resume(accessToken)
-                }
-            }
-        )
-    }
+    fun togglePlayPause() = dispatch(Tap.PlayPause, appState::togglePlayPause)
+    fun skipNext() = dispatch(Tap.Next, appState::skipNext)
+    fun skipPrevious() = dispatch(Tap.Previous, appState::skipPrevious)
+    fun changeVolume(delta: Int) = dispatch(Tap.Volume(delta)) { appState.changeVolume(delta) }
+    fun toggleShuffle() = dispatch(Tap.Shuffle, appState::toggleShuffle)
+    fun cycleRepeat() = dispatch(Tap.Repeat, appState::cycleRepeat)
 
-    fun skipNext() {
-        runSpotifyCommand(
-            localAction = appState::skipNext,
-            command = spotifyPlaybackClient::skipNext
-        )
-    }
-
-    fun skipPrevious() {
-        runSpotifyCommand(
-            localAction = appState::skipPrevious,
-            command = spotifyPlaybackClient::skipPrevious
-        )
-    }
-
-    fun changeVolume(delta: Int) {
-        val currentVolume = appState.volumePercent ?: return
-        val targetVolume = (currentVolume + delta).coerceIn(0, 100)
-        runSpotifyCommand(
-            localAction = { appState.changeVolume(delta) },
-            command = { accessToken ->
-                spotifyPlaybackClient.setVolume(accessToken, targetVolume)
-            }
-        )
-    }
-
-    fun toggleShuffle() {
-        val targetShuffle = !appState.shuffleEnabled
-        runSpotifyCommand(
-            localAction = appState::toggleShuffle,
-            command = { accessToken ->
-                spotifyPlaybackClient.setShuffle(accessToken, targetShuffle)
-            }
-        )
-    }
-
-    fun cycleRepeat() {
-        val targetRepeat = appState.repeatMode.nextSpotifyRepeatMode()
-        runSpotifyCommand(
-            localAction = appState::cycleRepeat,
-            command = { accessToken ->
-                spotifyPlaybackClient.setRepeatMode(accessToken, targetRepeat)
-            }
-        )
-    }
-
-    val shouldAdvancePreview = currentScreen == HomeScreen && !appState.isSpotifyPlayback
+    val showTransport = currentScreen == HomeScreen || currentScreen == NowPlayingScreen || currentScreen == QueueScreen
+    val shouldAdvancePreview = showTransport && !appState.isSpotifyPlayback
     LaunchedEffect(lifecycle, appState.isPlaying, appState.currentTrack.id, shouldAdvancePreview) {
         if (!shouldAdvancePreview || !appState.isPlaying) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -243,12 +222,15 @@ internal fun SpotfurryApp() {
     }
 
     val generation = appState.spotifyGeneration
-    val pollSpotify = appState.shouldPollSpotify &&
-        (currentScreen == HomeScreen || currentScreen == NowPlayingScreen || currentScreen == QueueScreen)
+    val pollSpotify = appState.shouldPollSpotify && showTransport
     LaunchedEffect(lifecycle, generation, pollSpotify) {
         if (!pollSpotify) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (appState.acceptsSpotifyResult(generation)) {
+                if (commands.isBusy(generation)) {
+                    delay(500)
+                    continue
+                }
                 val playing = refreshSpotifyPlayback(generation)
                 delay(if (playing) SPOTIFY_ACTIVE_POLL_INTERVAL_MS else SPOTIFY_IDLE_POLL_INTERVAL_MS)
             }
@@ -312,17 +294,13 @@ internal fun SpotfurryApp() {
                         }
                         entry<AppleMusicScreen> {
                             AppleMusicRoute(
-                                onOpenLibrary = { navigateTo(LibraryScreen) },
+                                onOpenLibrary = { backStack.backFrom(AppleMusicScreen) },
                                 onOpenPairingLogin = { navigateTo(AppleMusicPairingScreen) }
                             )
                         }
                         entry<AppleMusicPairingScreen> {
                             AppleMusicPairingRoute(
-                                onBack = {
-                                    if (backStack.size > 1) {
-                                        backStack.removeLastOrNull()
-                                    }
-                                }
+                                onBack = { backStack.backFrom(AppleMusicPairingScreen) }
                             )
                         }
                         entry<SpotifyAccountScreen> {
@@ -341,11 +319,7 @@ internal fun SpotfurryApp() {
                                         backStack.removeLastOrNull()
                                     }
                                 },
-                                onBack = {
-                                    if (backStack.lastOrNull() == SpotifyAccountScreen && backStack.size > 1) {
-                                        backStack.removeLastOrNull()
-                                    }
-                                }
+                                onBack = { backStack.backFrom(SpotifyAccountScreen) }
                             )
                         }
                     }
@@ -377,11 +351,11 @@ private fun SpotifyRepeatMode.toRepeatMode(): RepeatMode =
         SpotifyRepeatMode.Track -> RepeatMode.Track
     }
 
-private fun RepeatMode.nextSpotifyRepeatMode(): SpotifyRepeatMode =
+private fun RepeatMode.asSpotifyMode(): SpotifyRepeatMode =
     when (this) {
-        RepeatMode.Off -> SpotifyRepeatMode.Context
-        RepeatMode.Queue -> SpotifyRepeatMode.Track
-        RepeatMode.Track -> SpotifyRepeatMode.Off
+        RepeatMode.Off -> SpotifyRepeatMode.Off
+        RepeatMode.Queue -> SpotifyRepeatMode.Context
+        RepeatMode.Track -> SpotifyRepeatMode.Track
     }
 
 private fun Throwable.spotifyApiException(): SpotifyApiException? {

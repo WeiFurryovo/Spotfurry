@@ -62,7 +62,6 @@ internal fun LibraryRoute(
                 TrackCard(
                     title = "演示歌单",
                     body = "${state.playlists.size} 个预置歌单，仅演示界面，不会出声",
-                    onClick = {},
                     transformationSpec = transformationSpec
                 )
             }

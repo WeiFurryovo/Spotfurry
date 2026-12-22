@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -23,14 +25,20 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Text
@@ -40,6 +48,8 @@ import com.weifurry.spotfurry.presentation.components.SecondaryPlayerButton
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import com.weifurry.spotfurry.presentation.components.StatusPill
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
+
+private val TouchSize = 48.dp
 
 @Composable
 internal fun HomeRoute(
@@ -53,197 +63,154 @@ internal fun HomeRoute(
     onOpenLibrary: () -> Unit,
     onOpenQueue: () -> Unit
 ) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors =
-                                listOf(
-                                    Color(0xFF171717),
-                                    Color(0xFF060606),
-                                    Color(0xFF000000)
-                                )
-                        )
-                    )
-        ) {
-            val compact = maxWidth < 220.dp
-            val mainSize = if (compact) 58.dp else 66.dp
-            val sideSize = if (compact) 34.dp else 38.dp
-            val utilitySize = if (compact) 22.dp else 24.dp
-            val progressRingSize = if (compact) 72.dp else 80.dp
-            val sideOffset = if (compact) 62.dp else 74.dp
-            val transportOffsetY = if (compact) 24.dp else 34.dp
-            val utilityRowOffsetY = if (compact) 46.dp else 48.dp
-            val utilitySpacing = if (compact) 10.dp else 14.dp
-            val topPadding = if (compact) 18.dp else 24.dp
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val screen = minOf(maxWidth, maxHeight)
+        Box(
+            Modifier.size(screen).padding(6.dp).background(
+                Brush.radialGradient(listOf(Color(0xFF171717), Color(0xFF060606), Color.Black)),
+                CircleShape
+            )
+        )
 
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-            ) controls@{
-                SmallIconBubble(
+        // On very small watches scale the entire grid, including its hit targets, together.
+        val diameter = screen.coerceAtLeast(192.dp)
+        val headerHeight = (diameter * 0.30f).coerceAtMost(88.dp)
+        val ringSize = (diameter * 0.32f).coerceAtMost(80.dp)
+        val mainSize = ringSize - 12.dp
+        val utilitySize = if (diameter < 212.dp) 24.dp else 28.dp
+
+        Column(
+            modifier = Modifier.requiredSize(diameter).scale(screen / diameter),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(headerHeight)
+                    .padding(start = diameter * 0.20f, end = diameter * 0.09f),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                TrackHeader(
+                    state = state,
+                    diameter = diameter,
+                    modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()
+                        .clickable(onClick = onOpenNowPlaying)
+                )
+                HomeShortcut(Icons.Filled.LibraryMusic, "打开音乐库", onOpenLibrary, utilitySize)
+            }
+
+            if (state.isSpotifyNotice) {
+                PrimaryPlayerButton(
                     icon = Icons.Filled.LibraryMusic,
                     onClick = onOpenLibrary,
                     contentDescription = "打开音乐库",
-                    size = 28.dp,
-                    iconSize = 12.dp,
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = topPadding + 10.dp, end = 32.dp),
-                    bubbleColor = Color(0xFF1D1D1D),
-                    borderColor = Color(0xFF2A2A2A),
-                    iconTint = Color(0xFFDCDCDC)
+                    size = mainSize
                 )
+                return@Column
+            }
 
-                Column(
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth(0.72f)
-                            .padding(top = topPadding)
-                            .clickable(onClick = onOpenNowPlaying),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    StatusPill(
-                        text = state.playbackLabel,
-                        active = state.isPlaying
-                    )
-                    Text(
-                        text = state.currentTrack.title,
-                        modifier = Modifier.padding(top = 7.dp),
-                        fontSize = if (compact) 17.sp else 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        color = Color(0xFFF2F2F2)
-                    )
-                    Text(
-                        text = state.currentTrack.artist,
-                        modifier = Modifier.padding(top = 3.dp),
-                        fontSize = if (compact) 11.sp else 12.sp,
-                        color = Color(0xFFB5B5B5),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                if (state.isSpotifyNotice) {
-                    PrimaryPlayerButton(
-                        icon = Icons.Filled.LibraryMusic,
-                        onClick = onOpenLibrary,
-                        contentDescription = "打开音乐库",
-                        modifier = Modifier.align(Alignment.Center).offset(y = transportOffsetY),
-                        size = mainSize
-                    )
-                    return@controls
-                }
-
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.Center)
-                            .fillMaxSize()
-                            .offset(y = transportOffsetY)
-                ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(diameter * 0.04f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SecondaryPlayerButton(
+                    icon = Icons.Filled.SkipPrevious,
+                    onClick = onSkipPrevious,
+                    contentDescription = "上一首",
+                    size = ringSize * 0.48f,
+                    modifier = Modifier.size(TouchSize)
+                )
+                Box(Modifier.size(ringSize), contentAlignment = Alignment.Center) {
                     if (state.hasProgress) {
-                        ProgressRing(
-                            progress = state.progress,
-                            modifier =
-                                Modifier
-                                    .align(Alignment.Center)
-                                    .size(progressRingSize)
-                        )
+                        ProgressRing(progress = state.progress, modifier = Modifier.fillMaxSize())
                     }
-
                     PrimaryPlayerButton(
                         icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         onClick = onTogglePlayPause,
                         contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        modifier = Modifier.align(Alignment.Center),
                         size = mainSize
                     )
-
-                    SecondaryPlayerButton(
-                        icon = Icons.Filled.SkipPrevious,
-                        onClick = onSkipPrevious,
-                        contentDescription = "上一首",
-                        size = sideSize,
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                .offset(x = -sideOffset)
-                    )
-
-                    SecondaryPlayerButton(
-                        icon = Icons.Filled.SkipNext,
-                        onClick = onSkipNext,
-                        contentDescription = "下一首",
-                        size = sideSize,
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                .offset(x = sideOffset)
-                    )
-
-                    Row(
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                .offset(y = utilityRowOffsetY)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(utilitySpacing),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (state.volumePercent != null) {
-                            SmallIconBubble(
-                                icon = Icons.AutoMirrored.Filled.VolumeUp,
-                                onClick = onVolumeUp,
-                                contentDescription = "音量加大",
-                                size = utilitySize,
-                                iconSize = if (compact) 14.dp else 15.dp,
-                                bubbleColor = Color(0xFF1D1D1D),
-                                borderColor = Color(0xFF2A2A2A),
-                                iconTint = Color(0xFFD0D0D0)
-                            )
-                        }
-                        SmallIconBubble(
-                            icon = Icons.Filled.Shuffle,
-                            onClick = onToggleShuffle,
-                            contentDescription = if (state.shuffleEnabled) "关闭随机播放" else "开启随机播放",
-                            size = utilitySize,
-                            iconSize = if (compact) 14.dp else 15.dp,
-                            highlighted = state.shuffleEnabled,
-                            bubbleColor = Color(0xFF1D1D1D),
-                            borderColor = Color(0xFF2A2A2A),
-                            iconTint = if (state.shuffleEnabled) Color.White else Color(0xFFD0D0D0)
-                        )
-                        SmallIconBubble(
-                            icon = Icons.AutoMirrored.Filled.QueueMusic,
-                            onClick = onOpenQueue,
-                            contentDescription = "打开播放队列",
-                            size = utilitySize,
-                            iconSize = if (compact) 14.dp else 15.dp,
-                            bubbleColor = Color(0xFF1D1D1D),
-                            borderColor = Color(0xFF2A2A2A),
-                            iconTint = Color(0xFFD0D0D0)
-                        )
-                    }
                 }
+                SecondaryPlayerButton(
+                    icon = Icons.Filled.SkipNext,
+                    onClick = onSkipNext,
+                    contentDescription = "下一首",
+                    size = ringSize * 0.48f,
+                    modifier = Modifier.size(TouchSize)
+                )
+            }
+
+            Row {
+                if (state.volumePercent != null) {
+                    HomeShortcut(Icons.AutoMirrored.Filled.VolumeUp, "音量加大", onVolumeUp, utilitySize)
+                }
+                HomeShortcut(
+                    icon = Icons.Filled.Shuffle,
+                    description = if (state.shuffleEnabled) "关闭随机播放" else "开启随机播放",
+                    onClick = onToggleShuffle,
+                    size = utilitySize,
+                    highlighted = state.shuffleEnabled
+                )
+                HomeShortcut(Icons.AutoMirrored.Filled.QueueMusic, "打开播放队列", onOpenQueue, utilitySize)
             }
         }
     }
+}
+
+@Composable
+private fun TrackHeader(state: SpotfurryState, diameter: Dp, modifier: Modifier) {
+    val small = diameter < 216.dp
+    val large = diameter >= 232.dp
+    val density = LocalDensity.current
+    // Keep all three single-line labels in the header without changing button or page density.
+    val fontScale = density.fontScale.coerceAtMost(if (small) 1.1f else 1.15f)
+    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+        ) {
+            StatusPill(text = state.playbackLabel, active = state.isPlaying)
+            Text(
+                text = state.currentTrack.title,
+                fontSize = if (small) 15.sp else if (large) 20.sp else 17.sp,
+                lineHeight = if (small) 18.sp else if (large) 24.sp else 21.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                color = Color(0xFFF2F2F2)
+            )
+            Text(
+                text = state.currentTrack.artist,
+                fontSize = if (small) 10.sp else if (large) 12.sp else 11.sp,
+                lineHeight = if (small) 13.sp else if (large) 15.sp else 14.sp,
+                color = Color(0xFFB5B5B5),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeShortcut(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    size: Dp,
+    highlighted: Boolean = false
+) {
+    SmallIconBubble(
+        icon = icon,
+        onClick = onClick,
+        contentDescription = description,
+        modifier = Modifier.size(TouchSize),
+        size = size,
+        iconSize = size * 0.6f,
+        highlighted = highlighted,
+        bubbleColor = Color(0xFF1D1D1D),
+        borderColor = Color(0xFF2A2A2A),
+        iconTint = if (highlighted) Color.White else Color(0xFFD0D0D0)
+    )
 }

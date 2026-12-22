@@ -66,7 +66,6 @@ internal fun NowPlayingRoute(
                 TrackCard(
                     title = state.currentTrack.title,
                     body = "${state.currentTrack.artist}\n${state.playbackSummary}",
-                    onClick = {},
                     transformationSpec = transformationSpec
                 )
             }
