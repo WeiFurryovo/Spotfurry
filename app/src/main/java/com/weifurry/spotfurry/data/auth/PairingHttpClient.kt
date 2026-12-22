@@ -45,6 +45,7 @@ internal class PairingHttpClient(
         bearerToken: String? = null,
         timeoutMs: Int = CONNECTION_TIMEOUT_MS,
         pkceChallenge: String? = null,
+        onServerDate: ((Long) -> Unit)? = null,
         decode: Json.(String) -> T
     ): T = withContext(dispatcher) {
         val connection = atStep(PairingStep.LINK) { url.openConnection() as HttpURLConnection }
@@ -88,6 +89,10 @@ internal class PairingHttpClient(
                     null
                 }
                 throw PairingHttpError(status, edgeCode)
+            }
+            if (onServerDate != null && url.protocol == "https") {
+                val serverMs = try { connection.date } catch (_: IllegalArgumentException) { 0L }
+                if (serverMs > 0L) onServerDate(serverMs)
             }
             val body = atStep(PairingStep.BODY) { connection.inputStream.use { it.readLimited() } }
             if (!body.trimStart().startsWith('{')) throw PairingFormatError()

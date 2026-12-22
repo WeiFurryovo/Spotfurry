@@ -19,16 +19,40 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
+// Only compare clocks when the two local samples bracket a short HTTPS request.
+// HTTP Date has second precision. Ignore unreliable samples instead of changing
+// the device clock, rewriting token lifetimes, or trusting a server-supplied offset.
+internal enum class PairingClock { FAST, SLOW }
+
+internal fun pairingClockSkew(startMs: Long, endMs: Long, serverMs: Long): PairingClock? {
+    if (startMs <= 0L || endMs < startMs || serverMs <= 0L) return null
+    val elapsed = endMs - startMs
+    if (elapsed > 15_000L) return null
+    val delta = startMs + elapsed / 2 - serverMs
+    return when {
+        delta >= 120_000L -> PairingClock.FAST
+        delta <= -120_000L -> PairingClock.SLOW
+        else -> null
+    }
+}
+
+internal class PairingClockError(val direction: PairingClock) : IllegalStateException("CLOCK")
+
 internal class SpotifyPairingClient(
-    private val httpClient: PairingHttpClient = PairingHttpClient()
+    private val httpClient: PairingHttpClient = PairingHttpClient(),
+    private val nowMs: () -> Long = System::currentTimeMillis
 ) {
     suspend fun startPairing(authBaseUrl: String, challenge: String? = null): Result<SpotifyPairingStartResponse> =
         runCatching {
             require(isValidPairingBackend(authBaseUrl)) { "无效的配对服务地址" }
+            val started = nowMs()
             httpClient.requestJson(
                 url = httpClient.endpoint(authBaseUrl, "/api/spotify/pairing/start"),
                 method = "POST",
-                pkceChallenge = challenge
+                pkceChallenge = challenge,
+                onServerDate = { serverMs ->
+                    pairingClockSkew(started, nowMs(), serverMs)?.let { throw PairingClockError(it) }
+                }
             ) {
                 decodeFromString<SpotifyPairingStartResponse>(it)
             }
@@ -142,6 +166,10 @@ internal fun Throwable.diagnosticCode(): String {
 // a watch secret or an OAuth response to the UI, screenshots or the logs.
 internal fun Throwable.pairingHint(): String {
     val chain = generateSequence(this) { it.cause }.take(8).toList()
+    chain.filterIsInstance<PairingClockError>().firstOrNull()?.let {
+        val direction = if (it.direction == PairingClock.FAST) "快" else "慢"
+        return "CLOCK · 手表时间偏$direction\n请开启自动日期和时间，同步后刷新"
+    }
     val http = chain.filterIsInstance<PairingHttpError>().firstOrNull()
     if (http == null && chain.any { it is PairingIoError }) {
         val code = diagnosticCode()
@@ -151,7 +179,7 @@ internal fun Throwable.pairingHint(): String {
             "RESET" -> "连接被重置"
             "REFUSED" -> "连接被拒绝"
             "PIPE", "EOF" -> "连接提前中断"
-            "TLS", "CERT" -> "安全连接失败"
+            "TLS", "CERT" -> "安全连接失败，请核对手表时间"
             "NO-ROUTE" -> "网络不可达"
             "PROTOCOL" -> "响应协议异常"
             else -> "网络通信失败"

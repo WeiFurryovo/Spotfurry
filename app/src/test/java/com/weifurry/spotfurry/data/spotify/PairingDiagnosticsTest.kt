@@ -49,6 +49,50 @@ class PairingDiagnosticsTest {
         }
     }
 
+    @Test fun samplesUseMidpointAndDetectBothDirectionsOnlyAtThreshold() {
+        val base = 1_800_000_000_000L
+        assertNull(pairingClockSkew(base, base + 2_000, base + 1_000))
+        assertNull(pairingClockSkew(base, base + 2_000, base - 118_999))
+        assertNull(pairingClockSkew(base, base + 2_000, base + 120_999))
+        assertEquals(PairingClock.FAST, pairingClockSkew(base, base + 2_000, base - 119_000))
+        assertEquals(PairingClock.SLOW, pairingClockSkew(base, base + 2_000, base + 121_000))
+    }
+
+    @Test fun badOrUnreliableDatesDoNotBlockPairing() {
+        val base = 1_800_000_000_000L
+        assertNull(pairingClockSkew(base, base, 0))
+        assertNull(pairingClockSkew(base, base, -1))
+        assertNull(pairingClockSkew(base, base - 1, base + 600_000))
+        assertNull(pairingClockSkew(base, base + 15_001, base + 600_000))
+    }
+
+    @Test fun clockFailureIsActionableAndNeverTriggersAnotherRequest() {
+        for ((direction, label) in listOf(PairingClock.FAST to "快", PairingClock.SLOW to "慢")) {
+            val error = IllegalStateException("private-marker", PairingClockError(direction))
+            assertTrue(error.pairingHint().contains("CLOCK"))
+            assertTrue(error.pairingHint().contains(label))
+            assertFalse(error.pairingHint().contains("private-marker"))
+            assertFalse(error.needsHealthCheck())
+            assertFalse(error.canRetryStatus())
+        }
+    }
+
+    @Test fun samplesOnlyValidDatesOnSuccessfulResponses() = runBlocking {
+        val samples = mutableListOf<Long>()
+        for ((status, date) in listOf(200 to 0L, 200 to 1_800_000_000_000L, 503 to 1_800_000_000_000L)) {
+            val c = FakeConnection(status, "{}", dateMs = date)
+            val endpoint = URL(null, "https://example.org/start", object : URLStreamHandler() {
+                override fun openConnection(url: URL) = c
+            })
+            val result = runCatching {
+                PairingHttpClient().requestJson(endpoint, "POST", onServerDate = { samples.add(it) }) { Unit }
+            }
+            assertEquals(status == 200, result.isSuccess)
+            assertTrue(c.disconnected)
+        }
+        assertEquals(listOf(1_800_000_000_000L), samples)
+    }
+
     @Test fun checksFieldsAndUrlBeforeRendering() {
         assertNull(session.validationHint())
         assertTrue(session.copy(watchSecret = "").validationHint()!!.startsWith("SESSION"))
@@ -206,8 +250,10 @@ class PairingDiagnosticsTest {
     private class FakeConnection(
         private val status: Int,
         private val content: String,
-        private val failAt: PairingStep? = null
+        private val failAt: PairingStep? = null,
+        private val dateMs: Long = 0L
     ) : HttpURLConnection(URI("https://example.org/").toURL()) {
+        override fun getDate() = dateMs
         val written = ByteArrayOutputStream()
         val fixedSize get() = fixedContentLength
         var disconnected = false
