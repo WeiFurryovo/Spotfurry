@@ -139,21 +139,12 @@ class SpotifyNativeTest {
     }
 
     @Test
-    fun accountProductCheckBlocksFreeAccountsBeforeLibrespotConnect() = runBlocking {
-        var nextGet = DeviceHttpReply(200, """{"id":"u1","product":"free"}""")
-        val client =
-            SpotifyDeviceAuthClient(
-                get = { _, _ -> nextGet },
-                dispatcher = Dispatchers.Unconfined
-            )
-
-        assertEquals(AccountProductCheck.NonPremium("free"), client.checkAccountProduct("tok"))
-
-        nextGet = DeviceHttpReply(200, """{"id":"u1","product":"premium"}""")
-        assertEquals(AccountProductCheck.Premium, client.checkAccountProduct("tok"))
-
-        nextGet = DeviceHttpReply(401, """{"error":{"status":401}}""")
-        assertTrue(client.checkAccountProduct("tok") is AccountProductCheck.Failed)
+    fun deviceAuthUsesPureStreamingScopeAndFormatsNonPremiumError() {
+        assertEquals("streaming", SpotifyDeviceAuthClient.DEVICE_STREAMING_SCOPES)
+        val freeMsg = formatNativeLibrespotError("NON_PREMIUM:free")
+        assertTrue(freeMsg.contains("免费账号（free）"))
+        assertTrue(freeMsg.contains("Premium"))
+        assertTrue(formatNativeLibrespotError("PremiumAccountRequired").contains("Premium"))
     }
 
     @Test

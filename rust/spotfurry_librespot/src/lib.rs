@@ -292,7 +292,29 @@ fn connect_engine(credentials: Credentials, device_id: String) -> Result<String,
         session
             .connect(credentials, true)
             .await
-            .map_err(|e| format!("连接 Spotify 失败: {e}"))
+            .map_err(|e| format!("连接 Spotify 失败: {e}"))?;
+
+        // Wait briefly for Spotify AP's ProductInfo packet so non-Premium accounts are
+        // rejected cleanly without calling the rate-limited /v1/me Web API.
+        let mut account_type: Option<String> = None;
+        for _ in 0..60 {
+            if let Some(t) = session.get_user_attribute("type") {
+                account_type = Some(t);
+                break;
+            }
+            if session.is_invalid() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Some(acct) = account_type {
+            let trimmed = acct.trim();
+            if !trimmed.eq_ignore_ascii_case("premium") {
+                session.shutdown();
+                return Err(format!("NON_PREMIUM:{trimmed}"));
+            }
+        }
+        Ok::<(), String>(())
     })?;
 
     let reusable_json = cache

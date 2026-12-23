@@ -32,21 +32,17 @@ internal sealed interface DevicePollOutcome {
     data class Failed(val message: String) : DevicePollOutcome
 }
 
-internal sealed interface AccountProductCheck {
-    data object Premium : AccountProductCheck
-    data class NonPremium(val product: String) : AccountProductCheck
-    data class Failed(val message: String) : AccountProductCheck
-}
-
 internal data class DeviceHttpReply(val status: Int, val body: String)
 
 /**
  * RFC 8628 Spotify Device Authorization Grant client for standalone Wear OS login
  * without a watch WebView, redirect server, or third-party backend.
+ *
+ * Uses Spotify's first-party Keymaster client ID solely against accounts.spotify.com
+ * (never api.spotify.com, where the shared Keymaster client ID is globally rate-limited 429).
  */
 internal class SpotifyDeviceAuthClient(
     private val post: (url: String, form: ByteArray) -> DeviceHttpReply = ::postSpotifyForm,
-    private val get: (url: String, bearerToken: String) -> DeviceHttpReply = ::getSpotifyJson,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
@@ -158,40 +154,6 @@ internal class SpotifyDeviceAuthClient(
             }
         }
 
-    /**
-     * Checks account subscription before connecting librespot because upstream librespot
-     * calls process::exit(1) if Spotify returns a non-premium account type.
-     */
-    suspend fun checkAccountProduct(accessToken: String): AccountProductCheck =
-        withContext(dispatcher) {
-            if (accessToken.isBlank()) {
-                return@withContext AccountProductCheck.Failed("缺少访问令牌")
-            }
-            try {
-                val reply = get(PROFILE_ME_URL, accessToken)
-                when (reply.status) {
-                    200 -> {
-                        val profile = json.decodeFromString<SpotifyMeProductResponse>(reply.body)
-                        val product = profile.product?.trim()?.lowercase().orEmpty()
-                        when {
-                            product == "premium" -> AccountProductCheck.Premium
-                            product.isNotEmpty() -> AccountProductCheck.NonPremium(product)
-                            else -> AccountProductCheck.Failed("无法确认账号订阅类型（缺少 product 字段）")
-                        }
-                    }
-                    401 -> AccountProductCheck.Failed("授权已失效，请刷新二维码重新登录")
-                    429 -> AccountProductCheck.Failed("Spotify 接口限流，请稍后再试")
-                    else -> AccountProductCheck.Failed("校验账号订阅失败（HTTP ${reply.status}）")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: IOException) {
-                AccountProductCheck.Failed("校验账号订阅时网络失败，请检查手表网络")
-            } catch (_: Exception) {
-                AccountProductCheck.Failed("无法解析 Spotify 账号信息")
-            }
-        }
-
     private fun parseOAuthErrorCode(body: String): String? =
         try {
             json.decodeFromString<DeviceOAuthError>(body).error?.trim()?.lowercase()
@@ -201,10 +163,9 @@ internal class SpotifyDeviceAuthClient(
 
     companion object {
         const val KEYMASTER_CLIENT_ID = "65b708073fc0480ea92a077233ca87bd"
-        const val DEVICE_STREAMING_SCOPES = "streaming user-read-private"
+        const val DEVICE_STREAMING_SCOPES = "streaming"
         const val DEVICE_AUTHORIZE_URL = "https://accounts.spotify.com/oauth2/device/authorize"
         const val TOKEN_URL = "https://accounts.spotify.com/api/token"
-        const val PROFILE_ME_URL = "https://api.spotify.com/v1/me"
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
         const val DEFAULT_PAIR_URL = "https://spotify.com/pair"
     }
@@ -231,39 +192,12 @@ private data class DeviceOAuthError(
     val error: String? = null
 )
 
-@Serializable
-private data class SpotifyMeProductResponse(
-    val product: String? = null
-)
-
 private fun encodeForm(vararg fields: Pair<String, String>): ByteArray =
     fields
         .joinToString("&") { (key, value) ->
             "$key=${URLEncoder.encode(value, "UTF-8")}"
         }
         .toByteArray(Charsets.UTF_8)
-
-private fun getSpotifyJson(url: String, bearerToken: String): DeviceHttpReply {
-    val connection = (URL(url).openConnection() as HttpsURLConnection)
-    try {
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 15_000
-        connection.requestMethod = "GET"
-        connection.setRequestProperty("Authorization", "Bearer $bearerToken")
-        connection.setRequestProperty("Accept", "application/json")
-        connection.connect()
-
-        val status = connection.responseCode
-        if (status !in 100..599) throw ProtocolException("Invalid HTTP status")
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        val body = stream?.readBoundedUtf8() ?: ""
-        return DeviceHttpReply(status, body)
-    } finally {
-        connection.disconnect()
-    }
-}
 
 private fun postSpotifyForm(url: String, form: ByteArray): DeviceHttpReply {
     val connection = (URL(url).openConnection() as HttpsURLConnection)
