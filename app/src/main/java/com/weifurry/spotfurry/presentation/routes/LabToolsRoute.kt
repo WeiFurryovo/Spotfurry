@@ -3,11 +3,17 @@ package com.weifurry.spotfurry.presentation.routes
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.EdgeButton
@@ -19,6 +25,7 @@ import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransform
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import com.weifurry.spotfurry.audio.AudioOutputPolicy
 import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
@@ -36,9 +43,14 @@ internal fun LabToolsRoute(
     onQueueLoaded: (Playlist) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val drmReport = remember { WatchDrmProbe.inspect() }
+    var headphonesOnly by remember(appContext) {
+        mutableStateOf(AudioOutputPolicy.isHeadphonesOnly(appContext))
+    }
 
     ScreenScaffold(
         scrollState = listState,
@@ -71,6 +83,30 @@ internal fun LabToolsRoute(
             }
             item(key = "lab-section-local") {
                 SectionLabel("本机工具")
+            }
+            item(key = "lab-headphones-only") {
+                MenuTile(
+                    title = "仅蓝牙耳机播放",
+                    subtitle =
+                        if (headphonesOnly) {
+                            "已开启 · 阻止手表扬声器外放"
+                        } else {
+                            "已关闭 · 允许手表扬声器直接外放"
+                        },
+                    icon =
+                        if (headphonesOnly) {
+                            Icons.Filled.Headphones
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                    tone = if (headphonesOnly) TileTone.PRIMARY else TileTone.DEFAULT,
+                    onClick = {
+                        val next = !headphonesOnly
+                        AudioOutputPolicy.setHeadphonesOnly(appContext, next)
+                        headphonesOnly = next
+                    },
+                    transformationSpec = transformationSpec
+                )
             }
             item(key = "lab-local-audio") {
                 MenuTile(

@@ -361,7 +361,7 @@ internal fun LocalAudioRoute(
             item(key = "local-audio-note") {
                 InfoBanner(
                     title = "本地离线样音说明",
-                    body = "内置「晨光 / 夜航」样音（非 Spotify），需连接耳机后手动点击播放，防止意外外放。",
+                    body = "内置「晨光 / 夜航」样音（非 Spotify），支持手表扬声器或蓝牙耳机手动点击播放；可在「实验与工具」开启仅蓝牙耳机模式。",
                     tone = BannerTone.NEUTRAL
                 )
             }
@@ -406,7 +406,7 @@ private fun statusBody(
             snapshot.phase == TrialPhase.PAUSED -> "已暂停 · 进度保持不变"
             snapshot.phase == TrialPhase.ENDED -> "本段样音已完整播完，已释放资源"
             snapshot.phase == TrialPhase.STOPPED -> "已停止并释放通知与唤醒锁"
-            snapshot.phase == TrialPhase.HEADPHONES -> "未检测到耳机输出，已阻止外放"
+            snapshot.phase == TrialPhase.HEADPHONES -> "耳机已断开或已开启仅蓝牙耳机模式（可在「实验与工具」关闭）"
             snapshot.phase == TrialPhase.TIMEOUT -> "准备或暂停超时，已自动停止"
             else -> "样音播放异常，已释放播放器"
         }
@@ -431,7 +431,7 @@ private fun primaryDetail(
 ): String {
     if (!connected) return "等待服务连接完成后可用"
     return when (command) {
-        TrialCommand.START -> "通过蓝牙耳机播放内置 24 秒离线样音"
+        TrialCommand.START -> "通过手表扬声器或蓝牙耳机播放 24 秒离线样音"
         TrialCommand.PAUSE -> "暂停当前样音「${snapshot.title}」"
         TrialCommand.RESUME -> "从 ${formatTrialProgress(snapshot)} 继续"
         TrialCommand.STOP -> "取消当前加载并释放试听会话"

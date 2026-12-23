@@ -38,7 +38,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
-import com.weifurry.spotfurry.audio.isSafeExternalMediaOutputType
+import com.weifurry.spotfurry.audio.AudioOutputPolicy
 import com.weifurry.spotfurry.presentation.MainActivity
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -90,7 +90,9 @@ class SpotifyWidevineAudioService : MediaSessionService() {
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (!hasSafeHeadphoneOutput()) {
+                if (AudioOutputPolicy.didExternalHeadphonesDisconnect(removedDevices, audioManager) ||
+                    !hasSafeHeadphoneOutput()
+                ) {
                     stateMachine?.onOutputDisconnected()
                 }
             }
@@ -644,9 +646,7 @@ class SpotifyWidevineAudioService : MediaSessionService() {
     }
 
     private fun hasSafeHeadphoneOutput(): Boolean =
-        audioManager
-            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .any { isSafeExternalMediaOutputType(it.type) }
+        AudioOutputPolicy.hasAllowedOutput(this, audioManager)
 
     private inline fun mutatePlayer(block: () -> Unit) {
         internalMutation = true

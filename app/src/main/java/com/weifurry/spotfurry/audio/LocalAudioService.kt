@@ -65,7 +65,9 @@ class LocalAudioService : MediaSessionService() {
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (!hasSafeHeadphoneOutput()) {
+                if (AudioOutputPolicy.didExternalHeadphonesDisconnect(removedDevices, audioManager) ||
+                    !hasAllowedMediaOutput()
+                ) {
                     engine?.onOutputDisconnected()
                 }
             }
@@ -91,7 +93,7 @@ class LocalAudioService : MediaSessionService() {
 
         val backend =
             object : LocalTrialBackend {
-                override fun hasSafeOutput(): Boolean = hasSafeHeadphoneOutput()
+                override fun hasSafeOutput(): Boolean = hasAllowedMediaOutput()
 
                 override fun prepareAndPlay(index: Int) {
                     mutatePlayer {
@@ -365,10 +367,8 @@ class LocalAudioService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun hasSafeHeadphoneOutput(): Boolean =
-        audioManager
-            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .any { isSafeExternalMediaOutputType(it.type) }
+    private fun hasAllowedMediaOutput(): Boolean =
+        AudioOutputPolicy.hasAllowedOutput(this, audioManager)
 
     private fun buildSampleMediaItem(index: Int): MediaItem {
         val safeIndex = index.coerceIn(SAMPLE_RAW_RESOURCES.indices)

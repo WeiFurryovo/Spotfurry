@@ -150,7 +150,7 @@ internal class SpotifyWidevineStateMachine(
             return emit(
                 snapshot.copy(
                     phase = WidevinePlaybackPhase.PAUSED,
-                    detail = "请先连接蓝牙耳机后再继续播放"
+                    detail = HEADPHONES_ONLY_BLOCKED_MESSAGE
                 )
             )
         }
@@ -361,7 +361,7 @@ internal class SpotifyWidevineStateMachine(
                     durationMs = 0L,
                     queueIndex = queueIndex,
                     queueSize = queue.size,
-                    detail = "请先直连蓝牙耳机再开始播放（已阻止手表外放）"
+                    detail = HEADPHONES_ONLY_BLOCKED_MESSAGE
                 )
             )
         }
@@ -396,5 +396,7 @@ internal class SpotifyWidevineStateMachine(
     companion object {
         const val WIDEVINE_MISSING_MESSAGE =
             "当前设备缺少系统 Widevine CDM，无法在本地解密播放（可在带 Widevine 的手表/手机/模拟器上播放）"
+        private const val HEADPHONES_ONLY_BLOCKED_MESSAGE =
+            "已开启仅蓝牙耳机模式，请连接耳机或在「实验与工具」关闭"
     }
 }

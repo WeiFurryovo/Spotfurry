@@ -33,7 +33,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
-import com.weifurry.spotfurry.audio.isSafeExternalMediaOutputType
+import com.weifurry.spotfurry.audio.AudioOutputPolicy
 import com.weifurry.spotfurry.presentation.MainActivity
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -108,7 +108,9 @@ class SpotifyNativeAudioService : MediaSessionService() {
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (!hasSafeHeadphoneOutput()) {
+                if (AudioOutputPolicy.didExternalHeadphonesDisconnect(removedDevices, audioManager) ||
+                    !hasSafeHeadphoneOutput()
+                ) {
                     sinkStopped.set(true)
                     pauseAndFlushTrackImmediate()
                     stateMachine?.onOutputDisconnected()
@@ -603,9 +605,7 @@ class SpotifyNativeAudioService : MediaSessionService() {
     }
 
     private fun hasSafeHeadphoneOutput(): Boolean =
-        audioManager
-            .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .any { isSafeExternalMediaOutputType(it.type) }
+        AudioOutputPolicy.hasAllowedOutput(this, audioManager)
 
     private fun requestMediaAudioFocus(): Boolean {
         if (hasAudioFocus) return true

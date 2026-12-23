@@ -331,4 +331,21 @@ class LocalTrialTest {
         assertTrue(isSafeExternalMediaOutputType(26)) // BLE_HEADSET
         assertTrue(isSafeExternalMediaOutputType(27)) // BLE_SPEAKER
     }
+
+    @Test
+    fun playableMediaOutputPolicyAllowsSpeakerByDefaultAndHonorsHeadphonesOnly() {
+        // Default mode (requireHeadphonesOnly = false): speaker & external headphones allowed; earpiece & SCO rejected.
+        assertTrue(isPlayableMediaOutputType(2, requireHeadphonesOnly = false)) // BUILTIN_SPEAKER
+        assertTrue(isPlayableMediaOutputType(8, requireHeadphonesOnly = false)) // BLUETOOTH_A2DP
+        assertTrue(isPlayableMediaOutputType(26, requireHeadphonesOnly = false)) // BLE_HEADSET
+        assertFalse(isPlayableMediaOutputType(1, requireHeadphonesOnly = false)) // BUILTIN_EARPIECE
+        assertFalse(isPlayableMediaOutputType(7, requireHeadphonesOnly = false)) // BLUETOOTH_SCO
+
+        // Strict headphones-only mode (requireHeadphonesOnly = true): speaker rejected; external headphones allowed.
+        assertFalse(isPlayableMediaOutputType(2, requireHeadphonesOnly = true)) // BUILTIN_SPEAKER
+        assertTrue(isPlayableMediaOutputType(8, requireHeadphonesOnly = true)) // BLUETOOTH_A2DP
+        assertTrue(isPlayableMediaOutputType(26, requireHeadphonesOnly = true)) // BLE_HEADSET
+        assertFalse(isPlayableMediaOutputType(1, requireHeadphonesOnly = true)) // BUILTIN_EARPIECE
+        assertFalse(isPlayableMediaOutputType(7, requireHeadphonesOnly = true)) // BLUETOOTH_SCO
+    }
 }
