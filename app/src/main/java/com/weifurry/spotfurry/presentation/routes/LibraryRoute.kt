@@ -26,6 +26,7 @@ internal fun LibraryRoute(
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
     onOpenSpotifyNative: () -> Unit,
+    onOpenSpotifyWidevine: () -> Unit,
     onOpenLocalAudio: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit
 ) {
@@ -69,10 +70,18 @@ internal fun LibraryRoute(
                     transformationSpec = transformationSpec
                 )
             }
+            item(key = "spotify-widevine") {
+                TrackCard(
+                    title = "Spotify Widevine 播放",
+                    body = "免费/付费通用 · Flutify 同款 · 需系统 Widevine",
+                    onClick = onOpenSpotifyWidevine,
+                    transformationSpec = transformationSpec
+                )
+            }
             item(key = "spotify-native") {
                 TrackCard(
                     title = "Spotify 本机播放",
-                    body = "独立全曲播放 · 无 WebView / 免代理",
+                    body = "librespot 独立播放 · Premium · 免 Widevine",
                     onClick = onOpenSpotifyNative,
                     transformationSpec = transformationSpec
                 )

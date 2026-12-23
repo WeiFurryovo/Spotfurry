@@ -52,6 +52,7 @@ import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
 import com.weifurry.spotfurry.presentation.components.ActionRowButton
 import com.weifurry.spotfurry.presentation.components.TrackCard
 import com.weifurry.spotfurry.spotifynative.NativeTrackItem
+import com.weifurry.spotfurry.spotifywidevine.WidevineTrackItem
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -77,7 +78,8 @@ internal fun SpotifyLibraryRoute(
     onBack: () -> Unit,
     onAccount: () -> Unit,
     onPlayRemote: suspend (String, () -> Boolean) -> Unit,
-    onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> }
+    onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> },
+    onPlayWidevine: (List<WidevineTrackItem>, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -162,10 +164,49 @@ internal fun SpotifyLibraryRoute(
                     }
                     val uri = song.remoteUri
                     if (uri != null) {
+                        item(key = "widevine") {
+                            ActionRowButton(
+                                label = "手表 Widevine 播放",
+                                detail = "免费/付费通用 · 需系统 Widevine",
+                                onClick = {
+                                    if (current()) {
+                                        val pageSongs =
+                                            window.page
+                                                ?.entries
+                                                ?.filterIsInstance<SpotifyLibrarySong>()
+                                                ?.mapNotNull { entry ->
+                                                    entry.remoteUri?.let { entryUri ->
+                                                        WidevineTrackItem(
+                                                            uri = entryUri,
+                                                            title = entry.name,
+                                                            artist = entry.artists.ifBlank { "Spotify" }
+                                                        )
+                                                    }
+                                                }
+                                                .orEmpty()
+                                        val queue =
+                                            if (pageSongs.any { it.uri == uri }) {
+                                                pageSongs
+                                            } else {
+                                                listOf(
+                                                    WidevineTrackItem(
+                                                        uri = uri,
+                                                        title = song.name,
+                                                        artist = song.artists.ifBlank { "Spotify" }
+                                                    )
+                                                )
+                                            }
+                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
+                                        onPlayWidevine(queue, index)
+                                    }
+                                },
+                                transformationSpec = spec
+                            )
+                        }
                         item(key = "native") {
                             ActionRowButton(
-                                label = "在手表本机播放",
-                                detail = "独立全曲播放 · 需直连蓝牙耳机",
+                                label = "手表本机播放 (librespot)",
+                                detail = "Premium 独立播放 · 免 Widevine",
                                 onClick = {
                                     if (current()) {
                                         val pageSongs =
