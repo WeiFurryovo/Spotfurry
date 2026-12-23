@@ -40,6 +40,7 @@ else
 fi
 
 PULSE_PID=""
+SOLOIST_PID=""
 SUPERVISOR_PID=""
 BRIDGE_PID=""
 CLEANED_UP=0
@@ -111,7 +112,45 @@ fi
 ensure_soloist_binary
 
 if [[ "$MODE" == "pair" ]]; then
-  ensure_api_key
+  rm -f "$EXPIRED_MARKER"
+  API_KEY_RC=0
+  ensure_api_key || API_KEY_RC=$?
+  if [[ "$API_KEY_RC" -eq 10 ]]; then
+    echo "[entrypoint] Soloist build expired (exit code 10). Run ./scripts/update-soloist.sh first." >&2
+    exit 10
+  elif [[ "$API_KEY_RC" -ne 0 ]]; then
+    exit "$API_KEY_RC"
+  fi
+
+  cleanup_pair() {
+    if [[ "$CLEANED_UP" -eq 1 ]]; then
+      return 0
+    fi
+    CLEANED_UP=1
+    if [[ -n "$SOLOIST_PID" ]]; then
+      kill -TERM "$SOLOIST_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$PULSE_PID" ]]; then
+      kill -TERM "$PULSE_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$SOLOIST_PID" ]]; then
+      wait "$SOLOIST_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$PULSE_PID" ]]; then
+      wait "$PULSE_PID" 2>/dev/null || true
+    fi
+  }
+  on_pair_signal() {
+    local sig_rc="$1"
+    trap '' INT TERM
+    echo "[entrypoint] Received stop signal; shutting down pairing session..."
+    cleanup_pair
+    exit "$sig_rc"
+  }
+  trap 'on_pair_signal 130' INT
+  trap 'on_pair_signal 143' TERM
+  trap cleanup_pair EXIT
+
   start_pulseaudio
   echo "[entrypoint] ================================================================"
   echo "[entrypoint] Starting Spotify Soloist PAIRING mode as: $SOLOIST_DEVICE_NAME"
@@ -124,13 +163,13 @@ if [[ "$MODE" == "pair" ]]; then
     --data-dir "$SOLOIST_DATA_DIR" \
     --cache-dir "$SOLOIST_CACHE_DIR" \
     --pair \
-    --verbose
+    --verbose &
+  SOLOIST_PID=$!
+  wait "$SOLOIST_PID"
   PAIR_RC=$?
+  SOLOIST_PID=""
   set -e
-  if [[ -n "$PULSE_PID" ]]; then
-    kill -TERM "$PULSE_PID" 2>/dev/null || true
-    wait "$PULSE_PID" 2>/dev/null || true
-  fi
+  cleanup_pair
   if [[ "$PAIR_RC" -eq 0 ]]; then
     echo "[entrypoint] Pairing succeeded! Session saved in $SOLOIST_DATA_DIR."
   elif [[ "$PAIR_RC" -eq 10 ]]; then

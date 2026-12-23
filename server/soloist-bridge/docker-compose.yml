@@ -38,10 +38,13 @@ services:
       - ./caddy_config:/config
 
   # One-shot pairing container (host network so mDNS works over LAN / ZeroTier).
-  # Run with: docker compose --profile pair run --rm soloist-pair
+  # Recommended: ./scripts/pair-bg.sh (detached; survives Baota/SSH disconnects)
   soloist-pair:
     build: .
+    container_name: spotfurry-soloist-pair
     init: true
+    restart: "no"
+    stop_grace_period: 10s
     profiles: ["pair"]
     network_mode: host
     env_file:
