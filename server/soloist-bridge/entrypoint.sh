@@ -10,6 +10,7 @@ SOLOIST_WS_HOST="${SOLOIST_WS_HOST:-127.0.0.1}"
 SOLOIST_WS_PORT="${SOLOIST_WS_PORT:-9090}"
 SOLOIST_CACHE_SIZE_MB="${SOLOIST_CACHE_SIZE_MB:-256}"
 EXPIRED_MARKER="${SOLOIST_EXPIRED_MARKER:-/tmp/soloist-expired}"
+ZC_ENDPOINT_FILE="${SOLOIST_ZC_FILE:-/tmp/soloist-zc}"
 XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/pulse-runtime}"
 export XDG_RUNTIME_DIR
 
@@ -192,7 +193,7 @@ if [[ -z "$CLEAN_TOKEN" || "${#CLEAN_TOKEN}" -lt 16 || "$CLEAN_TOKEN" == "replac
 fi
 export BRIDGE_TOKEN="$CLEAN_TOKEN"
 
-rm -f "$EXPIRED_MARKER" "$SOLOIST_DATA_DIR/ws.addr" "$SOLOIST_DATA_DIR/ws.port" "$SOLOIST_DATA_DIR/soloist.pid"
+rm -f "$EXPIRED_MARKER" "$ZC_ENDPOINT_FILE" "$SOLOIST_DATA_DIR/ws.addr" "$SOLOIST_DATA_DIR/ws.port" "$SOLOIST_DATA_DIR/soloist.pid"
 
 API_KEY_RC=0
 ensure_api_key || API_KEY_RC=$?
@@ -202,20 +203,74 @@ fi
 
 start_pulseaudio
 
+is_soloist_paired() {
+  [[ -s "$SOLOIST_DATA_DIR/cache/dbrts" && -d "$SOLOIST_DATA_DIR/settings" ]]
+}
+
+monitor_soloist_logs() {
+  local filter_verbose="$1"
+  local esc=$'\033'
+  local line clean_line zc_port zc_path tmp_zc
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    clean_line="${line//$'\r'/}"
+    while [[ "$clean_line" =~ (${esc}\[[0-9\;]*[A-Za-z]) ]]; do
+      clean_line="${clean_line//"${BASH_REMATCH[1]}"/}"
+    done
+
+    if [[ "$clean_line" =~ Started[[:space:]]+ZeroConf[[:space:]]+service[[:space:]]+on[[:space:]]+port[[:space:]]+([0-9]+)[[:space:]]+path[[:space:]]+(/[^[:space:]]+) ]]; then
+      zc_port="${BASH_REMATCH[1]}"
+      zc_path="${BASH_REMATCH[2]}"
+      tmp_zc="${ZC_ENDPOINT_FILE}.tmp.${BASHPID:-$$}"
+      printf '%s %s\n' "$zc_port" "$zc_path" > "$tmp_zc" && mv -f "$tmp_zc" "$ZC_ENDPOINT_FILE"
+      echo "[soloist] ZeroConf pairing service ready on 127.0.0.1:${zc_port}${zc_path}"
+      if [[ "$filter_verbose" == "1" ]]; then
+        continue
+      fi
+    fi
+
+    if [[ "$filter_verbose" == "1" ]]; then
+      # Keep logs readable when --verbose was enabled solely to observe ZeroConf startup.
+      if [[ "$clean_line" =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[[:space:]]+[IWEDV][[:space:]]+\[ ]]; then
+        case "$clean_line" in
+          *"soloist "*|*"client expires"*|*"api: websocket"*|*"ready, device_name="*|*"waiting for login"*|*" running"*|*"shutting down"*|*"zeroconf:"*|*"discovery_server:"*|*"No session to restore"*|*"Restoring session"*|*"logged in"*|*"Error:"*|*" E ["*|*" W ["*)
+            printf '%s\n' "$clean_line"
+            ;;
+        esac
+      else
+        printf '%s\n' "$clean_line"
+      fi
+    else
+      printf '%s\n' "$line"
+    fi
+  done
+}
+
 run_soloist_supervisor() {
   local child_pid=""
+  local reader_pid=""
   local sleep_pid=""
+  local log_fifo="/tmp/soloist-log.${BASHPID:-$$}.fifo"
+
   stop_supervisor() {
+    trap '' INT TERM
     [[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null || true
     if [[ -n "$child_pid" ]]; then
       kill -TERM "$child_pid" 2>/dev/null || true
       wait "$child_pid" 2>/dev/null || true
+      child_pid=""
     fi
+    if [[ -n "$reader_pid" ]]; then
+      kill -TERM "$reader_pid" 2>/dev/null || true
+      wait "$reader_pid" 2>/dev/null || true
+      reader_pid=""
+    fi
+    rm -f "$log_fifo" "$ZC_ENDPOINT_FILE"
     exit 0
   }
   trap stop_supervisor INT TERM
 
   while true; do
+    rm -f "$ZC_ENDPOINT_FILE" "$log_fifo"
     if [[ ! -x "$SOLOIST_BIN" ]]; then
       echo "[soloist] Binary missing; waiting 5s..."
       sleep 5 &
@@ -224,20 +279,40 @@ run_soloist_supervisor() {
       sleep_pid=""
       continue
     fi
+
+    local soloist_args=(
+      --device-name "$SOLOIST_DEVICE_NAME"
+      --data-dir "$SOLOIST_DATA_DIR"
+      --cache-dir "$SOLOIST_CACHE_DIR"
+      --cache-size "$SOLOIST_CACHE_SIZE_MB"
+      --initial-volume 100
+      --ws "${SOLOIST_WS_HOST}:${SOLOIST_WS_PORT}"
+    )
+    local filter_verbose="0"
+    if [[ "${SOLOIST_VERBOSE:-0}" == "1" ]]; then
+      soloist_args+=(--verbose)
+    elif ! is_soloist_paired; then
+      soloist_args+=(--verbose)
+      filter_verbose="1"
+    fi
+
     echo "[soloist] Launching $SOLOIST_BIN (device=$SOLOIST_DEVICE_NAME, ws=${SOLOIST_WS_HOST}:${SOLOIST_WS_PORT})..."
+    mkfifo "$log_fifo"
     set +e
-    "$SOLOIST_BIN" \
-      --device-name "$SOLOIST_DEVICE_NAME" \
-      --data-dir "$SOLOIST_DATA_DIR" \
-      --cache-dir "$SOLOIST_CACHE_DIR" \
-      --cache-size "$SOLOIST_CACHE_SIZE_MB" \
-      --initial-volume 100 \
-      --ws "${SOLOIST_WS_HOST}:${SOLOIST_WS_PORT}" &
+    monitor_soloist_logs "$filter_verbose" < "$log_fifo" &
+    reader_pid=$!
+    "$SOLOIST_BIN" "${soloist_args[@]}" >"$log_fifo" 2>&1 &
     child_pid=$!
     wait "$child_pid"
     RC=$?
     child_pid=""
+    if [[ -n "$reader_pid" ]]; then
+      wait "$reader_pid" 2>/dev/null || true
+      reader_pid=""
+    fi
+    rm -f "$log_fifo" "$ZC_ENDPOINT_FILE"
     set -e
+
     if [[ "$RC" -eq 10 ]]; then
       echo "[soloist] Build expired (exit code 10)! Run ./scripts/update-soloist.sh to download a fresh build." >&2
       printf 'expired\n' > "$EXPIRED_MARKER"
@@ -271,6 +346,7 @@ cleanup() {
   [[ -n "$BRIDGE_PID" ]] && wait "$BRIDGE_PID" 2>/dev/null || true
   [[ -n "$SUPERVISOR_PID" ]] && wait "$SUPERVISOR_PID" 2>/dev/null || true
   [[ -n "$PULSE_PID" ]] && wait "$PULSE_PID" 2>/dev/null || true
+  rm -f "$ZC_ENDPOINT_FILE"
 }
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT

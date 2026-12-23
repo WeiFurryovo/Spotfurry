@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +49,9 @@ import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.QrPairingCard
 import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.components.TransportCluster
+import com.weifurry.spotfurry.spotifysoloist.AndroidZeroConfNsdRegistrar
 import com.weifurry.spotfurry.spotifysoloist.SoloistBridgeClient
+import com.weifurry.spotfurry.spotifysoloist.SoloistConnectRelayServer
 import com.weifurry.spotfurry.spotifysoloist.SoloistCredentialStore
 import com.weifurry.spotfurry.spotifysoloist.SoloistLanPairingEndpoint
 import com.weifurry.spotfurry.spotifysoloist.SoloistLanPairingServer
@@ -57,8 +60,11 @@ import com.weifurry.spotfurry.spotifysoloist.SoloistPlaybackSnapshot
 import com.weifurry.spotfurry.spotifysoloist.SoloistTrackItem
 import com.weifurry.spotfurry.spotifysoloist.SpotifySoloistAudioService
 import com.weifurry.spotfurry.spotifysoloist.SpotifySoloistAudioService.Companion.toSoloistSnapshotOrNull
+import com.weifurry.spotfurry.spotifysoloist.ZeroConfRelayEndpoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 internal data class PendingSoloistPlay(
     val items: List<SoloistTrackItem>,
@@ -96,6 +102,14 @@ internal fun SpotifySoloistRoute(
     var pairingRestartTick by remember { mutableIntStateOf(0) }
     var pairingEndpoint by remember { mutableStateOf<SoloistLanPairingEndpoint?>(null) }
     var pairingNotice by remember { mutableStateOf<String?>(null) }
+
+    var serverLoggedIn by remember { mutableStateOf<Boolean?>(null) }
+    var serverDeviceName by remember { mutableStateOf("") }
+    var relayActive by remember { mutableStateOf(false) }
+    var relayEndpoint by remember { mutableStateOf<ZeroConfRelayEndpoint?>(null) }
+    var relayStatusText by remember { mutableStateOf<String?>(null) }
+    var relaySuccessNotice by remember { mutableStateOf<String?>(null) }
+    var probeStatusTick by remember { mutableIntStateOf(0) }
 
     fun sendSoloistCommand(
         action: String,
@@ -226,12 +240,17 @@ internal fun SpotifySoloistRoute(
                                     status.soloistExpired ->
                                         "已连接 $deviceLabel（Soloist 授权已过期，请在服务器续期）"
                                     !status.loggedIn ->
-                                        "已连接 $deviceLabel（请在服务器完成 Spotify 登录）"
+                                        "已连接 $deviceLabel（请在手表点击「手机同网配对云服务器」完成登录）"
                                     else ->
                                         "已连接 $deviceLabel，配置已加密存入手表 Keystore"
                                 }
+                            val resolvedDeviceName = status.zcDeviceName.ifBlank { status.deviceName }
                             mainExecutor.execute {
                                 pairingNotice = null
+                                serverLoggedIn = status.loggedIn
+                                if (resolvedDeviceName.isNotBlank()) {
+                                    serverDeviceName = resolvedDeviceName
+                                }
                                 snapshot =
                                     snapshot.copy(
                                         paired = true,
@@ -260,6 +279,135 @@ internal fun SpotifySoloistRoute(
             onDispose {
                 pairingEndpoint = null
                 server?.close()
+            }
+        }
+    }
+
+    val effectiveRelayDeviceName =
+        serverDeviceName
+            .ifBlank { snapshot.deviceName }
+            .ifBlank { SoloistConnectRelayServer.DEFAULT_SERVICE_NAME }
+
+    // Check remote Soloist login status once when paired and idle so unpaired cloud servers surface
+    // the Watch-as-mDNS ZeroConf pairing controls immediately without fighting ACTION_SOLOIST_SYNC.
+    LaunchedEffect(snapshot.paired, snapshot.serverUrl) {
+        if (!snapshot.paired) {
+            relayActive = false
+            relayEndpoint = null
+            relayStatusText = null
+            relaySuccessNotice = null
+            serverLoggedIn = null
+            serverDeviceName = ""
+            return@LaunchedEffect
+        }
+        if (snapshot.active) return@LaunchedEffect
+        val status = withContext(Dispatchers.IO) { runCatching { bridgeClient.fetchStatus() }.getOrNull() }
+        if (status != null) {
+            serverLoggedIn = status.loggedIn
+            val resolvedName = status.zcDeviceName.ifBlank { status.deviceName }
+            if (resolvedName.isNotBlank()) {
+                serverDeviceName = resolvedName
+            }
+        }
+    }
+
+    // Refresh login/device metadata after user taps "检测服务器状态".
+    LaunchedEffect(probeStatusTick) {
+        if (probeStatusTick <= 0 || !snapshot.paired) return@LaunchedEffect
+        val status = withContext(Dispatchers.IO) { runCatching { bridgeClient.fetchStatus() }.getOrNull() }
+        if (status != null) {
+            serverLoggedIn = status.loggedIn
+            val resolvedName = status.zcDeviceName.ifBlank { status.deviceName }
+            if (resolvedName.isNotBlank()) {
+                serverDeviceName = resolvedName
+            }
+        }
+    }
+
+    // Stop pairing relay if playback becomes active.
+    LaunchedEffect(snapshot.active) {
+        if (snapshot.active) {
+            relayActive = false
+            relaySuccessNotice = null
+        }
+    }
+
+    // Host on-watch mDNS + HTTP ZeroConf pairing relay ONLY while explicitly enabled on this screen.
+    DisposableEffect(relayActive, snapshot.paired, effectiveRelayDeviceName) {
+        if (!relayActive || !snapshot.paired) {
+            relayEndpoint = null
+            onDispose { }
+        } else {
+            var disposed = false
+            var relayServer: SoloistConnectRelayServer? = null
+            try {
+                val registrar = AndroidZeroConfNsdRegistrar(appContext)
+                val created =
+                    SoloistConnectRelayServer(
+                        serviceName = effectiveRelayDeviceName,
+                        forwarder = { method, rawQuery, contentType, body ->
+                            bridgeClient.proxyZeroConf(
+                                method = method,
+                                rawQuery = rawQuery,
+                                contentType = contentType,
+                                body = body
+                            )
+                        },
+                        nsdRegistrar = registrar,
+                        onActivity = { activityMessage ->
+                            mainExecutor.execute {
+                                if (!disposed) {
+                                    relayStatusText = activityMessage
+                                }
+                            }
+                        }
+                    )
+                val endpoint = created.start()
+                relayServer = created
+                relayEndpoint = endpoint
+                relayStatusText = "正在注册局域网 mDNS 广播…"
+            } catch (e: Exception) {
+                relayEndpoint = null
+                relayStatusText = e.message ?: "无法启动本机同网配对广播服务"
+                relayActive = false
+            }
+
+            onDispose {
+                disposed = true
+                relayEndpoint = null
+                relayServer?.close()
+            }
+        }
+    }
+
+    // Poll remote login state every 2s while relaying and shut down the instant Soloist logs in.
+    LaunchedEffect(relayActive) {
+        if (!relayActive || !snapshot.paired) return@LaunchedEffect
+        while (relayActive && snapshot.paired) {
+            delay(SOLOIST_RELAY_POLL_MS)
+            val status =
+                withContext(Dispatchers.IO) { runCatching { bridgeClient.fetchStatus() }.getOrNull() }
+                    ?: continue
+            if (status.loggedIn) {
+                val resolvedName = status.zcDeviceName.ifBlank { status.deviceName }
+                if (resolvedName.isNotBlank()) {
+                    serverDeviceName = resolvedName
+                }
+                serverLoggedIn = true
+                relayActive = false
+                relayStatusText = null
+                relaySuccessNotice = "云端 Soloist 配对成功！现在可直接选歌播放"
+                sendSoloistCommand(SpotifySoloistAudioService.ACTION_SOLOIST_SYNC) {
+                    if (snapshot.phase == SoloistPlaybackPhase.ERROR) {
+                        sendSoloistCommand(SpotifySoloistAudioService.ACTION_SOLOIST_PROBE)
+                    }
+                }
+                break
+            } else {
+                serverLoggedIn = false
+                if (status.soloistExpired) {
+                    relayStatusText = "云端 Soloist 90 天构建已过期，请先在服务器更新"
+                }
             }
         }
     }
@@ -444,6 +592,78 @@ internal fun SpotifySoloistRoute(
                 )
             }
 
+            if (relaySuccessNotice != null) {
+                item(key = "soloist-relay-success") {
+                    InfoBanner(
+                        title = "云端配对成功",
+                        body = relaySuccessNotice.orEmpty(),
+                        tone = BannerTone.SUCCESS,
+                        badge = "已登录"
+                    )
+                }
+            }
+
+            if (serverLoggedIn == false || relayActive || !relayStatusText.isNullOrBlank()) {
+                val activeEndpoint = relayEndpoint
+                val liveRelayText = relayStatusText?.takeIf { it.isNotBlank() }
+                val relayBannerTone =
+                    when {
+                        liveRelayText != null && isSoloistErrorStatus(liveRelayText) -> BannerTone.ERROR
+                        relayActive -> BannerTone.SUCCESS
+                        else -> BannerTone.WARNING
+                    }
+                val relayBannerBody =
+                    buildString {
+                        append("手机连同一热点/Wi-Fi → 打开官方 Spotify App → 随便播一首歌后点设备列表选中「")
+                        append(effectiveRelayDeviceName)
+                        append("」")
+                        if (relayActive && activeEndpoint != null) {
+                            append('\n')
+                            if (activeEndpoint.isLoopbackOnly) {
+                                append("未检测到 Wi-Fi/热点局域网 IP（127.0.0.1:${activeEndpoint.port}），请连接同一热点或 Wi-Fi")
+                            } else {
+                                append("本机中继：${activeEndpoint.host}:${activeEndpoint.port}")
+                            }
+                        }
+                        if (liveRelayText != null) {
+                            append('\n')
+                            append(liveRelayText)
+                        }
+                    }
+                item(key = "soloist-zc-banner") {
+                    InfoBanner(
+                        title = if (relayActive) "正在广播配对服务" else "云端待配对 Spotify",
+                        body = relayBannerBody,
+                        tone = relayBannerTone,
+                        badge = if (relayActive) "广播中" else "待配对"
+                    )
+                }
+                item(key = "soloist-zc-toggle") {
+                    MenuTile(
+                        title = if (relayActive) "停止配对广播" else "手机同网配对云服务器",
+                        subtitle =
+                            if (relayActive) {
+                                "关闭本机 mDNS 广播与配对中继"
+                            } else {
+                                "手表代广播设备，免电脑 / ZeroTier"
+                            },
+                        icon = if (relayActive) Icons.Filled.Stop else Icons.Filled.WifiTethering,
+                        tone = if (relayActive) TileTone.DANGER else TileTone.PRIMARY,
+                        onClick = {
+                            if (relayActive) {
+                                relayActive = false
+                                relayStatusText = null
+                            } else {
+                                relaySuccessNotice = null
+                                relayStatusText = null
+                                relayActive = true
+                            }
+                        },
+                        transformationSpec = transformationSpec
+                    )
+                }
+            }
+
             if (snapshot.hasTrack || snapshot.active) {
                 val isActiveTransport =
                     snapshot.phase == SoloistPlaybackPhase.PLAYING ||
@@ -492,7 +712,10 @@ internal fun SpotifySoloistRoute(
                     icon = Icons.Filled.VerifiedUser,
                     tone = TileTone.INFO,
                     onClick = {
-                        sendSoloistCommand(SpotifySoloistAudioService.ACTION_SOLOIST_PROBE)
+                        relaySuccessNotice = null
+                        sendSoloistCommand(SpotifySoloistAudioService.ACTION_SOLOIST_PROBE) {
+                            probeStatusTick += 1
+                        }
                     },
                     transformationSpec = transformationSpec
                 )
@@ -511,6 +734,23 @@ internal fun SpotifySoloistRoute(
                 }
             }
 
+            if (!snapshot.active && !relayActive && serverLoggedIn != false) {
+                item(key = "soloist-zc-repair") {
+                    MenuTile(
+                        title = "重新配对云端 Spotify 账号",
+                        subtitle = "开启手表同网广播，用手机重新配对",
+                        icon = Icons.Filled.WifiTethering,
+                        tone = TileTone.SUBTLE,
+                        onClick = {
+                            relaySuccessNotice = null
+                            relayStatusText = null
+                            relayActive = true
+                        },
+                        transformationSpec = transformationSpec
+                    )
+                }
+            }
+
             item(key = "soloist-clear-auth") {
                 MenuTile(
                     title = "清除服务器配置",
@@ -519,6 +759,12 @@ internal fun SpotifySoloistRoute(
                     tone = TileTone.DANGER,
                     onClick = {
                         pairingNotice = null
+                        relayActive = false
+                        relayEndpoint = null
+                        relayStatusText = null
+                        relaySuccessNotice = null
+                        serverLoggedIn = null
+                        serverDeviceName = ""
                         sendSoloistCommand(SpotifySoloistAudioService.ACTION_SOLOIST_CLEAR_AUTH)
                     },
                     transformationSpec = transformationSpec
@@ -606,3 +852,4 @@ private fun soloistStatusBody(
 
 private const val SOLOIST_SYNC_POLL_MS = 1_500L
 private const val SOLOIST_CLOCK_TICK_MS = 500L
+private const val SOLOIST_RELAY_POLL_MS = 2_000L

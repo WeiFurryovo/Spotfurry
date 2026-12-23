@@ -81,17 +81,49 @@ BRIDGE_LOCAL_PORT=8787
 
 Spotify Soloist 不使用账号密码登录，而是通过**同局域网 Spotify Connect ZeroConf（mDNS `224.0.0.251:5353` + 随机临时 TCP `/zc` 端口）**完成一次性配对，并将加密会话持久保存在 `./data/soloist` 中。配对完成后即可长期脱离手机局域网独立运行。
 
-> **宝塔（BT-Panel）手机网页终端特别注意**：**不要**在手机浏览器打开的宝塔终端中直接前台运行 `docker compose --profile pair run --rm soloist-pair`——切屏去打开 Spotify 会挂起浏览器标签、断开 WebSocket PTY，导致 `SIGHUP` 立刻杀掉前台配对容器并清空日志。请始终使用后台管理脚本 **`./scripts/pair-bg.sh`**（支持 `start` / `status` / `logs` / `stop`），容器会在 Docker 后台独立保活，**随时切屏或关闭宝塔都不会中断配对**。
->
-> **为什么 Android 手机连 ZeroTier 无法发现设备？** Android 的 `VpnService` 仅提供三层 **L3 TUN (`tun0`)**（而非二层 L2 TAP），且官方 Spotify Android 客户端会将 mDNS 组播（`224.0.0.251:5353`）直接发往物理 Wi-Fi 而绕过 VPN 隧道。因此 **Android ZeroTier 无法自动搜到 Soloist**（不过用浏览器访问 `http://<ZT_IP>:<PORT>/zc?action=getInfo` 仍可做单播 TCP 防火墙连通性探测）。
->
 > **首次启动常见日志说明**：首次配对或全新目录启动时，日志中出现红色 `E` 级报错 `Unable to open settings file for reading: /data/soloist/cache/hosts.bnk` **完全正常且无害**（紧接着会自动创建新的存储索引），直接忽略即可。
 
-以下 **3 种经验证可靠的云服务器配对方案** 任选其一：
+以下 **4 种云服务器配对方案** 任选其一，**强烈优先使用方案 1（只需手机 + 手表，零 ZeroTier、零电脑）**：
 
-### 方案 A（最稳推荐）：SSH 端口转发 + 本机 mDNS 广播（无需 ZeroTier，Android 手机连家里普通 Wi-Fi 直接搜到）
+### 方案 1（首选推荐）：手表同热点 / Wi-Fi 一键代广播配对（零 ZeroTier、零电脑）
 
-原理：让配对容器在 RackNerd VPS 后台运行，用家里任意一台电脑通过 SSH 把 VPS 本地的随机 `/zc` 端口转发到家庭局域网，并在该电脑上广播 `_spotify-connect._tcp` mDNS——**完全避开 ZeroTier 组播限制与跨系统会话问题**，Android / iOS 手机连家里普通 Wi-Fi 即可直接搜到 `Spotfurry Cloud`！
+原理：直接按第四步正常启动 `soloist-bridge`（无需额外启动 `soloist-pair`），并在第五步把手表连上服务器；当服务器尚未登录时，`bridge.py` 会自动发现本地 Soloist 的 ZeroConf 端口并通过受 `BRIDGE_TOKEN` 鉴权的 `GET/POST /api/zc` 暴露临时配对通道。手表端的 **Spotfurry** 会在手机热点或家庭 Wi-Fi 下充当临时 mDNS / ZeroConf 广播中继，把手机官方 Spotify App 的配对请求加密转发回 RackNerd VPS：
+
+```text
+手机官方 Spotify App
+  │  同热点 / 同 Wi-Fi：mDNS (_spotify-connect._tcp) + 本地 HTTP /zc
+  ▼
+TicWatch Pro 3（Spotfurry 临时配对中继）
+  │  HTTPS + Authorization: Bearer <BRIDGE_TOKEN> -> /api/zc
+  ▼
+RackNerd VPS（soloist-bridge -> 本地 127.0.0.1:<随机端口>/zc）
+```
+
+1. **先按下方第四步启动常驻桥接服务**（`docker compose up -d` 或 `docker compose up -d soloist-bridge` + 已有 Nginx/宝塔反代）。
+   - 无需停止容器，也无需配置 ZeroTier、SSH 转发或 VPS 额外防火墙端口（仅需常规 HTTPS `443`）。
+2. **再按下方第五步将 TicWatch Pro 3 配对连接到你的桥接域名与 `BRIDGE_TOKEN`**。
+3. **让手表与手机连在同一个网络**（**手机开个人热点给手表连**，或**手机与手表连同一个家庭 Wi-Fi**）。
+4. 在手表的 **Spotfurry** -> **音乐库** -> **云端 Soloist 播放** 页面中，手表检测到云端尚未登录会自动提示，点击 **「手机同网配对云服务器」** 开启临时广播。
+5. 打开**手机官方 Spotify App**，先随便播放一首歌触发设备发现，点右下角 **Connect 设备列表**，选择 **`Spotfurry Cloud`**（或你自定义的 `SOLOIST_DEVICE_NAME`）。
+6. 几秒内即可配对成功：
+   - 服务器一旦确认 `logged_in = true`，`/api/zc` 临时配对通道会**立即自动锁定关闭（返回 `409 Conflict`）**，不再接受任何配对请求；
+   - 手表端也会**自动停止 mDNS 广播并释放组播锁**，随后即可直接选歌播放！
+
+> **安全说明**：`/api/zc` 严格校验 `Authorization: Bearer <BRIDGE_TOKEN>`（不接受 URL query 传 token）、限制请求体最大 `64 KiB`、响应禁止缓存（`Cache-Control: no-store`）、日志绝不打印 `BRIDGE_TOKEN` 或任何配对密文（`blob`/`clientKey`），且完成登录瞬间自动关闭。
+
+---
+
+### 备用方案（需电脑或宝塔终端操作）
+
+如果你希望在连接手表之前先于服务器侧完成配对，也可使用后台管理脚本 **`./scripts/pair-bg.sh`**（支持 `start` / `status` / `logs` / `stop`）配合下方备用方案：
+
+> **宝塔（BT-Panel）手机网页终端特别注意**：**不要**在手机浏览器打开的宝塔终端中直接前台运行 `docker compose --profile pair run --rm soloist-pair`——切屏去打开 Spotify 会挂起浏览器标签、断开 WebSocket PTY，导致 `SIGHUP` 立刻杀掉前台配对容器并清空日志。请始终使用 `./scripts/pair-bg.sh`，容器会在 Docker 后台独立保活，**随时切屏或关闭宝塔都不会中断配对**。
+>
+> **为什么 Android 手机连 ZeroTier 无法发现设备？** Android 的 `VpnService` 仅提供三层 **L3 TUN (`tun0`)**（而非二层 L2 TAP），且官方 Spotify Android 客户端会将 mDNS 组播（`224.0.0.251:5353`）直接发往物理 Wi-Fi 而绕过 VPN 隧道。因此 **Android ZeroTier 无法自动搜到 Soloist**（不过用浏览器访问 `http://<ZT_IP>:<PORT>/zc?action=getInfo` 仍可做单播 TCP 防火墙连通性探测）。
+
+### 方案 2（备用）：SSH 端口转发 + 本机 mDNS 广播（无需 ZeroTier，需同 Wi-Fi 电脑）
+
+原理：让配对容器在 RackNerd VPS 后台运行，用家里任意一台电脑通过 SSH 把 VPS 本地的随机 `/zc` 端口转发到家庭局域网，并在该电脑上广播 `_spotify-connect._tcp` mDNS——避开 ZeroTier 组播限制，Android / iOS 手机连家里普通 Wi-Fi 即可直接搜到 `Spotfurry Cloud`。
 
 1. 在 **RackNerd VPS**（哪怕在手机宝塔网页终端里）启动后台配对脚本：
    ```bash
@@ -116,7 +148,7 @@ Spotify Soloist 不使用账号密码登录，而是通过**同局域网 Spotify
 4. 打开**连在同一家庭 Wi-Fi 的 Android / iOS 官方 Spotify App**，先播放一首歌，点右下角 **Connect 设备列表**，选择 **`Spotfurry Cloud`**。
 5. 回到 VPS 执行 `./scripts/pair-bg.sh status`，看到 `exited (0) — ✅ 配对成功` 后，按 `Ctrl+C` 关闭电脑上的 SSH 转发与 mDNS 广播即可。
 
-### 方案 B：Windows / macOS 电脑连 ZeroTier + 官方 Spotify 桌面端直连
+### 方案 3（备用）：Windows / macOS 电脑连 ZeroTier + 官方 Spotify 桌面端直连
 
 与 Android 不同，**Windows**（`TapDriver6`）和 **macOS**（`feth`）的 ZeroTier 客户端会创建真正的 **二层（L2）虚拟以太网卡**，支持 mDNS 组播发现。
 
@@ -165,7 +197,7 @@ Spotify Soloist 不使用账号密码登录，而是通过**同局域网 Spotify
    sudo zerotier-cli leave <NETWORK_ID>
    ```
 
-### 方案 C：本机 Linux / WSL2 (`mirrored`) Docker 配对后上传 `data/soloist/`
+### 方案 4（备用）：本机 Linux / WSL2 (`mirrored`) Docker 配对后上传 `data/soloist/`
 
 如果不方便在 VPS 上操作 ZeroTier 或 SSH 转发，可在**与手机连同一 Wi-Fi 的本机 Linux x86_64 或 Windows WSL2** 上完成配对，再将 Linux 会话目录上传到 RackNerd：
 
@@ -302,7 +334,7 @@ cd /opt/spotfurry/server/soloist-bridge
 ## 常见问题排查
 
 - **手表提示 401 未授权**：检查 `.env` 中的 `BRIDGE_TOKEN` 与手表配对时粘贴的 Token 是否一致，修改 `.env` 后需执行 `docker compose up -d --force-recreate soloist-bridge` 生效。
-- **提示 503「尚未完成首次 Spotify Connect 配对」**：确认第三步配对已完成（`./scripts/pair-bg.sh status` 显示 `exited (0)`）且 `./data/soloist` 目录非空，可通过 `docker compose logs -f soloist-bridge` 查看 Soloist 启动日志。
+- **提示 503「尚未完成首次 Spotify Connect 配对」**：可直接在手表 Spotfurry -> **云端 Soloist 播放** 页面点击 **「手机同网配对云服务器」**（第三步方案 1，手机与手表连同一热点/Wi-Fi 后在手机官方 Spotify 点选 `Spotfurry Cloud`）；若使用备用方案，请确认 `./scripts/pair-bg.sh status` 显示 `exited (0)` 且 `./data/soloist` 目录非空，可通过 `docker compose logs -f soloist-bridge` 查看 Soloist 启动日志。
 - **首次配对日志出现 `Unable to open settings file for reading: /data/soloist/cache/hosts.bnk`**：全新安装尚未登录前 100% 正常且无害，可忽略；若出现 `another session is running for data directory`，请使用 `./scripts/pair-bg.sh`（会自动先停止 `soloist-bridge` 释放 `.lock`）。
 - **Spotify Connect 点选设备提示 `session_access_denied` 或「不可用」**：确认该 Spotify Premium 账号在 [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) 至少创建过一个 App（`spotify/soloist#41`），且非 Premium Family 受管儿童账号（`spotify/soloist#47`）。
 - **提示 503「90 天构建已过期」**：执行 `./scripts/update-soloist.sh` 即可立即恢复。

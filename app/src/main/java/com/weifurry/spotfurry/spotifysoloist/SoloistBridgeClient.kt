@@ -40,6 +40,30 @@ internal class SoloistBridgeHttpException(
     message: String
 ) : IllegalStateException(message)
 
+internal data class SoloistRawHttpReply(
+    val status: Int,
+    val contentType: String,
+    val body: ByteArray
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SoloistRawHttpReply) return false
+        return status == other.status &&
+            contentType == other.contentType &&
+            body.contentEquals(other.body)
+    }
+
+    override fun hashCode(): Int {
+        var result = status
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + body.contentHashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "SoloistRawHttpReply(status=$status, contentType=$contentType, bodyBytes=${body.size})"
+}
+
 internal data class SoloistBridgeStatus(
     val soloistConnected: Boolean,
     val soloistExpired: Boolean,
@@ -59,7 +83,9 @@ internal data class SoloistBridgeStatus(
     val streamGen: Int,
     val bitrateKbps: Int,
     val streamFormat: String,
-    val lastError: String
+    val lastError: String,
+    val zcAvailable: Boolean = false,
+    val zcDeviceName: String = ""
 )
 
 /**
@@ -134,6 +160,73 @@ internal class SoloistBridgeClient(
     fun buildStreamUrl(config: SoloistStoredConfig, streamGen: Int): String =
         "${config.baseUrl.trimEnd('/')}/stream?gen=$streamGen"
 
+    /**
+     * Proxies a local LAN Spotify Connect ZeroConf HTTP request (`GET /zc?...` or `POST /zc`)
+     * to the authenticated `/api/zc` bridge endpoint on the user's server.
+     *
+     * Preserves Soloist's exact HTTP status code (including `200` and `409`), `Content-Type`,
+     * and raw response body bytes. Never logs tokens or POST body credentials.
+     */
+    fun proxyZeroConf(
+        method: String,
+        rawQuery: String,
+        contentType: String?,
+        body: ByteArray?
+    ): SoloistRawHttpReply {
+        val config = requireConfig()
+        val normalizedMethod = method.trim().uppercase()
+        require(normalizedMethod == "GET" || normalizedMethod == "POST") {
+            "不支持的 ZeroConf 请求方法：$normalizedMethod"
+        }
+        val query = rawQuery.removePrefix("?")
+        require(query.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+            "ZeroConf 查询参数包含非法字符"
+        }
+        val url =
+            if (query.isNotBlank()) {
+                "${config.baseUrl.trimEnd('/')}/api/zc?$query"
+            } else {
+                "${config.baseUrl.trimEnd('/')}/api/zc"
+            }
+        val headers =
+            buildMap {
+                put("Authorization", "Bearer ${config.token}")
+                put("Accept", "application/json, */*")
+                if (normalizedMethod == "POST") {
+                    val cleanContentType =
+                        contentType
+                            ?.replace("\r", "")
+                            ?.replace("\n", "")
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    if (cleanContentType != null) {
+                        put("Content-Type", cleanContentType)
+                    }
+                }
+            }
+        val reply =
+            executeTransport(
+                method = normalizedMethod,
+                url = url,
+                headers = headers,
+                body = if (normalizedMethod == "POST") (body ?: ByteArray(0)) else null
+            )
+        val replyContentType =
+            reply.headers.entries
+                .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                ?.value
+                ?.replace("\r", "")
+                ?.replace("\n", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "application/json"
+        return SoloistRawHttpReply(
+            status = reply.status,
+            contentType = replyContentType,
+            body = reply.body
+        )
+    }
+
     private fun resolveInputCredentials(baseUrlRaw: String, tokenRaw: String): Pair<String, String> {
         if (tokenRaw.isBlank()) {
             parseSoloistQuickInput(baseUrlRaw)?.let { return it }
@@ -156,6 +249,33 @@ internal class SoloistBridgeClient(
         configStore.load()
             ?: throw IllegalStateException("尚未配置云端 Soloist 服务器，请先扫码配对")
 
+    private fun executeTransport(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: ByteArray?
+    ): SoloistHttpReply =
+        try {
+            if (method == "GET") {
+                transport.get(url = url, headers = headers, timeoutMs = REQUEST_TIMEOUT_MS)
+            } else {
+                transport.post(
+                    url = url,
+                    headers = headers,
+                    body = body ?: ByteArray(0),
+                    timeoutMs = REQUEST_TIMEOUT_MS
+                )
+            }
+        } catch (e: SocketTimeoutException) {
+            throw IOException("连接云端 Soloist 服务器超时，请检查网络与服务器状态", e)
+        } catch (e: UnknownHostException) {
+            throw IOException("无法解析服务器域名，请检查域名 DNS 或手表网络", e)
+        } catch (e: SSLException) {
+            throw IOException("HTTPS 证书校验失败，请确认域名证书已签发生效", e)
+        } catch (e: IOException) {
+            throw IOException("无法连接云端 Soloist 服务器，请检查服务器是否已启动", e)
+        }
+
     private fun requestStatus(
         config: SoloistStoredConfig,
         method: String,
@@ -171,27 +291,7 @@ internal class SoloistBridgeClient(
                     put("Content-Type", "application/json; charset=utf-8")
                 }
             }
-        val reply =
-            try {
-                if (method == "GET") {
-                    transport.get(url = url, headers = headers, timeoutMs = REQUEST_TIMEOUT_MS)
-                } else {
-                    transport.post(
-                        url = url,
-                        headers = headers,
-                        body = body ?: ByteArray(0),
-                        timeoutMs = REQUEST_TIMEOUT_MS
-                    )
-                }
-            } catch (e: SocketTimeoutException) {
-                throw IOException("连接云端 Soloist 服务器超时，请检查网络与服务器状态", e)
-            } catch (e: UnknownHostException) {
-                throw IOException("无法解析服务器域名，请检查域名 DNS 或手表网络", e)
-            } catch (e: SSLException) {
-                throw IOException("HTTPS 证书校验失败，请确认域名证书已签发生效", e)
-            } catch (e: IOException) {
-                throw IOException("无法连接云端 Soloist 服务器，请检查服务器是否已启动", e)
-            }
+        val reply = executeTransport(method = method, url = url, headers = headers, body = body)
 
         val text = reply.bodyUtf8()
         if (reply.status == 401 || reply.status == 403) {
@@ -246,7 +346,9 @@ internal class SoloistBridgeClient(
             streamGen = dto.streamGen,
             bitrateKbps = dto.bitrateKbps,
             streamFormat = dto.streamFormat.orEmpty().trim().ifEmpty { "mp3" },
-            lastError = dto.lastError.orEmpty().trim()
+            lastError = dto.lastError.orEmpty().trim(),
+            zcAvailable = dto.zcAvailable,
+            zcDeviceName = dto.zcDeviceName.orEmpty().trim()
         )
     }
 
@@ -335,7 +437,9 @@ private data class BridgeStatusDto(
     @SerialName("stream_gen") val streamGen: Int = 1,
     @SerialName("bitrate_kbps") val bitrateKbps: Int = 192,
     @SerialName("stream_format") val streamFormat: String? = null,
-    @SerialName("last_error") val lastError: String? = null
+    @SerialName("last_error") val lastError: String? = null,
+    @SerialName("zc_available") val zcAvailable: Boolean = false,
+    @SerialName("zc_device_name") val zcDeviceName: String? = null
 )
 
 internal object DefaultSoloistHttpTransport : SoloistHttpTransport {

@@ -1,10 +1,14 @@
 package com.weifurry.spotfurry.spotifysoloist
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -609,8 +613,354 @@ class SpotifySoloistTest {
         }
     }
 
-    private fun sampleStatusJson(streamGen: Int = 1, loggedIn: Boolean = true): String =
-        """
+    @Test
+    fun bridgeClientParsesZeroConfFieldsAndProxiesGetPostAnd409() {
+        val store =
+            InMemorySoloistConfigStore(
+                SoloistStoredConfig("https://cloud.example.com", sampleToken, "Spotfurry Cloud")
+            )
+        val recordedCalls = mutableListOf<RecordedHttpCall>()
+        var nextReply: SoloistHttpReply =
+            SoloistHttpReply(200, sampleStatusJson(loggedIn = false).toByteArray(Charsets.UTF_8))
+
+        val transport =
+            object : SoloistHttpTransport {
+                override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): SoloistHttpReply {
+                    recordedCalls += RecordedHttpCall("GET", url, headers, null)
+                    return nextReply
+                }
+
+                override fun post(
+                    url: String,
+                    headers: Map<String, String>,
+                    body: ByteArray,
+                    timeoutMs: Int
+                ): SoloistHttpReply {
+                    recordedCalls += RecordedHttpCall("POST", url, headers, body.copyOf())
+                    return nextReply
+                }
+            }
+
+        val client = SoloistBridgeClient(store, transport)
+
+        // Older server omitting zc_available / zc_device_name stays compatible with defaults.
+        val legacyStatus = client.fetchStatus()
+        assertFalse(legacyStatus.zcAvailable)
+        assertEquals("", legacyStatus.zcDeviceName)
+
+        // Updated server returning zc_available & zc_device_name parses cleanly.
+        nextReply =
+            SoloistHttpReply(
+                status = 200,
+                body =
+                    sampleStatusJson(
+                        loggedIn = false,
+                        zcAvailable = true,
+                        zcDeviceName = "RackNerd Spotfurry"
+                    ).toByteArray(Charsets.UTF_8)
+            )
+        val zcStatus = client.fetchStatus()
+        assertFalse(zcStatus.loggedIn)
+        assertTrue(zcStatus.zcAvailable)
+        assertEquals("RackNerd Spotfurry", zcStatus.zcDeviceName)
+
+        // GET /api/zc?action=getInfo preserves status, content-type, and raw JSON bytes.
+        val getInfoJson = """{"status":101,"statusString":"OK","remoteName":"RackNerd Spotfurry"}"""
+        nextReply =
+            SoloistHttpReply(
+                status = 200,
+                body = getInfoJson.toByteArray(Charsets.UTF_8),
+                headers = mapOf("content-type" to "application/json; charset=utf-8")
+            )
+        val getReply = client.proxyZeroConf("GET", "action=getInfo", null, null)
+        assertEquals(200, getReply.status)
+        assertEquals("application/json; charset=utf-8", getReply.contentType)
+        assertEquals(getInfoJson, getReply.body.toString(Charsets.UTF_8))
+        val getCall = recordedCalls.last()
+        assertEquals("GET", getCall.method)
+        assertEquals("https://cloud.example.com/api/zc?action=getInfo", getCall.url)
+        assertEquals("Bearer $sampleToken", getCall.headers["Authorization"])
+
+        // POST /api/zc forwards Content-Type, Bearer auth, and raw body bytes.
+        val postPayload = "action=addUser&userName=alice&blob=ENC_BLOB&clientKey=PUB_KEY".toByteArray(Charsets.UTF_8)
+        val addUserJson = """{"status":101,"statusString":"OK"}"""
+        nextReply =
+            SoloistHttpReply(
+                status = 200,
+                body = addUserJson.toByteArray(Charsets.UTF_8),
+                headers = mapOf("Content-Type" to "application/json")
+            )
+        val postReply =
+            client.proxyZeroConf(
+                method = "POST",
+                rawQuery = "",
+                contentType = "application/x-www-form-urlencoded",
+                body = postPayload
+            )
+        assertEquals(200, postReply.status)
+        assertEquals("application/json", postReply.contentType)
+        assertEquals(addUserJson, postReply.body.toString(Charsets.UTF_8))
+        val postCall = recordedCalls.last()
+        assertEquals("POST", postCall.method)
+        assertEquals("https://cloud.example.com/api/zc", postCall.url)
+        assertEquals("Bearer $sampleToken", postCall.headers["Authorization"])
+        assertEquals("application/x-www-form-urlencoded", postCall.headers["Content-Type"])
+        assertArrayEquals(postPayload, postCall.body)
+
+        // 409 Conflict (already logged in) is returned verbatim without throwing.
+        val conflictJson = """{"ok":false,"error":"Soloist 已完成配对，临时配对通道已自动关闭"}"""
+        nextReply =
+            SoloistHttpReply(
+                status = 409,
+                body = conflictJson.toByteArray(Charsets.UTF_8),
+                headers = mapOf("content-type" to "application/json")
+            )
+        val conflictReply = client.proxyZeroConf("POST", "", "application/x-www-form-urlencoded", postPayload)
+        assertEquals(409, conflictReply.status)
+        assertEquals(conflictJson, conflictReply.body.toString(Charsets.UTF_8))
+
+        // Unpaired client throws IllegalStateException before hitting transport.
+        val unpairedClient = SoloistBridgeClient(InMemorySoloistConfigStore(), transport)
+        try {
+            unpairedClient.proxyZeroConf("GET", "action=getInfo", null, null)
+            fail("Expected IllegalStateException when unpaired")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("尚未配置"))
+        }
+
+        // Network error throws IOException without leaking token or POST payload.
+        val timeoutClient =
+            SoloistBridgeClient(
+                store,
+                object : SoloistHttpTransport {
+                    override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): SoloistHttpReply =
+                        throw SocketTimeoutException("timeout")
+
+                    override fun post(
+                        url: String,
+                        headers: Map<String, String>,
+                        body: ByteArray,
+                        timeoutMs: Int
+                    ): SoloistHttpReply = throw SocketTimeoutException("timeout")
+                }
+            )
+        try {
+            timeoutClient.proxyZeroConf("POST", "", "application/x-www-form-urlencoded", postPayload)
+            fail("Expected IOException on timeout")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains("超时"))
+            assertFalse(e.message.orEmpty().contains(sampleToken))
+            assertFalse(e.message.orEmpty().contains("ENC_BLOB"))
+        }
+    }
+
+    @Test
+    fun connectRelayServerForwardsGetAndPostContentLengthAndChunkedAndCleansUp() {
+        val forwarded = CopyOnWriteArrayList<RecordedZeroConfForward>()
+        val activities = CopyOnWriteArrayList<String>()
+        var replyStatus = 200
+        var replyJson = """{"status":101,"statusString":"OK","remoteName":"RackNerd Cloud"}"""
+
+        val registrar = FakeZeroConfNsdRegistrar()
+        val server =
+            SoloistConnectRelayServer(
+                serviceName = "RackNerd Cloud",
+                forwarder = { method, rawQuery, contentType, body ->
+                    forwarded += RecordedZeroConfForward(method, rawQuery, contentType, body?.copyOf())
+                    SoloistRawHttpReply(
+                        status = replyStatus,
+                        contentType = "application/json; charset=utf-8",
+                        body = replyJson.toByteArray(Charsets.UTF_8)
+                    )
+                },
+                bindAddress = InetAddress.getLoopbackAddress(),
+                nsdRegistrar = registrar,
+                onActivity = { msg -> activities += msg }
+            )
+
+        val endpoint = server.start()
+        try {
+            assertEquals("127.0.0.1", endpoint.host)
+            assertTrue(endpoint.isLoopbackOnly)
+            assertTrue(endpoint.port > 0)
+            assertEquals("RackNerd Cloud", endpoint.serviceName)
+            assertEquals(listOf("RackNerd Cloud" to endpoint.port), registrar.registeredCalls)
+            assertEquals(0, registrar.unregisterCount)
+
+            // 1. GET /zc?action=getInfo
+            val getConn =
+                URL("http://127.0.0.1:${endpoint.port}/zc?action=getInfo").openConnection() as HttpURLConnection
+            assertEquals(200, getConn.responseCode)
+            assertEquals("application/json; charset=utf-8", getConn.contentType)
+            val getResp = getConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            getConn.disconnect()
+            assertEquals(replyJson, getResp)
+            assertEquals(1, forwarded.size)
+            assertEquals("GET", forwarded[0].method)
+            assertEquals("action=getInfo", forwarded[0].rawQuery)
+            assertNull(forwarded[0].body)
+            assertTrue(activities.any { it.contains("getInfo") })
+
+            // 2. POST /zc with Content-Length (ensuring secrets are never emitted to onActivity)
+            replyJson = """{"status":101,"statusString":"OK"}"""
+            val secretForm =
+                "action=addUser&userName=secret_user&blob=SUPER_SECRET_BLOB&clientKey=SUPER_SECRET_KEY"
+            val postConn =
+                URL("http://127.0.0.1:${endpoint.port}/zc").openConnection() as HttpURLConnection
+            postConn.requestMethod = "POST"
+            postConn.doOutput = true
+            postConn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            postConn.outputStream.use { it.write(secretForm.toByteArray(Charsets.UTF_8)) }
+            assertEquals(200, postConn.responseCode)
+            val postResp = postConn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            postConn.disconnect()
+            assertEquals(replyJson, postResp)
+            assertEquals(2, forwarded.size)
+            assertEquals("POST", forwarded[1].method)
+            assertEquals("", forwarded[1].rawQuery)
+            assertEquals("application/x-www-form-urlencoded", forwarded[1].contentType)
+            assertEquals(secretForm, forwarded[1].body?.toString(Charsets.UTF_8))
+            assertTrue(activities.any { it.contains("addUser") })
+            assertTrue(activities.none { it.contains("SUPER_SECRET_BLOB") || it.contains("SUPER_SECRET_KEY") || it.contains("secret_user") })
+
+            // 3. POST /zc with Transfer-Encoding: chunked (multi-chunk + chunk extension)
+            val chunk1 = "action=addUser&userName=chunked_u"
+            val chunk2 = "&blob=CHUNKED_BLOB_123&clientKey=CHUNKED_KEY_456"
+            val rawChunkedReq =
+                buildString {
+                    append("POST /zc HTTP/1.1\r\n")
+                    append("Host: 127.0.0.1:${endpoint.port}\r\n")
+                    append("Content-Type: application/x-www-form-urlencoded\r\n")
+                    append("Transfer-Encoding: chunked\r\n")
+                    append("\r\n")
+                    append(chunk1.toByteArray(Charsets.UTF_8).size.toString(16)).append(";ext=1\r\n")
+                    append(chunk1).append("\r\n")
+                    append(chunk2.toByteArray(Charsets.UTF_8).size.toString(16)).append("\r\n")
+                    append(chunk2).append("\r\n")
+                    append("0\r\n\r\n")
+                }
+            val chunkedResponse = sendRawTcpRequest(endpoint.port, rawChunkedReq)
+            assertTrue(chunkedResponse.startsWith("HTTP/1.1 200 OK\r\n"))
+            assertTrue(chunkedResponse.endsWith("\r\n\r\n$replyJson"))
+            assertEquals(3, forwarded.size)
+            assertEquals("POST", forwarded[2].method)
+            assertEquals(chunk1 + chunk2, forwarded[2].body?.toString(Charsets.UTF_8))
+            assertTrue(activities.none { it.contains("CHUNKED_BLOB_123") || it.contains("CHUNKED_KEY_456") })
+
+            // 4. 409 Conflict from forwarder is preserved verbatim.
+            replyStatus = 409
+            replyJson = """{"ok":false,"error":"already_logged_in"}"""
+            val conflictConn =
+                URL("http://127.0.0.1:${endpoint.port}/zc").openConnection() as HttpURLConnection
+            conflictConn.requestMethod = "POST"
+            conflictConn.doOutput = true
+            conflictConn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            conflictConn.outputStream.use { it.write("action=addUser".toByteArray(Charsets.UTF_8)) }
+            assertEquals(409, conflictConn.responseCode)
+            val conflictBody = conflictConn.errorStream.bufferedReader(Charsets.UTF_8).readText()
+            conflictConn.disconnect()
+            assertEquals(replyJson, conflictBody)
+            assertEquals(4, forwarded.size)
+
+            // 5. Oversized >64 KiB Content-Length body -> 413 without calling forwarder.
+            val oversizedLengthReq =
+                "POST /zc HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${endpoint.port}\r\n" +
+                    "Content-Length: ${SoloistConnectRelayServer.MAX_BODY_BYTES + 1}\r\n\r\n"
+            val oversizedLengthResp = sendRawTcpRequest(endpoint.port, oversizedLengthReq)
+            assertTrue(oversizedLengthResp.startsWith("HTTP/1.1 413 Payload Too Large\r\n"))
+            assertEquals(4, forwarded.size)
+
+            // 6. Oversized >64 KiB chunked body -> 413 without calling forwarder.
+            val oversizedChunkHex = (SoloistConnectRelayServer.MAX_BODY_BYTES + 1).toString(16)
+            val oversizedChunkedReq =
+                "POST /zc HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${endpoint.port}\r\n" +
+                    "Transfer-Encoding: chunked\r\n\r\n" +
+                    "$oversizedChunkHex\r\n"
+            val oversizedChunkedResp = sendRawTcpRequest(endpoint.port, oversizedChunkedReq)
+            assertTrue(oversizedChunkedResp.startsWith("HTTP/1.1 413 Payload Too Large\r\n"))
+            assertEquals(4, forwarded.size)
+
+            // 6b. Multi-chunk Int.MAX_VALUE (0x7fffffff) overflow attempt -> 413 without calling forwarder.
+            val overflowChunkedReq =
+                "POST /zc HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${endpoint.port}\r\n" +
+                    "Transfer-Encoding: chunked\r\n\r\n" +
+                    "1\r\na\r\n7fffffff\r\n"
+            val overflowChunkedResp = sendRawTcpRequest(endpoint.port, overflowChunkedReq)
+            assertTrue(overflowChunkedResp.startsWith("HTTP/1.1 413 Payload Too Large\r\n"))
+            assertEquals(4, forwarded.size)
+
+            // 7. Unknown path -> 404 without calling forwarder.
+            val notFoundConn =
+                URL("http://127.0.0.1:${endpoint.port}/other").openConnection() as HttpURLConnection
+            assertEquals(404, notFoundConn.responseCode)
+            notFoundConn.disconnect()
+            assertEquals(4, forwarded.size)
+        } finally {
+            server.close()
+            // Calling close() again must be idempotent.
+            server.close()
+        }
+
+        assertEquals(1, registrar.unregisterCount)
+        try {
+            Socket("127.0.0.1", endpoint.port).use {
+                fail("Expected closed relay socket to refuse connections")
+            }
+        } catch (_: IOException) {
+            // Expected once ServerSocket is closed.
+        }
+    }
+
+    @Test
+    fun zeroConfServiceNameSanitizationHandlesBlanksControlCharsAndUtf8Limit() {
+        assertEquals(
+            SoloistConnectRelayServer.DEFAULT_SERVICE_NAME,
+            SoloistConnectRelayServer.sanitizeZeroConfServiceName("")
+        )
+        assertEquals(
+            SoloistConnectRelayServer.DEFAULT_SERVICE_NAME,
+            SoloistConnectRelayServer.sanitizeZeroConfServiceName("  \r\n\t ")
+        )
+        assertEquals(
+            "RackNerd Cloud",
+            SoloistConnectRelayServer.sanitizeZeroConfServiceName("  RackNerd\n Cloud\u0000 ")
+        )
+        val longChinese = "云端无损音质播放器".repeat(10)
+        val truncated = SoloistConnectRelayServer.sanitizeZeroConfServiceName(longChinese)
+        assertTrue(truncated.isNotEmpty())
+        assertTrue(truncated.toByteArray(Charsets.UTF_8).size <= 63)
+        assertEquals(truncated, String(truncated.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+    }
+
+    private fun sendRawTcpRequest(port: Int, rawRequest: String): String =
+        Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 5_000
+            socket.getOutputStream().apply {
+                write(rawRequest.toByteArray(Charsets.ISO_8859_1))
+                flush()
+            }
+            socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+        }
+
+    private fun sampleStatusJson(
+        streamGen: Int = 1,
+        loggedIn: Boolean = true,
+        zcAvailable: Boolean? = null,
+        zcDeviceName: String? = null
+    ): String {
+        val zcExtra =
+            buildString {
+                if (zcAvailable != null) {
+                    append(",\n          \"zc_available\": $zcAvailable")
+                }
+                if (zcDeviceName != null) {
+                    append(",\n          \"zc_device_name\": \"$zcDeviceName\"")
+                }
+            }
+        return """
         {
           "ok": true,
           "soloist_connected": true,
@@ -635,9 +985,10 @@ class SpotifySoloistTest {
           "stream_gen": $streamGen,
           "bitrate_kbps": 192,
           "stream_format": "mp3",
-          "last_error": ""
+          "last_error": ""$zcExtra
         }
         """.trimIndent()
+    }
 
     private fun sampleBridgeStatus(
         soloistConnected: Boolean = true,
@@ -722,5 +1073,33 @@ private class FakeSoloistBackend(
     }
     override fun probeRemoteStatus(generation: Int) {
         probeCount += 1
+    }
+}
+
+private class RecordedHttpCall(
+    val method: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: ByteArray?
+)
+
+private class RecordedZeroConfForward(
+    val method: String,
+    val rawQuery: String,
+    val contentType: String?,
+    val body: ByteArray?
+)
+
+private class FakeZeroConfNsdRegistrar : ZeroConfNsdRegistrar {
+    val registeredCalls = mutableListOf<Pair<String, Int>>()
+    var unregisterCount: Int = 0
+
+    override fun register(serviceName: String, port: Int, onResult: (Result<String>) -> Unit) {
+        registeredCalls += serviceName to port
+        onResult(Result.success(serviceName))
+    }
+
+    override fun unregister() {
+        unregisterCount += 1
     }
 }
