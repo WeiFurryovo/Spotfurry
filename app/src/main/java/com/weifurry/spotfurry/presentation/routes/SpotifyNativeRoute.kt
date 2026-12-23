@@ -95,6 +95,7 @@ internal fun SpotifyNativeRoute(
 
     var authAttempt by remember { mutableIntStateOf(0) }
     var deviceSession by remember(authAttempt) { mutableStateOf<SpotifyDeviceAuthSession?>(null) }
+    var authorizedToken by remember(authAttempt) { mutableStateOf<String?>(null) }
     var authStatus by remember(authAttempt) { mutableStateOf<String?>(null) }
     var pairingWithCore by remember(authAttempt) { mutableStateOf(false) }
 
@@ -234,7 +235,9 @@ internal fun SpotifyNativeRoute(
     // Request an RFC 8628 device code automatically when unpaired and native library is available.
     LaunchedEffect(controller, snapshot.paired, authAttempt) {
         if (controller == null || snapshot.paired || !LibrespotBridge.isAvailable) return@LaunchedEffect
-        if (deviceSession != null || pairingWithCore) return@LaunchedEffect
+        if (deviceSession != null || authorizedToken != null || pairingWithCore || authStatus != null) {
+            return@LaunchedEffect
+        }
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         authStatus = "正在向 Spotify 申请设备配对码…"
         val result = deviceAuthClient.startAuthorization()
@@ -251,13 +254,12 @@ internal fun SpotifyNativeRoute(
 
     // Poll Spotify token endpoint while RESUMED until approved, denied or expired.
     val activeAuthSession = deviceSession
-    LaunchedEffect(controller, snapshot.paired, activeAuthSession, pairingWithCore) {
-        val activeController = controller ?: return@LaunchedEffect
+    LaunchedEffect(controller, snapshot.paired, activeAuthSession) {
+        if (controller == null || snapshot.paired) return@LaunchedEffect
         val session = activeAuthSession ?: return@LaunchedEffect
-        if (snapshot.paired || pairingWithCore) return@LaunchedEffect
 
         var intervalMs = session.intervalSeconds.coerceAtLeast(5) * 1_000L
-        while (!snapshot.paired && !pairingWithCore) {
+        while (!snapshot.paired) {
             lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
             val remaining = session.expiresAtMs - System.currentTimeMillis()
             if (remaining <= 0L) {
@@ -287,65 +289,88 @@ internal fun SpotifyNativeRoute(
                     authStatus = outcome.message
                 }
                 is DevicePollOutcome.Authorized -> {
-                    pairingWithCore = true
-                    authStatus = "已拿到授权，正在校验账号订阅类型…"
-                    when (val check = deviceAuthClient.checkAccountProduct(outcome.accessToken)) {
-                        is AccountProductCheck.NonPremium -> {
-                            pairingWithCore = false
-                            deviceSession = null
-                            authStatus =
-                                "当前账号为免费账号（${check.product}），librespot 仅支持 Spotify Premium，已安全拦截避免闪退。"
-                            break
-                        }
-                        is AccountProductCheck.Failed -> {
-                            pairingWithCore = false
-                            deviceSession = null
-                            authStatus = check.message
-                            break
-                        }
-                        AccountProductCheck.Premium -> {
-                            authStatus = "已确认 Premium，正在连接 Spotify 保存本机凭证…"
-                        }
-                    }
-                    val pairArgs =
-                        Bundle().apply {
-                            putString(SpotifyNativeAudioService.EXTRA_ACCESS_TOKEN, outcome.accessToken)
-                        }
-                    val pairFuture =
-                        activeController.sendCustomCommand(
-                            SessionCommand(
-                                SpotifyNativeAudioService.ACTION_NATIVE_PAIR_TOKEN,
-                                Bundle.EMPTY
-                            ),
-                            pairArgs
-                        )
-                    pairFuture.addListener(
-                        {
-                            pairingWithCore = false
-                            try {
-                                val result = pairFuture.get()
-                                val updated = result.extras.toNativeSnapshotOrNull()
-                                if (updated != null) {
-                                    snapshot = updated
-                                    if (updated.paired) {
-                                        deviceSession = null
-                                        authStatus = null
-                                    } else {
-                                        deviceSession = null
-                                        authStatus = updated.detail.ifBlank { "保存本机凭证失败，请重试" }
-                                    }
-                                }
-                            } catch (_: Exception) {
-                                deviceSession = null
-                                authStatus = "连接本机 Spotify 服务失败，请重试"
-                            }
-                        },
-                        mainExecutor
-                    )
+                    // Hand off to the dedicated verification effect so toggling pairingWithCore
+                    // or clearing deviceSession can never cancel the in-flight check.
+                    deviceSession = null
+                    authorizedToken = outcome.accessToken
                     break
                 }
             }
         }
+    }
+
+    // Verify account subscription and connect librespot in a dedicated non-self-canceling effect.
+    val pendingToken = authorizedToken
+    LaunchedEffect(controller, pendingToken) {
+        val activeController = controller ?: return@LaunchedEffect
+        val token = pendingToken ?: return@LaunchedEffect
+        if (snapshot.paired) {
+            authorizedToken = null
+            return@LaunchedEffect
+        }
+
+        pairingWithCore = true
+        authStatus = "已拿到授权，正在校验账号订阅类型…"
+        try {
+            when (val check = deviceAuthClient.checkAccountProduct(token)) {
+                is AccountProductCheck.NonPremium -> {
+                    pairingWithCore = false
+                    authorizedToken = null
+                    authStatus =
+                        "当前账号为免费账号（${check.product}），librespot 仅支持 Spotify Premium，已安全拦截避免闪退。"
+                    return@LaunchedEffect
+                }
+                is AccountProductCheck.Failed -> {
+                    pairingWithCore = false
+                    authorizedToken = null
+                    authStatus = check.message
+                    return@LaunchedEffect
+                }
+                AccountProductCheck.Premium -> {
+                    authStatus = "已确认 Premium，正在连接 Spotify 保存本机凭证…"
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pairingWithCore = false
+            throw e
+        }
+
+        val pairArgs =
+            Bundle().apply {
+                putString(SpotifyNativeAudioService.EXTRA_ACCESS_TOKEN, token)
+            }
+        val pairFuture =
+            activeController.sendCustomCommand(
+                SessionCommand(
+                    SpotifyNativeAudioService.ACTION_NATIVE_PAIR_TOKEN,
+                    Bundle.EMPTY
+                ),
+                pairArgs
+            )
+        pairFuture.addListener(
+            {
+                pairingWithCore = false
+                authorizedToken = null
+                try {
+                    val result = pairFuture.get()
+                    val updated = result.extras.toNativeSnapshotOrNull()
+                    if (updated != null) {
+                        snapshot = updated
+                        authStatus =
+                            if (updated.paired) {
+                                null
+                            } else {
+                                updated.detail.ifBlank { "保存本机凭证失败，请重试" }
+                            }
+                    } else {
+                        authStatus = "未收到本机 Spotify 服务响应，请重试"
+                    }
+                } catch (_: Exception) {
+                    authStatus = "连接本机 Spotify 服务失败，请重试"
+                }
+            },
+            mainExecutor
+        )
     }
 
     val listState = rememberTransformingLazyColumnState()
@@ -493,6 +518,7 @@ internal fun SpotifyNativeRoute(
                         onClick = {
                             if (!pairingWithCore) {
                                 deviceSession = null
+                                authorizedToken = null
                                 authAttempt += 1
                             }
                         },
@@ -600,6 +626,8 @@ internal fun SpotifyNativeRoute(
                     detail = "仅清除 librespot 凭证，不影响音乐库/遥控登录",
                     onClick = {
                         deviceSession = null
+                        authorizedToken = null
+                        pairingWithCore = false
                         authStatus = null
                         sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_CLEAR_AUTH)
                     },
