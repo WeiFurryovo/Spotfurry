@@ -40,11 +40,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.weifurry.spotfurry.presentation.navigation.LocalAudioScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotifyNativeScreen
+import com.weifurry.spotfurry.presentation.navigation.SpotifySoloistScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotifyWidevineScreen
 import com.weifurry.spotfurry.presentation.routes.LocalAudioRoute
 import com.weifurry.spotfurry.presentation.routes.PendingNativePlay
+import com.weifurry.spotfurry.presentation.routes.PendingSoloistPlay
 import com.weifurry.spotfurry.presentation.routes.PendingWidevinePlay
 import com.weifurry.spotfurry.presentation.routes.SpotifyNativeRoute
+import com.weifurry.spotfurry.presentation.routes.SpotifySoloistRoute
 import com.weifurry.spotfurry.presentation.routes.SpotifyWidevineRoute
 import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
 import com.weifurry.spotfurry.presentation.navigation.QueueScreen
@@ -96,6 +99,7 @@ internal fun SpotfurryApp() {
     val commands = remember(appState) { RemoteCommandQueue() }
     val coroutineScope = rememberCoroutineScope()
     val currentScreen = backStack.lastOrNull()
+    var pendingSoloistPlay by remember { mutableStateOf<PendingSoloistPlay?>(null) }
     var pendingNativePlay by remember { mutableStateOf<PendingNativePlay?>(null) }
     var pendingWidevinePlay by remember { mutableStateOf<PendingWidevinePlay?>(null) }
 
@@ -280,6 +284,7 @@ internal fun SpotfurryApp() {
                             LibraryRoute(
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
+                                onOpenSpotifySoloist = { navigateTo(SpotifySoloistScreen) },
                                 onOpenSpotifyNative = { navigateTo(SpotifyNativeScreen) },
                                 onOpenSpotifyWidevine = { navigateTo(SpotifyWidevineScreen) },
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
@@ -300,6 +305,14 @@ internal fun SpotfurryApp() {
                         }
                         entry<LocalAudioScreen> {
                             LocalAudioRoute(onBack = { backStack.backFrom(LocalAudioScreen) })
+                        }
+                        entry<SpotifySoloistScreen> {
+                            SpotifySoloistRoute(
+                                pendingPlay = pendingSoloistPlay,
+                                onPendingPlayConsumed = { pendingSoloistPlay = null },
+                                onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
+                                onBack = { backStack.backFrom(SpotifySoloistScreen) }
+                            )
                         }
                         entry<SpotifyNativeScreen> {
                             SpotifyNativeRoute(
@@ -348,6 +361,10 @@ internal fun SpotfurryApp() {
                                     navigateTo(SpotifyAccountScreen)
                                 },
                                 onPlayRemote = ::playFromLibrary,
+                                onPlaySoloist = { items, startIndex ->
+                                    pendingSoloistPlay = PendingSoloistPlay(items, startIndex)
+                                    navigateTo(SpotifySoloistScreen)
+                                },
                                 onPlayNative = { items, startIndex ->
                                     pendingNativePlay = PendingNativePlay(items, startIndex)
                                     navigateTo(SpotifyNativeScreen)

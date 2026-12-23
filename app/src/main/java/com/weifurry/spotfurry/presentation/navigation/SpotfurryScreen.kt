@@ -40,4 +40,7 @@ internal data object SpotifyNativeScreen : SpotfurryScreen
 internal data object SpotifyWidevineScreen : SpotfurryScreen
 
 @Serializable
+internal data object SpotifySoloistScreen : SpotfurryScreen
+
+@Serializable
 internal data object LabToolsScreen : SpotfurryScreen

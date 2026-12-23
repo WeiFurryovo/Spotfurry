@@ -3,6 +3,7 @@ package com.weifurry.spotfurry.presentation.routes
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Security
@@ -29,6 +30,7 @@ internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenSpotifySoloist: () -> Unit,
     onOpenSpotifyNative: () -> Unit,
     onOpenSpotifyWidevine: () -> Unit,
     onOpenLabTools: () -> Unit
@@ -75,6 +77,16 @@ internal fun LibraryRoute(
                     icon = Icons.Filled.LibraryMusic,
                     tone = TileTone.PRIMARY,
                     onClick = onOpenSpotifyLibrary,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "spotify-soloist") {
+                MenuTile(
+                    title = "云端 Soloist 播放",
+                    subtitle = "个人服务器 · 官方引擎免 Widevine",
+                    icon = Icons.Filled.CloudQueue,
+                    tone = TileTone.INFO,
+                    onClick = onOpenSpotifySoloist,
                     transformationSpec = transformationSpec
                 )
             }

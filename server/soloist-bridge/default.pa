@@ -1,0 +1,8 @@
+# Minimal headless PulseAudio configuration for Spotify Soloist.
+# Explicitly omits module-suspend-on-idle so spotfurry.monitor never freezes
+# between tracks or during brief pauses.
+load-module module-native-protocol-unix auth-anonymous=1
+load-module module-null-sink sink_name=spotfurry rate=44100 channels=2 format=float32le sink_properties=device.description=Spotfurry
+set-default-sink spotfurry
+set-sink-mute spotfurry 0
+set-sink-volume spotfurry 65536

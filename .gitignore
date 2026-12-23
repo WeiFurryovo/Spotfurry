@@ -15,3 +15,8 @@ workers/spotify-auth-worker/wrangler.toml
 workers/spotify-auth-worker/.wrangler/
 rust/spotfurry_librespot/target/
 app/src/main/jniLibs/
+server/soloist-bridge/.env
+server/soloist-bridge/data/
+server/soloist-bridge/caddy_data/
+server/soloist-bridge/caddy_config/
+server/soloist-bridge/__pycache__/

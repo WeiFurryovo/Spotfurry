@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
@@ -65,6 +66,7 @@ import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.spotifynative.NativeTrackItem
+import com.weifurry.spotfurry.spotifysoloist.SoloistTrackItem
 import com.weifurry.spotfurry.spotifywidevine.WidevineTrackItem
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -91,6 +93,7 @@ internal fun SpotifyLibraryRoute(
     onBack: () -> Unit,
     onAccount: () -> Unit,
     onPlayRemote: suspend (String, () -> Boolean) -> Unit,
+    onPlaySoloist: (List<SoloistTrackItem>, Int) -> Unit = { _, _ -> },
     onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> },
     onPlayWidevine: (List<WidevineTrackItem>, Int) -> Unit = { _, _ -> }
 ) {
@@ -181,12 +184,53 @@ internal fun SpotifyLibraryRoute(
                     }
                     val uri = song.remoteUri
                     if (uri != null) {
+                        item(key = "soloist") {
+                            MenuTile(
+                                title = "云端 Soloist 播放",
+                                subtitle = "个人服务器 · 官方引擎直出声音",
+                                icon = Icons.Filled.CloudQueue,
+                                tone = TileTone.PRIMARY,
+                                onClick = {
+                                    if (current()) {
+                                        val pageSongs =
+                                            window.page
+                                                ?.entries
+                                                ?.filterIsInstance<SpotifyLibrarySong>()
+                                                ?.mapNotNull { entry ->
+                                                    entry.remoteUri?.let { entryUri ->
+                                                        SoloistTrackItem(
+                                                            uri = entryUri,
+                                                            title = entry.name,
+                                                            artist = entry.artists.ifBlank { "Spotify" }
+                                                        )
+                                                    }
+                                                }
+                                                .orEmpty()
+                                        val queue =
+                                            if (pageSongs.any { it.uri == uri }) {
+                                                pageSongs
+                                            } else {
+                                                listOf(
+                                                    SoloistTrackItem(
+                                                        uri = uri,
+                                                        title = song.name,
+                                                        artist = song.artists.ifBlank { "Spotify" }
+                                                    )
+                                                )
+                                            }
+                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
+                                        onPlaySoloist(queue, index)
+                                    }
+                                },
+                                transformationSpec = spec
+                            )
+                        }
                         item(key = "native") {
                             MenuTile(
                                 title = "手表独立播放",
                                 subtitle = "librespot · Premium 免 Widevine",
                                 icon = Icons.Filled.Headphones,
-                                tone = TileTone.PRIMARY,
+                                tone = TileTone.DEFAULT,
                                 onClick = {
                                     if (current()) {
                                         val pageSongs =
