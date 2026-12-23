@@ -33,6 +33,7 @@ import com.weifurry.spotfurry.data.spotify.SpotifyTokenStore
 import com.weifurry.spotfurry.presentation.navigation.AppleMusicScreen
 import com.weifurry.spotfurry.presentation.navigation.AppleMusicPairingScreen
 import com.weifurry.spotfurry.presentation.navigation.HomeScreen
+import com.weifurry.spotfurry.presentation.navigation.LabToolsScreen
 import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import com.weifurry.spotfurry.presentation.player.SpotfurryState
 import com.weifurry.spotfurry.presentation.routes.HomeRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicPairingRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicRoute
+import com.weifurry.spotfurry.presentation.routes.LabToolsRoute
 import com.weifurry.spotfurry.presentation.routes.LibraryRoute
 import com.weifurry.spotfurry.presentation.routes.NowPlayingRoute
 import com.weifurry.spotfurry.presentation.routes.QueueRoute
@@ -276,20 +278,24 @@ internal fun SpotfurryApp() {
                         }
                         entry<LibraryScreen> {
                             LibraryRoute(
-                                state = appState,
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
-                                onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
                                 onOpenSpotifyNative = { navigateTo(SpotifyNativeScreen) },
                                 onOpenSpotifyWidevine = { navigateTo(SpotifyWidevineScreen) },
+                                onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
+                                onOpenLabTools = { navigateTo(LabToolsScreen) }
+                            )
+                        }
+                        entry<LabToolsScreen> {
+                            LabToolsRoute(
+                                state = appState,
                                 onOpenLocalAudio = { navigateTo(LocalAudioScreen) },
-                                onOpenSpotifyAccount = {
-                                    navigateTo(SpotifyAccountScreen)
-                                },
+                                onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
                                 onQueueLoaded = { playlist ->
                                     appState.loadPlaylist(playlist)
                                     navigateTo(NowPlayingScreen)
-                                }
+                                },
+                                onBack = { backStack.backFrom(LabToolsScreen) }
                             )
                         }
                         entry<LocalAudioScreen> {

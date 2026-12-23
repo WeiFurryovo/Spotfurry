@@ -1,6 +1,7 @@
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,11 +30,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -56,6 +60,8 @@ import com.weifurry.spotfurry.data.spotify.pairingHint
 import com.weifurry.spotfurry.data.spotify.validationHint
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
+import com.weifurry.spotfurry.presentation.components.StatusPill
+import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -78,39 +84,61 @@ internal fun SpotifyAccountRoute(
     }
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().clip(CircleShape).background(
-            Brush.radialGradient(listOf(Color(0xFF123F28), Color(0xFF07120D), Color.Black))
-        ),
+        modifier = Modifier.fillMaxSize().background(SpotfurryColors.OledBlack),
         contentAlignment = Alignment.Center
     ) {
+        val screen = minOf(maxWidth, maxHeight)
+        val glowSizePx = with(LocalDensity.current) { (screen - 12.dp).coerceAtLeast(1.dp).toPx() }
+        Box(
+            modifier =
+                Modifier
+                    .size(screen)
+                    .padding(6.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF0B2415), Color(0xFF040A07), SpotfurryColors.OledBlack),
+                            center = Offset(glowSizePx * 0.5f, glowSizePx * 0.25f),
+                            radius = (glowSizePx * 0.72f).coerceAtLeast(1f)
+                        ),
+                        CircleShape
+                    )
+        )
         if (signedIn && !reauthorize) {
             Column(
-                modifier = Modifier.fillMaxWidth(0.73f).verticalScroll(rememberScrollState())
+                modifier = Modifier.fillMaxWidth(0.75f).verticalScroll(rememberScrollState())
                     .padding(vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Caption("Spotify 遥控", emphasis = true)
-                Caption(if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期")
+                Caption("Spotify 遥控", emphasis = true, color = SpotfurryColors.TextPrimary)
+                StatusPill(
+                    text = if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期",
+                    active = account.canRefresh()
+                )
                 val scopes = account.grantedScopes()
-                Caption(when {
-                    scopes == null -> "旧登录 · 权限待验证"
-                    "playlist-read-private" !in scopes || "user-library-read" !in scopes -> "音乐库权限不完整"
-                    else -> "歌单和收藏已授权"
-                })
-                AccountButton("进入遥控") {
+                val scopesIncomplete =
+                    scopes == null || "playlist-read-private" !in scopes || "user-library-read" !in scopes
+                Caption(
+                    text =
+                        when {
+                            scopes == null -> "旧登录 · 权限待验证"
+                            "playlist-read-private" !in scopes || "user-library-read" !in scopes -> "音乐库权限不完整"
+                            else -> "歌单和收藏已授权"
+                        },
+                    color = if (scopesIncomplete) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
+                )
+                AccountButton("进入遥控", tone = AccountButtonTone.PRIMARY) {
                     signedIn = account.hasSession()
                     if (signedIn) onUseRemote()
                 }
-                AccountButton("重新授权") { reauthorize = true }
-                AccountButton("清除手表登录", onDisconnect)
-                AccountButton("返回", onBack)
+                AccountButton("重新授权", tone = AccountButtonTone.SECONDARY) { reauthorize = true }
+                AccountButton("清除手表登录", tone = AccountButtonTone.DANGER, onClick = onDisconnect)
+                AccountButton("返回", tone = AccountButtonTone.SECONDARY, onClick = onBack)
             }
         } else {
-            val size = minOf(maxWidth, maxHeight)
             SpotifyPairingRoute(config, account, onUseRemote, {
                 if (reauthorize && signedIn) reauthorize = false else onBack()
-            }, size.value.toInt())
+            }, screen.value.toInt())
         }
     }
 }
@@ -295,24 +323,29 @@ private fun SpotifyPairingRoute(
     Column(
         modifier = Modifier.fillMaxWidth(0.82f).verticalScroll(scrollState).padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Caption(when {
-            confirmShort -> "短期登录"
-            error != null -> "配对诊断 V3"
-            exchanging -> "完成授权"
-            visible?.pkce == false -> "短期登录"
-            else -> "手机扫码"
-        }, emphasis = true)
+        Caption(
+            text =
+                when {
+                    confirmShort -> "短期登录"
+                    error != null -> "配对诊断 V3"
+                    exchanging -> "完成授权"
+                    visible?.pkce == false -> "短期登录"
+                    else -> "手机扫码"
+                },
+            emphasis = true,
+            color = if (!confirmShort && error != null) SpotfurryColors.Danger else SpotfurryColors.TextPrimary
+        )
         if (confirmShort) {
             Caption("将由配对服务换取临时令牌，不能自动续期。仅在信任该服务时使用。")
-            AccountButton("确认并生成新码") {
+            AccountButton("确认并生成新码", tone = AccountButtonTone.PRIMARY) {
                 if (id == attempt && !completed && confirmShort && offerShort) {
                     shortAttempt = id + 1
                     attempt++
                 }
             }
-            AccountButton("取消") { confirmShort = false }
+            AccountButton("取消", tone = AccountButtonTone.SECONDARY) { confirmShort = false }
         } else if (exchanging) {
             Caption(if (session?.pkce == true) "手表正在连接 Spotify…" else "正在保存登录…")
         } else if (waitingLegacy) {
@@ -320,19 +353,38 @@ private fun SpotifyPairingRoute(
             if (!account.canStartShortLogin()) {
                 Caption("已保护原有登录，请使用自动续期登录。")
             } else {
-                AccountButton("使用短期登录") { legacyConfirmed = true }
+                AccountButton("使用短期登录", tone = AccountButtonTone.PRIMARY) { legacyConfirmed = true }
             }
         } else if (visible != null) {
-            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
+            Box(
+                modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White)
+                        .border(1.dp, SpotfurryColors.EmeraldBorder, RoundedCornerShape(12.dp))
+                        .padding(7.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 QrCodeImage(visible.pairUrl, "Spotify 配对二维码", Modifier.size(qrSize))
             }
-            Caption(warning ?: "配对码 ${visible.code}")
+            Caption(
+                text = warning ?: "配对码 ${visible.code}",
+                emphasis = warning == null,
+                color = if (warning != null) SpotfurryColors.Amber else SpotfurryColors.EmeraldSoft
+            )
         } else {
-            Caption(error ?: "正在创建二维码…")
+            Caption(
+                text = error ?: "正在创建二维码…",
+                color = if (error != null) SpotfurryColors.TextPrimary else SpotfurryColors.TextSecondary
+            )
             if (checkBackend) {
-                Caption(health?.let { "GET · $it" } ?: "检测连接中…", emphasis = true)
+                Caption(
+                    text = health?.let { "GET · $it" } ?: "检测连接中…",
+                    emphasis = true,
+                    color = SpotfurryColors.InfoBlue
+                )
             } else if (offerShort) {
-                AccountButton("尝试短期登录") {
+                AccountButton("尝试短期登录", tone = AccountButtonTone.SECONDARY) {
                     if (id == attempt && !completed) confirmShort = true
                 }
             } else if (error != null) {
@@ -365,12 +417,22 @@ private fun SpotifyPairingRoute(
     }
 }
 
+private enum class AccountButtonTone {
+    PRIMARY,
+    SECONDARY,
+    DANGER
+}
+
 @Composable
-private fun Caption(text: String, emphasis: Boolean = false) {
+private fun Caption(
+    text: String,
+    emphasis: Boolean = false,
+    color: Color = if (emphasis) SpotfurryColors.EmeraldSoft else SpotfurryColors.TextSecondary
+) {
     Text(
         text = text,
-        color = if (emphasis) Color(0xFF94F2C8) else Color(0xFFECF6F1),
-        fontSize = if (emphasis) 14.sp else 12.sp,
+        color = color,
+        fontSize = if (emphasis) 13.5.sp else 11.5.sp,
         lineHeight = if (emphasis) 17.sp else 15.sp,
         fontWeight = if (emphasis) FontWeight.Bold else FontWeight.Normal,
         textAlign = TextAlign.Center
@@ -378,10 +440,49 @@ private fun Caption(text: String, emphasis: Boolean = false) {
 }
 
 @Composable
-private fun AccountButton(text: String, onClick: () -> Unit) {
+private fun AccountButton(
+    text: String,
+    tone: AccountButtonTone = AccountButtonTone.SECONDARY,
+    onClick: () -> Unit
+) {
+    val bgColor =
+        when (tone) {
+            AccountButtonTone.PRIMARY -> SpotfurryColors.Emerald
+            AccountButtonTone.SECONDARY -> SpotfurryColors.SurfaceCard
+            AccountButtonTone.DANGER -> SpotfurryColors.DangerContainer
+        }
+    val borderColor =
+        when (tone) {
+            AccountButtonTone.PRIMARY -> SpotfurryColors.EmeraldSoft.copy(alpha = 0.45f)
+            AccountButtonTone.SECONDARY -> SpotfurryColors.SurfaceOutline
+            AccountButtonTone.DANGER -> SpotfurryColors.Danger.copy(alpha = 0.35f)
+        }
+    val textColor =
+        when (tone) {
+            AccountButtonTone.PRIMARY -> Color(0xFF00210C)
+            AccountButtonTone.SECONDARY -> SpotfurryColors.TextPrimary
+            AccountButtonTone.DANGER -> Color(0xFFFFB4AE)
+        }
     Box(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Color(0xFF173B28))
-            .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(bgColor)
+                .border(1.dp, borderColor, RoundedCornerShape(50))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
-    ) { Caption(text) }
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = 12.5.sp,
+            lineHeight = 16.sp,
+            fontWeight = if (tone == AccountButtonTone.PRIMARY) FontWeight.Bold else FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

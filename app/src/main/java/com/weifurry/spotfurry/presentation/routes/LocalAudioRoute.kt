@@ -3,6 +3,12 @@ package com.weifurry.spotfurry.presentation.routes
 import android.content.ComponentName
 import android.os.Bundle
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -41,8 +48,10 @@ import com.weifurry.spotfurry.audio.TrialCommand
 import com.weifurry.spotfurry.audio.TrialPhase
 import com.weifurry.spotfurry.audio.TrialSnapshot
 import com.weifurry.spotfurry.audio.formatTrialProgress
-import com.weifurry.spotfurry.presentation.components.ActionRowButton
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.TileTone
 import kotlinx.coroutines.delay
 
 @Composable
@@ -291,27 +300,32 @@ internal fun LocalAudioRoute(
             }
 
             item(key = "local-audio-status") {
-                TrackCard(
-                    title = "${snapshot.title} · ${snapshot.phase.label}",
+                InfoBanner(
+                    title = snapshot.title,
                     body = statusBody(snapshot, controller != null, connectionError),
-                    transformationSpec = transformationSpec
+                    tone = statusBannerTone(snapshot, connectionError),
+                    badge = if (connectionError != null) "连接异常" else snapshot.phase.label
                 )
             }
 
             if (connectionError != null) {
                 item(key = "local-audio-reconnect") {
-                    ActionRowButton(
-                        label = "重新连接服务",
-                        detail = "重新绑定 Media3 本地试听服务",
+                    MenuTile(
+                        title = "重新连接服务",
+                        subtitle = "重新绑定 Media3 本地试听服务",
+                        icon = Icons.Filled.Refresh,
+                        tone = TileTone.PRIMARY,
                         onClick = { reconnectTick += 1 },
                         transformationSpec = transformationSpec
                     )
                 }
             } else {
                 item(key = "local-audio-primary") {
-                    ActionRowButton(
-                        label = primaryLabel(primaryCommand, snapshot),
-                        detail = primaryDetail(primaryCommand, snapshot, controller != null),
+                    MenuTile(
+                        title = primaryLabel(primaryCommand, snapshot),
+                        subtitle = primaryDetail(primaryCommand, snapshot, controller != null),
+                        icon = primaryIcon(primaryCommand),
+                        tone = TileTone.PRIMARY,
                         onClick = { sendTrialCommand(primaryCommand) },
                         transformationSpec = transformationSpec
                     )
@@ -319,9 +333,11 @@ internal fun LocalAudioRoute(
 
                 if (snapshot.allows(TrialCommand.OTHER)) {
                     item(key = "local-audio-other") {
-                        ActionRowButton(
-                            label = "切换「$otherTitle」",
-                            detail = "切到另一段 24 秒内置离线样音",
+                        MenuTile(
+                            title = "切换「$otherTitle」",
+                            subtitle = "切到另一段 24 秒内置离线样音",
+                            icon = Icons.Filled.SwapHoriz,
+                            tone = TileTone.DEFAULT,
                             onClick = { sendTrialCommand(TrialCommand.OTHER) },
                             transformationSpec = transformationSpec
                         )
@@ -330,9 +346,11 @@ internal fun LocalAudioRoute(
 
                 if (snapshot.allows(TrialCommand.STOP) && primaryCommand != TrialCommand.STOP) {
                     item(key = "local-audio-stop") {
-                        ActionRowButton(
-                            label = "停止试听",
-                            detail = "结束播放并清除通知与唤醒锁",
+                        MenuTile(
+                            title = "停止试听",
+                            subtitle = "结束播放并清除通知与唤醒锁",
+                            icon = Icons.Filled.Stop,
+                            tone = TileTone.DANGER,
                             onClick = { sendTrialCommand(TrialCommand.STOP) },
                             transformationSpec = transformationSpec
                         )
@@ -341,15 +359,34 @@ internal fun LocalAudioRoute(
             }
 
             item(key = "local-audio-note") {
-                TrackCard(
+                InfoBanner(
                     title = "本地离线样音说明",
-                    body = "仅播放手表内置「晨光 / 夜航」样音，非 Spotify 音源；需直连耳机后手动点击开始，防意外外放。",
-                    transformationSpec = transformationSpec
+                    body = "内置「晨光 / 夜航」样音（非 Spotify），需连接耳机后手动点击播放，防止意外外放。",
+                    tone = BannerTone.NEUTRAL
                 )
             }
         }
     }
 }
+
+private fun statusBannerTone(
+    snapshot: TrialSnapshot,
+    connectionError: String?
+): BannerTone =
+    when {
+        connectionError != null || snapshot.phase == TrialPhase.FAILED -> BannerTone.ERROR
+        snapshot.phase == TrialPhase.PLAYING -> BannerTone.SUCCESS
+        snapshot.phase == TrialPhase.HEADPHONES || snapshot.phase == TrialPhase.TIMEOUT -> BannerTone.WARNING
+        else -> BannerTone.NEUTRAL
+    }
+
+private fun primaryIcon(command: TrialCommand): ImageVector =
+    when (command) {
+        TrialCommand.START, TrialCommand.RESUME -> Icons.Filled.PlayArrow
+        TrialCommand.PAUSE -> Icons.Filled.Pause
+        TrialCommand.STOP -> Icons.Filled.Stop
+        TrialCommand.OTHER -> Icons.Filled.SwapHoriz
+    }
 
 private fun statusBody(
     snapshot: TrialSnapshot,

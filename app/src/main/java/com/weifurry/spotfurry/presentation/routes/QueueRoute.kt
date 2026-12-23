@@ -1,6 +1,9 @@
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -14,7 +17,8 @@ import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransform
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.model.Track
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 
@@ -59,16 +63,18 @@ internal fun QueueRoute(
                 }
             }
             state.queue.forEach { track ->
+                val isCurrent = track.id == state.currentTrack.id && !state.isSpotifyNotice
                 item(key = "queue-${track.id}") {
-                    TrackCard(
+                    MenuTile(
                         title = track.title,
-                        body =
+                        subtitle =
                             when {
                                 state.isSpotifyNotice -> track.artist
-                                track.id == state.currentTrack.id ->
-                                    "${track.artist}  ${track.durationLabel}\n${state.playbackLabel}"
-                                else -> "${track.artist}  ${track.durationLabel}"
+                                isCurrent -> "${state.playbackLabel} · ${track.artist} · ${track.durationLabel}"
+                                else -> "${track.artist} · ${track.durationLabel}"
                             },
+                        icon = if (isCurrent) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
+                        tone = if (isCurrent) TileTone.PRIMARY else TileTone.DEFAULT,
                         onClick = { onSelectTrack(track) },
                         transformationSpec = transformationSpec
                     )

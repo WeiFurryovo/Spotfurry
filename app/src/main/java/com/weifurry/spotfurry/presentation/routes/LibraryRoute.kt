@@ -1,6 +1,12 @@
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -14,21 +20,18 @@ import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransform
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import com.weifurry.spotfurry.presentation.components.TrackCard
-import com.weifurry.spotfurry.presentation.model.Playlist
-import com.weifurry.spotfurry.presentation.player.SpotfurryState
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.SectionLabel
+import com.weifurry.spotfurry.presentation.components.TileTone
 
 @Composable
 internal fun LibraryRoute(
-    state: SpotfurryState,
     onOpenNowPlaying: () -> Unit,
-    onOpenAppleMusic: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
     onOpenSpotifyNative: () -> Unit,
     onOpenSpotifyWidevine: () -> Unit,
-    onOpenLocalAudio: () -> Unit,
-    onQueueLoaded: (Playlist) -> Unit
+    onOpenLabTools: () -> Unit
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
@@ -62,70 +65,61 @@ internal fun LibraryRoute(
                     Text("音乐库")
                 }
             }
+            item(key = "library-section-spotify") {
+                SectionLabel("Spotify")
+            }
             item(key = "spotify-library") {
-                TrackCard(
+                MenuTile(
                     title = "Spotify 音乐库",
-                    body = "我的歌单 · 已喜欢的歌曲",
+                    subtitle = "我的歌单 · 已喜欢的歌曲",
+                    icon = Icons.Filled.LibraryMusic,
+                    tone = TileTone.PRIMARY,
                     onClick = onOpenSpotifyLibrary,
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "spotify-widevine") {
-                TrackCard(
-                    title = "Spotify Widevine 播放",
-                    body = "免费/付费通用 · Flutify 同款 · 需系统 Widevine",
-                    onClick = onOpenSpotifyWidevine,
-                    transformationSpec = transformationSpec
-                )
-            }
             item(key = "spotify-native") {
-                TrackCard(
-                    title = "Spotify 本机播放",
-                    body = "librespot 独立播放 · Premium · 免 Widevine",
+                MenuTile(
+                    title = "手表独立播放",
+                    subtitle = "librespot · Premium 免 Widevine",
+                    icon = Icons.Filled.Headphones,
+                    tone = TileTone.DEFAULT,
                     onClick = onOpenSpotifyNative,
                     transformationSpec = transformationSpec
                 )
             }
+            item(key = "spotify-widevine") {
+                MenuTile(
+                    title = "Widevine 播放",
+                    subtitle = "免费/付费通用 · 需系统 Widevine",
+                    icon = Icons.Filled.Security,
+                    tone = TileTone.DEFAULT,
+                    onClick = onOpenSpotifyWidevine,
+                    transformationSpec = transformationSpec
+                )
+            }
             item(key = "spotify-account") {
-                TrackCard(
-                    title = "Spotify 遥控与账号",
-                    body = "扫码登录、授权状态与设备遥控",
+                MenuTile(
+                    title = "遥控与账号",
+                    subtitle = "扫码登录 · 遥控手机/电脑",
+                    icon = Icons.Filled.Cast,
+                    tone = TileTone.DEFAULT,
                     onClick = onOpenSpotifyAccount,
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "local-audio") {
-                TrackCard(
-                    title = "手表本地试听",
-                    body = "两段离线样音 · 非 Spotify",
-                    onClick = onOpenLocalAudio,
+            item(key = "library-section-more") {
+                SectionLabel("更多")
+            }
+            item(key = "lab-tools") {
+                MenuTile(
+                    title = "实验与本机工具",
+                    subtitle = "本地试听 · 硬件检测 · 演示歌单",
+                    icon = Icons.Filled.Tune,
+                    tone = TileTone.SUBTLE,
+                    onClick = onOpenLabTools,
                     transformationSpec = transformationSpec
                 )
-            }
-            item(key = "fixed-playlists") {
-                TrackCard(
-                    title = "演示歌单",
-                    body = "${state.playlists.size} 个预置歌单，仅演示界面，不会出声",
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "apple-music") {
-                TrackCard(
-                    title = "Apple Music 实验",
-                    body = "检测 MusicKit SDK，登录后测试在手表内在线播放",
-                    onClick = onOpenAppleMusic,
-                    transformationSpec = transformationSpec
-                )
-            }
-            state.playlists.forEach { playlist ->
-                item(key = "playlist-${playlist.id}") {
-                    TrackCard(
-                        title = playlist.name,
-                        body = "${playlist.subtitle}\n共 ${playlist.tracks.size} 首歌",
-                        onClick = { onQueueLoaded(playlist) },
-                        transformationSpec = transformationSpec
-                    )
-                }
             }
         }
     }

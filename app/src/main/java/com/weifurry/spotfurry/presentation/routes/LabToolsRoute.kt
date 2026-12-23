@@ -1,0 +1,120 @@
+package com.weifurry.spotfurry.presentation.routes
+
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.ListHeaderDefaults
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.SectionLabel
+import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.model.Playlist
+import com.weifurry.spotfurry.presentation.player.SpotfurryState
+import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
+
+@Composable
+internal fun LabToolsRoute(
+    state: SpotfurryState,
+    onOpenLocalAudio: () -> Unit,
+    onOpenAppleMusic: () -> Unit,
+    onQueueLoaded: (Playlist) -> Unit,
+    onBack: () -> Unit
+) {
+    val listState = rememberTransformingLazyColumnState()
+    val transformationSpec = rememberTransformationSpec()
+    val drmReport = remember { WatchDrmProbe.inspect() }
+
+    ScreenScaffold(
+        scrollState = listState,
+        edgeButton = {
+            EdgeButton(
+                onClick = onBack,
+                buttonSize = EdgeButtonSize.ExtraSmall
+            ) {
+                Text("返回")
+            }
+        }
+    ) { contentPadding ->
+        TransformingLazyColumn(
+            state = listState,
+            contentPadding = contentPadding
+        ) {
+            item(key = "lab-tools-header") {
+                ListHeader(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(
+                                ListHeaderDefaults.minimumTopListContentPadding
+                            ),
+                    transformation = surfaceTransformation(transformationSpec)
+                ) {
+                    Text("实验与工具")
+                }
+            }
+            item(key = "lab-section-local") {
+                SectionLabel("本机工具")
+            }
+            item(key = "lab-local-audio") {
+                MenuTile(
+                    title = "手表本地试听",
+                    subtitle = "内置离线样音 · 非 Spotify",
+                    icon = Icons.Filled.GraphicEq,
+                    onClick = onOpenLocalAudio,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "lab-apple-music") {
+                MenuTile(
+                    title = "Apple Music 实验",
+                    subtitle = "MusicKit SDK 检测",
+                    icon = Icons.Filled.MusicNote,
+                    onClick = onOpenAppleMusic,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "lab-section-drm") {
+                SectionLabel("硬件与 DRM 检测")
+            }
+            item(key = "lab-drm-report") {
+                InfoBanner(
+                    title = "Widevine / ABI 检测",
+                    body = drmReport.summary(),
+                    tone = if (drmReport.widevineSupported) BannerTone.SUCCESS else BannerTone.NEUTRAL
+                )
+            }
+            item(key = "lab-section-demo-playlists") {
+                SectionLabel("界面演示歌单（无声）")
+            }
+            state.playlists.forEach { playlist ->
+                item(key = "lab-playlist-${playlist.id}") {
+                    MenuTile(
+                        title = playlist.name,
+                        subtitle = "${playlist.tracks.size} 首 · ${playlist.subtitle}",
+                        icon = Icons.AutoMirrored.Filled.QueueMusic,
+                        tone = TileTone.SUBTLE,
+                        onClick = { onQueueLoaded(playlist) },
+                        transformationSpec = transformationSpec
+                    )
+                }
+            }
+        }
+    }
+}

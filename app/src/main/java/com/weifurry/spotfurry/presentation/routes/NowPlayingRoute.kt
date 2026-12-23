@@ -1,6 +1,15 @@
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -14,8 +23,12 @@ import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransform
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import com.weifurry.spotfurry.presentation.components.ActionRowButton
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.components.TransportCluster
+import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 
 @Composable
@@ -63,85 +76,90 @@ internal fun NowPlayingRoute(
                 }
             }
             item(key = "now-playing-track") {
-                TrackCard(
+                InfoBanner(
                     title = state.currentTrack.title,
                     body = "${state.currentTrack.artist}\n${state.playbackSummary}",
-                    transformationSpec = transformationSpec
+                    tone = if (state.isPlaying) BannerTone.SUCCESS else BannerTone.NEUTRAL,
+                    badge = state.playbackLabel
                 )
             }
             if (state.isSpotifyNotice) return@TransformingLazyColumn
-            item(key = "next") {
-                ActionRowButton(
-                    label = "下一首",
-                    detail = state.nextTrackLabel,
-                    onClick = onSkipNext,
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "previous") {
-                ActionRowButton(
-                    label = "上一首",
-                    detail = "重新播放当前歌曲或返回上一首",
-                    onClick = onSkipPrevious,
-                    transformationSpec = transformationSpec
+            item(key = "transport") {
+                TransportCluster(
+                    isPlaying = state.isPlaying,
+                    canPrevious = true,
+                    canNext = true,
+                    onPrevious = onSkipPrevious,
+                    onPlayPause = onTogglePlayPause,
+                    onNext = onSkipNext
                 )
             }
             if (!state.isSpotifyPlayback) {
                 item(key = "like") {
-                    ActionRowButton(
-                        label = if (state.isLiked) "已喜欢" else "喜欢歌曲",
-                        detail = "仅收藏演示歌曲",
+                    MenuTile(
+                        title = if (state.isLiked) "已喜欢" else "喜欢歌曲",
+                        subtitle = "仅收藏演示歌曲",
+                        icon = if (state.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        tone = if (state.isLiked) TileTone.PRIMARY else TileTone.DEFAULT,
                         onClick = state::toggleLike,
                         transformationSpec = transformationSpec
                     )
                 }
             }
             item(key = "shuffle") {
-                ActionRowButton(
-                    label = if (state.shuffleEnabled) "随机已开" else "随机已关",
-                    detail = "模式：${state.repeatMode.label}",
+                MenuTile(
+                    title = if (state.shuffleEnabled) "随机已开" else "随机已关",
+                    subtitle = "模式：${state.repeatMode.label}",
+                    icon = Icons.Filled.Shuffle,
+                    tone = if (state.shuffleEnabled) TileTone.PRIMARY else TileTone.DEFAULT,
                     onClick = onToggleShuffle,
                     transformationSpec = transformationSpec
                 )
             }
             item(key = "repeat") {
-                ActionRowButton(
-                    label = "重复播放",
-                    detail = "当前模式：${state.repeatMode.label}",
+                MenuTile(
+                    title = "重复播放",
+                    subtitle = "当前模式：${state.repeatMode.label}",
+                    icon = Icons.Filled.Repeat,
+                    tone = if (state.repeatMode != RepeatMode.Off) TileTone.DEFAULT else TileTone.SUBTLE,
                     onClick = onCycleRepeat,
                     transformationSpec = transformationSpec
                 )
             }
             if (state.volumePercent != null) {
                 item(key = "volume-up") {
-                    ActionRowButton(
-                        label = "音量 +5",
-                        detail = "当前音量 ${state.volumePercent}%",
+                    MenuTile(
+                        title = "音量 +5",
+                        subtitle = "当前音量 ${state.volumePercent}%",
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
                         onClick = { onVolumeChange(5) },
                         transformationSpec = transformationSpec
                     )
                 }
                 item(key = "volume-down") {
-                    ActionRowButton(
-                        label = "音量 -5",
-                        detail = "当前音量 ${state.volumePercent}%",
+                    MenuTile(
+                        title = "音量 -5",
+                        subtitle = "当前音量 ${state.volumePercent}%",
+                        icon = Icons.AutoMirrored.Filled.VolumeDown,
                         onClick = { onVolumeChange(-5) },
                         transformationSpec = transformationSpec
                     )
                 }
             }
             item(key = "open-queue") {
-                ActionRowButton(
-                    label = "打开队列",
-                    detail = if (state.isSpotifyPlayback) "仅显示当前遥控曲目" else "队列中共有 ${state.queue.size} 首歌",
+                MenuTile(
+                    title = "打开队列",
+                    subtitle = if (state.isSpotifyPlayback) "仅显示当前遥控曲目" else "队列中共有 ${state.queue.size} 首歌",
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
                     onClick = onOpenQueue,
                     transformationSpec = transformationSpec
                 )
             }
             item(key = "open-library") {
-                ActionRowButton(
-                    label = "浏览音乐库",
-                    detail = "切换到新的播放列表",
+                MenuTile(
+                    title = "浏览音乐库",
+                    subtitle = "切换到新的播放列表",
+                    icon = Icons.Filled.LibraryMusic,
                     onClick = onOpenLibrary,
                     transformationSpec = transformationSpec
                 )

@@ -10,6 +10,18 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,13 +56,14 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
-import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.Playlists
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
-import com.weifurry.spotfurry.presentation.components.ActionRowButton
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.spotifynative.NativeTrackItem
 import com.weifurry.spotfurry.spotifywidevine.WidevineTrackItem
 import kotlinx.coroutines.currentCoroutineContext
@@ -160,53 +173,20 @@ internal fun SpotifyLibraryRoute(
                 }
                 if (song != null) {
                     item(key = "metadata") {
-                        TrackCard(song.name, song.artists.ifBlank { "Spotify" }, transformationSpec = spec)
+                        InfoBanner(
+                            title = song.name,
+                            body = song.artists.ifBlank { "Spotify" },
+                            tone = BannerTone.NEUTRAL
+                        )
                     }
                     val uri = song.remoteUri
                     if (uri != null) {
-                        item(key = "widevine") {
-                            ActionRowButton(
-                                label = "手表 Widevine 播放",
-                                detail = "免费/付费通用 · 需系统 Widevine",
-                                onClick = {
-                                    if (current()) {
-                                        val pageSongs =
-                                            window.page
-                                                ?.entries
-                                                ?.filterIsInstance<SpotifyLibrarySong>()
-                                                ?.mapNotNull { entry ->
-                                                    entry.remoteUri?.let { entryUri ->
-                                                        WidevineTrackItem(
-                                                            uri = entryUri,
-                                                            title = entry.name,
-                                                            artist = entry.artists.ifBlank { "Spotify" }
-                                                        )
-                                                    }
-                                                }
-                                                .orEmpty()
-                                        val queue =
-                                            if (pageSongs.any { it.uri == uri }) {
-                                                pageSongs
-                                            } else {
-                                                listOf(
-                                                    WidevineTrackItem(
-                                                        uri = uri,
-                                                        title = song.name,
-                                                        artist = song.artists.ifBlank { "Spotify" }
-                                                    )
-                                                )
-                                            }
-                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
-                                        onPlayWidevine(queue, index)
-                                    }
-                                },
-                                transformationSpec = spec
-                            )
-                        }
                         item(key = "native") {
-                            ActionRowButton(
-                                label = "手表本机播放 (librespot)",
-                                detail = "Premium 独立播放 · 免 Widevine",
+                            MenuTile(
+                                title = "手表独立播放",
+                                subtitle = "librespot · Premium 免 Widevine",
+                                icon = Icons.Filled.Headphones,
+                                tone = TileTone.PRIMARY,
                                 onClick = {
                                     if (current()) {
                                         val pageSongs =
@@ -242,15 +222,62 @@ internal fun SpotifyLibraryRoute(
                                 transformationSpec = spec
                             )
                         }
+                        item(key = "widevine") {
+                            MenuTile(
+                                title = "Widevine 播放",
+                                subtitle = "免费/付费通用 · 需系统 Widevine",
+                                icon = Icons.Filled.Security,
+                                tone = TileTone.INFO,
+                                onClick = {
+                                    if (current()) {
+                                        val pageSongs =
+                                            window.page
+                                                ?.entries
+                                                ?.filterIsInstance<SpotifyLibrarySong>()
+                                                ?.mapNotNull { entry ->
+                                                    entry.remoteUri?.let { entryUri ->
+                                                        WidevineTrackItem(
+                                                            uri = entryUri,
+                                                            title = entry.name,
+                                                            artist = entry.artists.ifBlank { "Spotify" }
+                                                        )
+                                                    }
+                                                }
+                                                .orEmpty()
+                                        val queue =
+                                            if (pageSongs.any { it.uri == uri }) {
+                                                pageSongs
+                                            } else {
+                                                listOf(
+                                                    WidevineTrackItem(
+                                                        uri = uri,
+                                                        title = song.name,
+                                                        artist = song.artists.ifBlank { "Spotify" }
+                                                    )
+                                                )
+                                            }
+                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
+                                        onPlayWidevine(queue, index)
+                                    }
+                                },
+                                transformationSpec = spec
+                            )
+                        }
                     }
                     item(key = "remote") {
                         if (uri == null) {
-                            TrackCard("暂不可播放", "请在 Spotify 中查看", transformationSpec = spec)
+                            InfoBanner(
+                                title = "暂不可播放",
+                                body = "请在 Spotify 中查看",
+                                tone = BannerTone.WARNING
+                            )
                         } else {
-                            ActionRowButton(
-                                if (selection.sending) "正在点播…" else "在播放设备上点播",
-                                "Spotify 遥控 · 手表不出声",
-                                {
+                            MenuTile(
+                                title = if (selection.sending) "正在点播…" else "在播放设备上点播",
+                                subtitle = "Spotify 遥控 · 手表不出声",
+                                icon = Icons.Filled.Cast,
+                                tone = TileTone.DEFAULT,
+                                onClick = {
                                     if (current() && !selection.sending) {
                                         selection.sending = true
                                         detailScope.launch {
@@ -261,7 +288,8 @@ internal fun SpotifyLibraryRoute(
                                             }
                                         }
                                     }
-                                }, spec
+                                },
+                                transformationSpec = spec
                             )
                         }
                     }
@@ -269,9 +297,16 @@ internal fun SpotifyLibraryRoute(
                     libraryItems(window, spec, ::show, { if (current()) selected = SongSelection(it) }, { leave(onAccount) })
                 }
                 item(key = "spotify-link") {
-                    ActionRowButton("在 Spotify 中打开", "查看原始内容", {
-                        if (current()) context.openSpotifyLink(song?.webUrl ?: source.webUrl)
-                    }, spec)
+                    MenuTile(
+                        title = "在 Spotify 中打开",
+                        subtitle = "查看原始内容",
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        tone = TileTone.SUBTLE,
+                        onClick = {
+                            if (current()) context.openSpotifyLink(song?.webUrl ?: source.webUrl)
+                        },
+                        transformationSpec = spec
+                    )
                 }
             }
         }
@@ -291,35 +326,74 @@ private fun TransformingLazyColumnScope.libraryItems(
     val error = window.error
     if (source == Playlists) {
         item(key = "liked") {
-            ActionRowButton("已喜欢的歌曲", "来自 Spotify", { show(SpotifyLibraryQuery(LikedSongs)) }, spec)
+            MenuTile(
+                title = "已喜欢的歌曲",
+                subtitle = "来自 Spotify",
+                icon = Icons.Filled.Favorite,
+                tone = TileTone.PRIMARY,
+                onClick = { show(SpotifyLibraryQuery(LikedSongs)) },
+                transformationSpec = spec
+            )
         }
     } else {
         item(key = "playlists") {
-            TrackCard(
+            InfoBanner(
                 title = (source as? SpotifyLibraryPlaylist)?.name ?: "已喜欢的歌曲",
-                body = "第 ${query.pageNumber} 页 · 点歌曲查看遥控选项",
-                transformationSpec = spec
+                body = "点歌曲选择手表播放或遥控",
+                tone = BannerTone.NEUTRAL,
+                badge = "第 ${query.pageNumber} 页"
             )
         }
     }
     query.previous()?.let { previous ->
         item(key = "previous") {
-            ActionRowButton("上一页", "第 ${previous.pageNumber} 页", { show(previous) }, spec)
+            MenuTile(
+                title = "上一页",
+                subtitle = "第 ${previous.pageNumber} 页",
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                tone = TileTone.SUBTLE,
+                onClick = { show(previous) },
+                transformationSpec = spec
+            )
         }
     }
     if (error != null) {
         item(key = "failure") {
-            TrackCard("无法读取音乐库", error, transformationSpec = spec)
+            InfoBanner(
+                title = "无法读取音乐库",
+                body = error,
+                tone = BannerTone.ERROR
+            )
         }
         item(key = "account") {
-            ActionRowButton("账号 / 重新授权", "登录或更新音乐库权限", account, spec)
+            MenuTile(
+                title = "账号 / 重新授权",
+                subtitle = "登录或更新音乐库权限",
+                icon = Icons.Filled.AccountCircle,
+                tone = TileTone.PRIMARY,
+                onClick = account,
+                transformationSpec = spec
+            )
         }
-        item(key = "retry") { ActionRowButton("重试", "重新读取本页", { show(query) }, spec) }
+        item(key = "retry") {
+            MenuTile(
+                title = "重试",
+                subtitle = "重新读取本页",
+                icon = Icons.Filled.Refresh,
+                tone = TileTone.SUBTLE,
+                onClick = { show(query) },
+                transformationSpec = spec
+            )
+        }
         return
     }
     if (page == null) {
         item(key = "loading") {
-            TrackCard("正在加载…", "Spotify · 第 ${query.pageNumber} 页", transformationSpec = spec)
+            InfoBanner(
+                title = "正在加载…",
+                body = "Spotify · 第 ${query.pageNumber} 页",
+                tone = BannerTone.NEUTRAL
+            )
         }
         return
     }
@@ -331,36 +405,74 @@ private fun TransformingLazyColumnScope.libraryItems(
                 source == LikedSongs -> "还没有喜欢的歌曲"
                 else -> "歌单暂无曲目"
             }
-            TrackCard(message, "可稍后刷新", transformationSpec = spec)
+            InfoBanner(
+                title = message,
+                body = "可稍后刷新",
+                tone = BannerTone.NEUTRAL
+            )
         }
     }
     page.entries.forEachIndexed { index, entry ->
         val position = query.offset + index + 1
         item(key = "slot-$position") {
             when (entry) {
-                is SpotifyLibraryPlaylist -> TrackCard(
+                is SpotifyLibraryPlaylist -> MenuTile(
                     title = entry.name,
-                    body = entry.itemCount?.let { "$it 项 · 查看歌单" } ?: "查看歌单",
+                    subtitle = entry.itemCount?.let { "$it 项 · 查看歌单" } ?: "查看歌单",
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    tone = TileTone.DEFAULT,
                     onClick = { show(SpotifyLibraryQuery(entry)) },
                     transformationSpec = spec
                 )
-                is SpotifyLibrarySong -> TrackCard(
-                    title = entry.name,
-                    body = listOfNotNull(entry.artists.takeIf(String::isNotBlank),
-                        if (entry.playable) null else "暂不可播放").joinToString("\n").ifBlank { "Spotify" },
-                    onClick = { select(entry) },
-                    transformationSpec = spec
+                is SpotifyLibrarySong -> {
+                    val songSubtitle =
+                        if (entry.playable) {
+                            entry.artists.ifBlank { "Spotify" }
+                        } else {
+                            listOfNotNull(
+                                entry.artists.takeIf(String::isNotBlank),
+                                "暂不可播放"
+                            ).joinToString(" · ")
+                        }
+                    MenuTile(
+                        title = entry.name,
+                        subtitle = songSubtitle,
+                        icon = Icons.Filled.MusicNote,
+                        tone = if (entry.playable) TileTone.DEFAULT else TileTone.SUBTLE,
+                        onClick = { select(entry) },
+                        transformationSpec = spec
+                    )
+                }
+                null -> InfoBanner(
+                    title = "第 $position 项不可用",
+                    body = "已失效或不支持",
+                    tone = BannerTone.NEUTRAL
                 )
-                null -> TrackCard("第 $position 项不可用", "已失效或不支持", transformationSpec = spec)
             }
         }
     }
     page.next?.let { next ->
-        item(key = "next") { ActionRowButton("下一页", "第 ${next.pageNumber} 页", { show(next) }, spec) }
+        item(key = "next") {
+            MenuTile(
+                title = "下一页",
+                subtitle = "第 ${next.pageNumber} 页",
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                tone = TileTone.SUBTLE,
+                onClick = { show(next) },
+                transformationSpec = spec
+            )
+        }
     }
     item(key = "refresh") {
         val count = page.total?.let { " · 共 $it 项" }.orEmpty()
-        ActionRowButton("刷新本页", "第 ${query.pageNumber} 页$count", { show(query) }, spec)
+        MenuTile(
+            title = "刷新本页",
+            subtitle = "第 ${query.pageNumber} 页$count",
+            icon = Icons.Filled.Refresh,
+            tone = TileTone.SUBTLE,
+            onClick = { show(query) },
+            transformationSpec = spec
+        )
     }
 }
 

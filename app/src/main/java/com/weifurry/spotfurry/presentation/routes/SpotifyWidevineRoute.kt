@@ -2,14 +2,13 @@ package com.weifurry.spotfurry.presentation.routes
 
 import android.content.ComponentName
 import android.os.Bundle
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -19,15 +18,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -43,7 +35,6 @@ import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
-import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
 import androidx.wear.compose.material3.Text
@@ -51,10 +42,14 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.google.common.util.concurrent.ListenableFuture
 import com.weifurry.spotfurry.audio.formatMillisClock
-import com.weifurry.spotfurry.presentation.components.ActionRowButton
-import com.weifurry.spotfurry.presentation.components.QrCodeImage
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.QrPairingCard
+import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.components.TransportCluster
 import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
+import com.weifurry.spotfurry.spotifynative.WatchDrmReport
 import com.weifurry.spotfurry.spotifywidevine.LanPairingEndpoint
 import com.weifurry.spotfurry.spotifywidevine.SpotifyWebSessionClient
 import com.weifurry.spotfurry.spotifywidevine.SpotifyWidevineAudioService
@@ -334,30 +329,24 @@ internal fun SpotifyWidevineRoute(
                             ),
                     transformation = surfaceTransformation(transformationSpec)
                 ) {
-                    Text("Spotify Widevine")
+                    Text("Widevine 播放")
                 }
-            }
-
-            item(key = "wv-drm-probe") {
-                TrackCard(
-                    title = "Widevine 硬件检测",
-                    body = drmReport.summary(),
-                    transformationSpec = transformationSpec
-                )
             }
 
             if (connectionError != null) {
                 item(key = "wv-conn-error") {
-                    TrackCard(
+                    InfoBanner(
                         title = "服务未连接",
                         body = connectionError.orEmpty(),
-                        transformationSpec = transformationSpec
+                        tone = BannerTone.ERROR
                     )
                 }
                 item(key = "wv-reconnect") {
-                    ActionRowButton(
-                        label = "重新连接服务",
-                        detail = "重新绑定 Media3 Widevine 服务",
+                    MenuTile(
+                        title = "重新连接服务",
+                        subtitle = "重新绑定 Media3 Widevine 服务",
+                        icon = Icons.Filled.Refresh,
+                        tone = TileTone.PRIMARY,
                         onClick = { reconnectTick += 1 },
                         transformationSpec = transformationSpec
                     )
@@ -365,85 +354,56 @@ internal fun SpotifyWidevineRoute(
                 return@TransformingLazyColumn
             }
 
-            if (!snapshot.paired) {
-                item(key = "wv-pair-intro") {
-                    TrackCard(
-                        title = "导入 open.spotify.com sp_dc",
-                        body =
-                            buildString {
-                                append("免费 / Premium 账号通用；零外部服务器、无手表 WebView，仅在本机局域网临时配对，完成后加密存入 Keystore。")
-                                if (!drmReport.widevineSupported) {
-                                    append("\n提示：当前手表缺少系统 Widevine CDM，导入后可测协议取流，实际解密出声需在带 Widevine 的手表/手机/模拟器。")
-                                }
-                                if (pendingPlay != null) {
-                                    val first = pendingPlay.items.getOrNull(pendingPlay.startIndex)
-                                    if (first != null) {
-                                        append("\n配对后将立即播放：${first.title}")
-                                    }
-                                }
-                            },
-                        transformationSpec = transformationSpec
-                    )
-                }
+            val drmBadge = widevineBadge(drmReport)
 
+            if (!snapshot.paired) {
                 val endpoint = pairingEndpoint
                 if (endpoint != null) {
+                    val pendingTitle = pendingPlay?.items?.getOrNull(pendingPlay.startIndex)?.title
                     item(key = "wv-pair-qr") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White)
-                                        .padding(6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                QrCodeImage(
-                                    content = endpoint.url,
-                                    contentDescription = "局域网 Widevine sp_dc 配对二维码",
-                                    modifier = Modifier.size(122.dp)
-                                )
-                            }
-                            Text(
-                                text = "http://${endpoint.host}:${endpoint.port}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text =
-                                    if (endpoint.isLoopbackOnly) {
-                                        "未检测到局域网 Wi-Fi IP，请连接 Wi-Fi 或用 adb forward tcp:${endpoint.port} tcp:${endpoint.port}"
-                                    } else {
-                                        "手机与手表连同一 Wi-Fi，扫码在手机浏览器粘贴 sp_dc"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        QrPairingCard(
+                            qrContent = endpoint.url,
+                            codeLabel = "${endpoint.host}:${endpoint.port}",
+                            caption =
+                                when {
+                                    endpoint.isLoopbackOnly -> "请连 Wi-Fi 或 adb forward"
+                                    pendingTitle != null -> "同 Wi-Fi 手机扫码粘贴 sp_dc\n配对后播放：$pendingTitle"
+                                    else -> "同 Wi-Fi 手机扫码粘贴 sp_dc\n免费 / Premium 通用"
+                                },
+                            contentDescription = "局域网 Widevine sp_dc 配对二维码"
+                        )
+                    }
+                }
+
+                if (!drmReport.widevineSupported) {
+                    item(key = "wv-no-cdm") {
+                        InfoBanner(
+                            title = "无系统 Widevine",
+                            body = "可导入 sp_dc 测协议取流；本机无法解密出声",
+                            tone = BannerTone.WARNING,
+                            badge = drmBadge
+                        )
                     }
                 }
 
                 val statusText = pairingNotice ?: snapshot.detail.takeIf { it.isNotBlank() }
                 if (statusText != null) {
                     item(key = "wv-pair-status") {
-                        TrackCard(
+                        InfoBanner(
                             title = "配对状态",
                             body = statusText,
-                            transformationSpec = transformationSpec
+                            tone = if (isWidevineErrorStatus(statusText)) BannerTone.ERROR else BannerTone.NEUTRAL,
+                            badge = if (drmReport.widevineSupported) drmBadge else null
                         )
                     }
                 }
 
                 item(key = "wv-pair-refresh") {
-                    ActionRowButton(
-                        label = "刷新局域网二维码",
-                        detail = "重新检测手表 Wi-Fi 地址并重置一次性令牌",
+                    MenuTile(
+                        title = "刷新局域网二维码",
+                        subtitle = "更新 IP 与一次性令牌",
+                        icon = Icons.Filled.Refresh,
+                        tone = TileTone.SUBTLE,
                         onClick = { pairingRestartTick += 1 },
                         transformationSpec = transformationSpec
                     )
@@ -459,101 +419,73 @@ internal fun SpotifyWidevineRoute(
                     } else {
                         snapshot.durationMs
                     }
-                TrackCard(
-                    title =
-                        if (snapshot.hasTrack) {
-                            "${snapshot.title} · ${snapshot.phase.label}"
-                        } else {
-                            snapshot.phase.label
-                        },
+                val statusTone =
+                    when {
+                        snapshot.phase == WidevinePlaybackPhase.PLAYING -> BannerTone.SUCCESS
+                        snapshot.phase == WidevinePlaybackPhase.ERROR -> BannerTone.ERROR
+                        !drmReport.widevineSupported && !snapshot.hasTrack -> BannerTone.WARNING
+                        else -> BannerTone.NEUTRAL
+                    }
+                InfoBanner(
+                    title = if (snapshot.hasTrack) snapshot.title else "已导入 sp_dc · 待选歌",
                     body = widevineStatusBody(snapshot, pos, dur, controller != null),
-                    transformationSpec = transformationSpec
+                    tone = statusTone,
+                    badge =
+                        if (snapshot.hasTrack || snapshot.phase != WidevinePlaybackPhase.IDLE) {
+                            snapshot.phase.label
+                        } else {
+                            drmBadge
+                        }
                 )
             }
 
-            when (snapshot.phase) {
-                WidevinePlaybackPhase.PLAYING,
-                WidevinePlaybackPhase.BUFFERING,
-                WidevinePlaybackPhase.RESOLVING -> {
-                    item(key = "wv-pause") {
-                        ActionRowButton(
-                            label = "暂停 Widevine 播放",
-                            detail = snapshot.title.ifBlank { "暂停当前 Spotify 曲目" },
-                            onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_PAUSE) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-                WidevinePlaybackPhase.PAUSED -> {
-                    item(key = "wv-resume") {
-                        ActionRowButton(
-                            label = "继续 Widevine 播放",
-                            detail = "从 ${formatMillisClock(snapshot.positionMs)} 继续",
-                            onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_RESUME) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-                else -> {
-                    if (snapshot.hasTrack) {
-                        item(key = "wv-replay") {
-                            ActionRowButton(
-                                label = "重新 Widevine 播放",
-                                detail = "${snapshot.title} · 需直连蓝牙耳机",
-                                onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_REPLAY) },
-                                transformationSpec = transformationSpec
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (snapshot.hasNext) {
-                item(key = "wv-next") {
-                    ActionRowButton(
-                        label = "下一首",
-                        detail = "队列 ${snapshot.queueIndex + 2} / ${snapshot.queueSize}",
-                        onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_NEXT) },
-                        transformationSpec = transformationSpec
-                    )
-                }
-            }
-
-            if (snapshot.hasPrevious) {
-                item(key = "wv-prev") {
-                    ActionRowButton(
-                        label = "上一首",
-                        detail = "队列 ${snapshot.queueIndex} / ${snapshot.queueSize}",
-                        onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_PREVIOUS) },
-                        transformationSpec = transformationSpec
-                    )
-                }
-            }
-
-            if (snapshot.active) {
-                item(key = "wv-stop") {
-                    ActionRowButton(
-                        label = "停止 Widevine 播放",
-                        detail = "结束播放并清除通知",
-                        onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_STOP) },
-                        transformationSpec = transformationSpec
+            if (snapshot.hasTrack || snapshot.active) {
+                val isActiveTransport =
+                    snapshot.phase == WidevinePlaybackPhase.PLAYING ||
+                        snapshot.phase == WidevinePlaybackPhase.BUFFERING ||
+                        snapshot.phase == WidevinePlaybackPhase.RESOLVING
+                item(key = "wv-transport") {
+                    TransportCluster(
+                        isPlaying = isActiveTransport,
+                        canPrevious = snapshot.hasPrevious,
+                        canNext = snapshot.hasNext,
+                        onPrevious = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_PREVIOUS) },
+                        onPlayPause = {
+                            when (snapshot.phase) {
+                                WidevinePlaybackPhase.PLAYING,
+                                WidevinePlaybackPhase.BUFFERING,
+                                WidevinePlaybackPhase.RESOLVING ->
+                                    sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_PAUSE)
+                                WidevinePlaybackPhase.PAUSED ->
+                                    sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_RESUME)
+                                else ->
+                                    if (snapshot.hasTrack) {
+                                        sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_REPLAY)
+                                    }
+                            }
+                        },
+                        onNext = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_NEXT) }
                     )
                 }
             }
 
             item(key = "wv-pick-library") {
-                ActionRowButton(
-                    label = "去 Spotify 音乐库选歌",
-                    detail = "在歌曲详情点击「手表 Widevine 播放」",
+                MenuTile(
+                    title = "去 Spotify 音乐库选歌",
+                    subtitle = "挑选曲目走 Widevine 播放",
+                    icon = Icons.Filled.LibraryMusic,
+                    tone = TileTone.PRIMARY,
                     onClick = onOpenSpotifyLibrary,
                     transformationSpec = transformationSpec
                 )
             }
 
             item(key = "wv-probe-protocol") {
-                ActionRowButton(
-                    label = if (commandInFlight) "正在检测协议…" else "测试 sp_dc 与取流",
-                    detail = "验证 Web Token、track-playback、HLS 与 CDN",
+                MenuTile(
+                    title = if (commandInFlight) "正在检测协议…" else "测试 sp_dc 与取流",
+                    subtitle = "验证 Web Token、HLS 与 CDN",
+                    icon = Icons.Filled.VerifiedUser,
+                    tone = TileTone.INFO,
                     onClick = {
                         sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_PROBE_PROTOCOL)
                     },
@@ -561,10 +493,25 @@ internal fun SpotifyWidevineRoute(
                 )
             }
 
+            if (snapshot.active) {
+                item(key = "wv-stop") {
+                    MenuTile(
+                        title = "停止播放",
+                        subtitle = "结束会话并清除通知",
+                        icon = Icons.Filled.Stop,
+                        tone = TileTone.DANGER,
+                        onClick = { sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_STOP) },
+                        transformationSpec = transformationSpec
+                    )
+                }
+            }
+
             item(key = "wv-clear-auth") {
-                ActionRowButton(
-                    label = "清除 Widevine 凭证",
-                    detail = "仅清除 sp_dc，不影响遥控和 librespot 登录",
+                MenuTile(
+                    title = "清除 Widevine 凭证",
+                    subtitle = "仅清除 sp_dc，不影响其他登录",
+                    icon = Icons.Filled.DeleteOutline,
+                    tone = TileTone.DANGER,
                     onClick = {
                         pairingNotice = null
                         sendWidevineCommand(SpotifyWidevineAudioService.ACTION_WIDEVINE_CLEAR_AUTH)
@@ -576,17 +523,30 @@ internal fun SpotifyWidevineRoute(
     }
 }
 
+private fun widevineBadge(drmReport: WatchDrmReport): String =
+    if (drmReport.widevineSupported) {
+        val level = drmReport.securityLevel?.takeIf { it.isNotBlank() }
+        if (level != null) "Widevine $level" else "Widevine"
+    } else {
+        "无 Widevine"
+    }
+
+private fun isWidevineErrorStatus(text: String): Boolean =
+    text.contains("失败") ||
+        text.contains("错误") ||
+        text.contains("无法") ||
+        text.contains("失效") ||
+        text.contains("过期") ||
+        text.contains("error", ignoreCase = true)
+
 private fun widevineStatusBody(
     snapshot: WidevinePlaybackSnapshot,
     positionMs: Long,
     durationMs: Long,
     connected: Boolean
 ): String {
-    if (!connected) return "正在连接手表 Widevine 播放服务…"
+    if (!connected) return "正在连接手表 Widevine 服务…"
     val lines = mutableListOf<String>()
-    if (snapshot.artist.isNotBlank()) {
-        lines += snapshot.artist
-    }
     if (snapshot.hasTrack) {
         val pos = formatMillisClock(positionMs)
         val dur = if (durationMs > 0L) formatMillisClock(durationMs) else "--:--"
@@ -596,12 +556,15 @@ private fun widevineStatusBody(
             } else {
                 ""
             }
-        lines += "进度 $pos / $dur$queueSuffix"
+        val artistPrefix = if (snapshot.artist.isNotBlank()) "${snapshot.artist} · " else ""
+        lines += "$artistPrefix$pos / $dur$queueSuffix"
+    } else if (snapshot.artist.isNotBlank()) {
+        lines += snapshot.artist
     }
     if (snapshot.detail.isNotBlank()) {
         lines += snapshot.detail
     } else if (!snapshot.hasTrack) {
-        lines += "已保存 sp_dc 凭证；请到 Spotify 音乐库选歌，或点击下方「测试 sp_dc 与取流」。"
+        lines += "已保存 sp_dc，去音乐库选歌或测试协议"
     }
     return lines.joinToString("\n")
 }

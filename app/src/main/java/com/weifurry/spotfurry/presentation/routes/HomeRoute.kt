@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -48,6 +49,7 @@ import com.weifurry.spotfurry.presentation.components.SecondaryPlayerButton
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import com.weifurry.spotfurry.presentation.components.StatusPill
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
+import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 
 private val TouchSize = 48.dp
 
@@ -63,11 +65,19 @@ internal fun HomeRoute(
     onOpenLibrary: () -> Unit,
     onOpenQueue: () -> Unit
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(SpotfurryColors.OledBlack),
+        contentAlignment = Alignment.Center
+    ) {
         val screen = minOf(maxWidth, maxHeight)
+        val glowSizePx = with(LocalDensity.current) { (screen - 12.dp).coerceAtLeast(1.dp).toPx() }
         Box(
             Modifier.size(screen).padding(6.dp).background(
-                Brush.radialGradient(listOf(Color(0xFF171717), Color(0xFF060606), Color.Black)),
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF0B2415), Color(0xFF040A07), SpotfurryColors.OledBlack),
+                    center = Offset(glowSizePx * 0.5f, glowSizePx * 0.25f),
+                    radius = (glowSizePx * 0.72f).coerceAtLeast(1f)
+                ),
                 CircleShape
             )
         )
@@ -103,7 +113,8 @@ internal fun HomeRoute(
                     icon = Icons.Filled.LibraryMusic,
                     onClick = onOpenLibrary,
                     contentDescription = "打开音乐库",
-                    size = mainSize
+                    size = mainSize,
+                    accent = true
                 )
                 return@Column
             }
@@ -127,7 +138,8 @@ internal fun HomeRoute(
                         icon = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         onClick = onTogglePlayPause,
                         contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        size = mainSize
+                        size = mainSize,
+                        accent = state.isPlaying
                     )
                 }
                 SecondaryPlayerButton(
@@ -178,13 +190,13 @@ private fun TrackHeader(state: SpotfurryState, diameter: Dp, modifier: Modifier)
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                color = Color(0xFFF2F2F2)
+                color = SpotfurryColors.TextPrimary
             )
             Text(
                 text = state.currentTrack.artist,
                 fontSize = if (small) 10.sp else if (large) 12.sp else 11.sp,
                 lineHeight = if (small) 13.sp else if (large) 15.sp else 14.sp,
-                color = Color(0xFFB5B5B5),
+                color = SpotfurryColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
@@ -209,8 +221,8 @@ private fun HomeShortcut(
         size = size,
         iconSize = size * 0.6f,
         highlighted = highlighted,
-        bubbleColor = Color(0xFF1D1D1D),
-        borderColor = Color(0xFF2A2A2A),
-        iconTint = if (highlighted) Color.White else Color(0xFFD0D0D0)
+        bubbleColor = SpotfurryColors.SurfaceCard,
+        borderColor = SpotfurryColors.SurfaceOutline,
+        iconTint = SpotfurryColors.TextPrimary
     )
 }

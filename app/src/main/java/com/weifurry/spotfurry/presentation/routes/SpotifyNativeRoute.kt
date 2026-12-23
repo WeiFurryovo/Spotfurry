@@ -2,14 +2,12 @@ package com.weifurry.spotfurry.presentation.routes
 
 import android.content.ComponentName
 import android.os.Bundle
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,15 +16,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -41,7 +32,6 @@ import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
-import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
 import androidx.wear.compose.material3.Text
@@ -49,9 +39,12 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.google.common.util.concurrent.ListenableFuture
 import com.weifurry.spotfurry.audio.formatMillisClock
-import com.weifurry.spotfurry.presentation.components.ActionRowButton
-import com.weifurry.spotfurry.presentation.components.QrCodeImage
-import com.weifurry.spotfurry.presentation.components.TrackCard
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.QrPairingCard
+import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.components.TransportCluster
 import com.weifurry.spotfurry.spotifynative.DevicePollOutcome
 import com.weifurry.spotfurry.spotifynative.LibrespotBridge
 import com.weifurry.spotfurry.spotifynative.NativePlaybackPhase
@@ -61,7 +54,6 @@ import com.weifurry.spotfurry.spotifynative.SpotifyDeviceAuthClient
 import com.weifurry.spotfurry.spotifynative.SpotifyDeviceAuthSession
 import com.weifurry.spotfurry.spotifynative.SpotifyNativeAudioService
 import com.weifurry.spotfurry.spotifynative.SpotifyNativeAudioService.Companion.toNativeSnapshotOrNull
-import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -84,7 +76,6 @@ internal fun SpotifyNativeRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mainExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
     val deviceAuthClient = remember { SpotifyDeviceAuthClient() }
-    val drmReport = remember { WatchDrmProbe.inspect() }
 
     var snapshot by remember { mutableStateOf(NativePlaybackSnapshot()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -379,24 +370,16 @@ internal fun SpotifyNativeRoute(
                             ),
                     transformation = surfaceTransformation(transformationSpec)
                 ) {
-                    Text("Spotify 本机播放")
+                    Text("手表独立播放")
                 }
-            }
-
-            item(key = "native-drm-probe") {
-                TrackCard(
-                    title = "本机 Widevine / 硬件检测",
-                    body = drmReport.summary(),
-                    transformationSpec = transformationSpec
-                )
             }
 
             if (!LibrespotBridge.isAvailable) {
                 item(key = "native-missing-so") {
-                    TrackCard(
+                    InfoBanner(
                         title = "未加载本机播放内核",
                         body = LibrespotBridge.unavailableReason ?: "当前安装包缺少 libspotfurry_librespot.so",
-                        transformationSpec = transformationSpec
+                        tone = BannerTone.ERROR
                     )
                 }
                 return@TransformingLazyColumn
@@ -404,16 +387,18 @@ internal fun SpotifyNativeRoute(
 
             if (connectionError != null) {
                 item(key = "native-conn-error") {
-                    TrackCard(
+                    InfoBanner(
                         title = "服务未连接",
                         body = connectionError.orEmpty(),
-                        transformationSpec = transformationSpec
+                        tone = BannerTone.ERROR
                     )
                 }
                 item(key = "native-reconnect") {
-                    ActionRowButton(
-                        label = "重新连接服务",
-                        detail = "重新绑定 Media3 本机 Spotify 服务",
+                    MenuTile(
+                        title = "重新连接服务",
+                        subtitle = "重新绑定 Media3 本机服务",
+                        icon = Icons.Filled.Refresh,
+                        tone = TileTone.PRIMARY,
                         onClick = { reconnectTick += 1 },
                         transformationSpec = transformationSpec
                     )
@@ -422,76 +407,47 @@ internal fun SpotifyNativeRoute(
             }
 
             if (!snapshot.paired) {
-                item(key = "native-pair-intro") {
-                    TrackCard(
-                        title = "独立播放首次配对",
-                        body =
-                            buildString {
-                                append("需要 Spotify Premium；零服务器、无 WebView，配对一次后凭证加密存入手表 Keystore。")
-                                if (pendingPlay != null) {
-                                    val first = pendingPlay.items.getOrNull(pendingPlay.startIndex)
-                                    if (first != null) {
-                                        append("\n配对后将立即播放：${first.title}")
-                                    }
-                                }
-                            },
-                        transformationSpec = transformationSpec
-                    )
-                }
-
                 val pair = deviceSession
                 if (pair != null && !pairingWithCore) {
+                    val pendingTitle = pendingPlay?.items?.getOrNull(pendingPlay.startIndex)?.title
                     item(key = "native-pair-qr") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White)
-                                        .padding(6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                QrCodeImage(
-                                    content = pair.verificationUriComplete,
-                                    contentDescription = "Spotify 本机配对二维码",
-                                    modifier = Modifier.size(122.dp)
-                                )
-                            }
-                            Text(
-                                text = "配对码：${pair.userCode}",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "手机扫码或打开 spotify.com/pair 输入短码",
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        QrPairingCard(
+                            qrContent = pair.verificationUriComplete,
+                            codeLabel = "配对码 ${pair.userCode}",
+                            caption =
+                                if (pendingTitle != null) {
+                                    "扫码或打开 spotify.com/pair · 仅 Premium\n配对后播放：$pendingTitle"
+                                } else {
+                                    "手机扫码或打开 spotify.com/pair\n仅支持 Spotify Premium"
+                                },
+                            contentDescription = "Spotify 本机配对二维码"
+                        )
                     }
                 }
 
                 val statusText = authStatus ?: snapshot.detail.takeIf { it.isNotBlank() }
                 if (statusText != null) {
+                    val statusTone =
+                        when {
+                            pairingWithCore -> BannerTone.WARNING
+                            isNativeErrorStatus(statusText) -> BannerTone.ERROR
+                            else -> BannerTone.NEUTRAL
+                        }
                     item(key = "native-pair-status") {
-                        TrackCard(
+                        InfoBanner(
                             title = if (pairingWithCore) "正在完成配对…" else "配对状态",
                             body = statusText,
-                            transformationSpec = transformationSpec
+                            tone = statusTone
                         )
                     }
                 }
 
                 item(key = "native-pair-refresh") {
-                    ActionRowButton(
-                        label = "刷新配对码",
-                        detail = "向 Spotify 重新获取设备码与二维码",
+                    MenuTile(
+                        title = "刷新配对码",
+                        subtitle = "重新生成二维码",
+                        icon = Icons.Filled.Refresh,
+                        tone = TileTone.SUBTLE,
                         onClick = {
                             if (!pairingWithCore) {
                                 deviceSession = null
@@ -506,101 +462,81 @@ internal fun SpotifyNativeRoute(
             }
 
             item(key = "native-status") {
-                TrackCard(
-                    title =
-                        if (snapshot.hasTrack) {
-                            "${snapshot.title} · ${snapshot.phase.label}"
-                        } else {
-                            snapshot.phase.label
-                        },
+                val statusTone =
+                    when (snapshot.phase) {
+                        NativePlaybackPhase.PLAYING -> BannerTone.SUCCESS
+                        NativePlaybackPhase.FAILED,
+                        NativePlaybackPhase.HEADPHONES -> BannerTone.ERROR
+                        else -> BannerTone.NEUTRAL
+                    }
+                InfoBanner(
+                    title = if (snapshot.hasTrack) snapshot.title else "已配对 · 待选歌",
                     body = nativeStatusBody(snapshot, controller != null),
+                    tone = statusTone,
+                    badge = snapshot.phase.label
+                )
+            }
+
+            if (snapshot.hasTrack || snapshot.active) {
+                val isActiveTransport =
+                    snapshot.phase == NativePlaybackPhase.PLAYING ||
+                        snapshot.phase == NativePlaybackPhase.LOADING ||
+                        snapshot.phase == NativePlaybackPhase.CONNECTING
+                item(key = "native-transport") {
+                    TransportCluster(
+                        isPlaying = isActiveTransport,
+                        canPrevious = snapshot.hasPrevious,
+                        canNext = snapshot.hasNext,
+                        onPrevious = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_PREVIOUS) },
+                        onPlayPause = {
+                            when (snapshot.phase) {
+                                NativePlaybackPhase.PLAYING,
+                                NativePlaybackPhase.LOADING,
+                                NativePlaybackPhase.CONNECTING ->
+                                    sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_PAUSE)
+                                NativePlaybackPhase.PAUSED ->
+                                    sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_RESUME)
+                                else ->
+                                    if (snapshot.hasTrack) {
+                                        sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_REPLAY)
+                                    }
+                            }
+                        },
+                        onNext = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_NEXT) }
+                    )
+                }
+            }
+
+            item(key = "native-pick-library") {
+                MenuTile(
+                    title = "去 Spotify 音乐库选歌",
+                    subtitle = "挑选曲目在手表播放",
+                    icon = Icons.Filled.LibraryMusic,
+                    tone = TileTone.PRIMARY,
+                    onClick = onOpenSpotifyLibrary,
                     transformationSpec = transformationSpec
                 )
             }
 
-            when (snapshot.phase) {
-                NativePlaybackPhase.PLAYING,
-                NativePlaybackPhase.LOADING,
-                NativePlaybackPhase.CONNECTING -> {
-                    item(key = "native-pause") {
-                        ActionRowButton(
-                            label = "暂停本机播放",
-                            detail = snapshot.title.ifBlank { "暂停当前 Spotify 曲目" },
-                            onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_PAUSE) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-                NativePlaybackPhase.PAUSED -> {
-                    item(key = "native-resume") {
-                        ActionRowButton(
-                            label = "继续本机播放",
-                            detail = "从 ${formatMillisClock(snapshot.positionMs)} 继续",
-                            onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_RESUME) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-                else -> {
-                    if (snapshot.hasTrack) {
-                        item(key = "native-replay") {
-                            ActionRowButton(
-                                label = "重新在手表播放",
-                                detail = "${snapshot.title} · 需直连蓝牙耳机",
-                                onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_REPLAY) },
-                                transformationSpec = transformationSpec
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (snapshot.hasNext) {
-                item(key = "native-next") {
-                    ActionRowButton(
-                        label = "下一首",
-                        detail = "队列 ${snapshot.queueIndex + 2} / ${snapshot.queueSize}",
-                        onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_NEXT) },
-                        transformationSpec = transformationSpec
-                    )
-                }
-            }
-
-            if (snapshot.hasPrevious) {
-                item(key = "native-prev") {
-                    ActionRowButton(
-                        label = "上一首",
-                        detail = "队列 ${snapshot.queueIndex} / ${snapshot.queueSize}",
-                        onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_PREVIOUS) },
-                        transformationSpec = transformationSpec
-                    )
-                }
-            }
-
             if (snapshot.active) {
                 item(key = "native-stop") {
-                    ActionRowButton(
-                        label = "停止本机播放",
-                        detail = "结束播放并清除通知与唤醒锁",
+                    MenuTile(
+                        title = "停止播放",
+                        subtitle = "结束会话并清除通知",
+                        icon = Icons.Filled.Stop,
+                        tone = TileTone.DANGER,
                         onClick = { sendNativeCommand(SpotifyNativeAudioService.ACTION_NATIVE_STOP) },
                         transformationSpec = transformationSpec
                     )
                 }
             }
 
-            item(key = "native-pick-library") {
-                ActionRowButton(
-                    label = "去 Spotify 音乐库选歌",
-                    detail = "在歌曲详情点击「在手表本机播放」",
-                    onClick = onOpenSpotifyLibrary,
-                    transformationSpec = transformationSpec
-                )
-            }
-
             item(key = "native-clear-auth") {
-                ActionRowButton(
-                    label = "清除本机播放凭证",
-                    detail = "仅清除 librespot 凭证，不影响音乐库/遥控登录",
+                MenuTile(
+                    title = "清除本机凭证",
+                    subtitle = "仅退出 librespot，不影响遥控",
+                    icon = Icons.Filled.DeleteOutline,
+                    tone = TileTone.DANGER,
                     onClick = {
                         deviceSession = null
                         authorizedToken = null
@@ -615,12 +551,20 @@ internal fun SpotifyNativeRoute(
     }
 }
 
+private fun isNativeErrorStatus(text: String): Boolean =
+    text.contains("失败") ||
+        text.contains("错误") ||
+        text.contains("免费账号") ||
+        text.contains("无法") ||
+        text.contains("过期") ||
+        text.contains("取消") ||
+        text.contains("不支持") ||
+        text.contains("未收到") ||
+        text.contains("error", ignoreCase = true)
+
 private fun nativeStatusBody(snapshot: NativePlaybackSnapshot, connected: Boolean): String {
-    if (!connected) return "正在连接手表本机 Spotify 播放服务…"
+    if (!connected) return "正在连接手表本机服务…"
     val lines = mutableListOf<String>()
-    if (snapshot.artist.isNotBlank()) {
-        lines += snapshot.artist
-    }
     if (snapshot.hasTrack) {
         val pos = formatMillisClock(snapshot.positionMs)
         val dur = if (snapshot.durationMs > 0L) formatMillisClock(snapshot.durationMs) else "--:--"
@@ -630,12 +574,15 @@ private fun nativeStatusBody(snapshot: NativePlaybackSnapshot, connected: Boolea
             } else {
                 ""
             }
-        lines += "进度 $pos / $dur$queueSuffix"
+        val artistPrefix = if (snapshot.artist.isNotBlank()) "${snapshot.artist} · " else ""
+        lines += "$artistPrefix$pos / $dur$queueSuffix"
+    } else if (snapshot.artist.isNotBlank()) {
+        lines += snapshot.artist
     }
     if (snapshot.detail.isNotBlank()) {
         lines += snapshot.detail
     } else if (!snapshot.hasTrack) {
-        lines += "本机凭证已就绪 · 去「Spotify 音乐库」选歌即可独立播放"
+        lines += "本机凭证已就绪，去音乐库点歌"
     }
     return lines.joinToString("\n")
 }

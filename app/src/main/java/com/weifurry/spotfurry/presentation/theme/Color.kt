@@ -3,34 +3,59 @@ package com.weifurry.spotfurry.presentation.theme
 import androidx.compose.ui.graphics.Color
 import androidx.wear.compose.material3.ColorScheme
 
+internal object SpotfurryColors {
+    val OledBlack = Color(0xFF000000)
+    val Emerald = Color(0xFF1ED760)
+    val EmeraldSoft = Color(0xFF7CF7A3)
+    val EmeraldContainer = Color(0xFF10331D)
+    val EmeraldBorder = Color(0xFF1E5631)
+
+    val SurfaceLow = Color(0xFF121614)
+    val SurfaceCard = Color(0xFF181E1B)
+    val SurfaceElevated = Color(0xFF212925)
+    val SurfaceOutline = Color(0xFF2A342E)
+
+    val TextPrimary = Color(0xFFF3F7F4)
+    val TextSecondary = Color(0xFF9AA89F)
+
+    val InfoBlue = Color(0xFF7CCBFF)
+    val InfoContainer = Color(0xFF102838)
+
+    val Amber = Color(0xFFFFD166)
+    val AmberContainer = Color(0xFF33260D)
+
+    val Danger = Color(0xFFFF7A70)
+    val DangerContainer = Color(0xFF331515)
+}
+
 internal val spotfurryColorScheme: ColorScheme =
     ColorScheme(
-        primary = Color(0xFF7CF7A3),
-        onPrimary = Color(0xFF003917),
-        primaryContainer = Color(0xFF005227),
-        onPrimaryContainer = Color(0xFFA5FFBF),
-        secondary = Color(0xFFB7CCBC),
-        onSecondary = Color(0xFF233127),
-        secondaryContainer = Color(0xFF39483D),
-        onSecondaryContainer = Color(0xFFD3E8D8),
-        tertiary = Color(0xFF81D5FF),
-        onTertiary = Color(0xFF00354B),
-        tertiaryContainer = Color(0xFF004D6A),
-        onTertiaryContainer = Color(0xFFC3E8FF),
-        error = Color(0xFFFFB4AB),
-        onError = Color(0xFF690005),
-        errorContainer = Color(0xFF93000A),
+        primary = SpotfurryColors.Emerald,
+        onPrimary = Color(0xFF00210C),
+        primaryContainer = SpotfurryColors.EmeraldContainer,
+        onPrimaryContainer = Color(0xFFA8FFBF),
+        secondary = Color(0xFFB5C7BC),
+        onSecondary = Color(0xFF1E2D24),
+        secondaryContainer = SpotfurryColors.SurfaceElevated,
+        onSecondaryContainer = Color(0xFFDCECE1),
+        tertiary = SpotfurryColors.InfoBlue,
+        onTertiary = Color(0xFF003249),
+        tertiaryContainer = SpotfurryColors.InfoContainer,
+        onTertiaryContainer = Color(0xFFC8E9FF),
+        error = SpotfurryColors.Danger,
+        onError = Color(0xFF470808),
+        errorContainer = SpotfurryColors.DangerContainer,
         onErrorContainer = Color(0xFFFFDAD6),
-        background = Color(0xFF08110B),
-        onBackground = Color(0xFFE2F1E5),
-        onSurface = Color(0xFFE2F1E5),
-        onSurfaceVariant = Color(0xFFBFC9C0),
-        outline = Color(0xFF89948A),
-        outlineVariant = Color(0xFF404941),
-        surfaceContainerLow = Color(0xFF101913),
-        surfaceContainer = Color(0xFF152019),
-        surfaceContainerHigh = Color(0xFF1D2A22),
-        primaryDim = Color(0xFF005227),
-        secondaryDim = Color(0xFF39483D),
-        tertiaryDim = Color(0xFF004D6A)
+        background = SpotfurryColors.OledBlack,
+        onBackground = SpotfurryColors.TextPrimary,
+        onSurface = SpotfurryColors.TextPrimary,
+        onSurfaceVariant = SpotfurryColors.TextSecondary,
+        outline = SpotfurryColors.SurfaceOutline,
+        outlineVariant = Color(0xFF232B26),
+        surfaceContainerLow = SpotfurryColors.SurfaceLow,
+        surfaceContainer = SpotfurryColors.SurfaceCard,
+        surfaceContainerHigh = SpotfurryColors.SurfaceElevated,
+        primaryDim = Color(0xFF149E46),
+        secondaryDim = Color(0xFF334038),
+        tertiaryDim = Color(0xFF0E4D6B)
     )
