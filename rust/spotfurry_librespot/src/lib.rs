@@ -1,6 +1,10 @@
 use std::{
+    collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::Duration,
 };
 
@@ -30,6 +34,9 @@ use tokio::{runtime::Runtime, task::JoinHandle};
 const KEYMASTER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const SAMPLE_RATE_HZ: i32 = 44_100;
 const CHANNELS: i32 = 2;
+const DIAG_LOG_CAPACITY: usize = 24;
+const DIAG_LINE_MAX_CHARS: usize = 160;
+const UNAVAILABLE_DETAIL_MAX_CHARS: usize = 180;
 
 struct ActiveEngine {
     session: Session,
@@ -37,10 +44,257 @@ struct ActiveEngine {
     event_task: JoinHandle<()>,
 }
 
+struct SpotfurryLogger {
+    inner: android_logger::AndroidLogger,
+}
+
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static LOGGER: OnceLock<SpotfurryLogger> = OnceLock::new();
 static CALLBACK: Mutex<Option<GlobalRef>> = Mutex::new(None);
 static ENGINE: Mutex<Option<ActiveEngine>> = Mutex::new(None);
+static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static DIAG_LOGS: Mutex<VecDeque<(u64, String)>> = Mutex::new(VecDeque::new());
+static LOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut iter = s.chars();
+    let prefix: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_none() {
+        prefix
+    } else if max_chars == 1 {
+        "…".to_string()
+    } else {
+        let mut out: String = prefix.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn normalize_single_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn short_log_target(target: &str) -> &str {
+    target
+        .rsplit("::")
+        .find(|part| !part.is_empty())
+        .unwrap_or(target)
+}
+
+fn push_diag_log(epoch: u64, line: String) {
+    if line.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = DIAG_LOGS.try_lock() {
+        while guard.len() >= DIAG_LOG_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back((epoch, line));
+    }
+}
+
+impl log::Log for SpotfurryLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.inner.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.inner.log(record);
+        if record.level() <= log::Level::Warn {
+            let target = short_log_target(record.target());
+            let raw = if target.is_empty() {
+                format!("{}", record.args())
+            } else {
+                format!("{target}: {}", record.args())
+            };
+            let normalized = normalize_single_line(&raw);
+            let truncated = truncate_chars(&normalized, DIAG_LINE_MAX_CHARS);
+            push_diag_log(LOAD_EPOCH.load(Ordering::Relaxed), truncated);
+        }
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
+    }
+}
+
+fn init_logger() {
+    let logger = LOGGER.get_or_init(|| SpotfurryLogger {
+        inner: android_logger::AndroidLogger::new(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("SpotfurryLibrespot"),
+        ),
+    });
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
+fn is_generic_skip_line(line: &str) -> bool {
+    line.to_ascii_lowercase().contains("skipping to next track")
+}
+
+fn select_diag_entries<'a>(
+    logs: impl IntoIterator<Item = &'a (u64, String)>,
+    epoch: u64,
+) -> Vec<String> {
+    let mut current_epoch = Vec::new();
+    let mut fallback = Vec::new();
+    for (entry_epoch, line) in logs {
+        if is_generic_skip_line(line) {
+            continue;
+        }
+        if *entry_epoch == epoch {
+            current_epoch.push(line.clone());
+        }
+        fallback.push(line.clone());
+    }
+    if !current_epoch.is_empty() {
+        current_epoch
+    } else {
+        let start = fallback.len().saturating_sub(2);
+        fallback[start..].to_vec()
+    }
+}
+
+fn collect_recent_diag_logs(epoch: u64) -> Vec<String> {
+    DIAG_LOGS
+        .lock()
+        .ok()
+        .map(|guard| select_diag_entries(guard.iter(), epoch))
+        .unwrap_or_default()
+}
+
+fn classify_unavailable_cause(entries: &[String]) -> Option<(&'static str, &str)> {
+    let checks: &[(&[&str], &'static str)] = &[
+        (
+            &["error audio key", "unable to load key", "audio key"],
+            "Spotify 拒发 AudioKey（服务端限制）",
+        ),
+        (
+            &["permissiondenied", "permission denied", "eacces"],
+            "缓存目录无写权限",
+        ),
+        (
+            &[
+                "notwhitelisted",
+                "blacklisted",
+                "embargo",
+                "track is unavailable",
+            ],
+            "曲目在当前地区受限",
+        ),
+        (
+            &[
+                "bad_request",
+                "login5",
+                "login request",
+                "invalid_credentials",
+                "hash cash",
+                "client token",
+                "login",
+            ],
+            "Spotify login5 鉴权失败",
+        ),
+    ];
+
+    for (patterns, label) in checks {
+        for pattern in *patterns {
+            if let Some(matched) = entries
+                .iter()
+                .rev()
+                .find(|line| line.to_ascii_lowercase().contains(pattern))
+            {
+                return Some((*label, matched.as_str()));
+            }
+        }
+    }
+    None
+}
+
+fn format_unavailable_detail(
+    entries: &[String],
+    country: &str,
+    account_type: Option<&str>,
+) -> String {
+    let filtered: Vec<String> = entries
+        .iter()
+        .filter(|line| !is_generic_skip_line(line))
+        .map(|line| normalize_single_line(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let cc = {
+        let trimmed = country.trim();
+        if trimmed.is_empty() {
+            "empty"
+        } else {
+            trimmed
+        }
+    };
+    let ty = account_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("none");
+    let tag = format!("[cc={cc} type={ty}]");
+
+    let (prefix, snippet): (&str, Option<&str>) =
+        if let Some((label, matched)) = classify_unavailable_cause(&filtered) {
+            (label, Some(matched))
+        } else if let Some(last) = filtered.last() {
+            ("当前曲目在账号下暂不可播放", Some(last.as_str()))
+        } else {
+            ("当前曲目在账号下暂不可播放", None)
+        };
+
+    match snippet {
+        Some(raw) => {
+            let overhead = prefix.chars().count() + 2 + 1 + tag.chars().count();
+            let budget = UNAVAILABLE_DETAIL_MAX_CHARS.saturating_sub(overhead);
+            if budget >= 8 {
+                let clipped = truncate_chars(raw, budget);
+                format!("{prefix}: {clipped} {tag}")
+            } else {
+                truncate_chars(&format!("{prefix} {tag}"), UNAVAILABLE_DETAIL_MAX_CHARS)
+            }
+        }
+        None => truncate_chars(&format!("{prefix} {tag}"), UNAVAILABLE_DETAIL_MAX_CHARS),
+    }
+}
+
+fn store_cache_dir(raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let path = PathBuf::from(trimmed);
+    if let Err(e) = std::fs::create_dir_all(&path) {
+        warn!("Failed to create native cacheDir {}: {e}", path.display());
+    }
+    if let Ok(mut guard) = CACHE_DIR.lock() {
+        *guard = Some(path);
+    }
+}
+
+fn build_session_config(device_id: &str, cache_dir: Option<PathBuf>) -> SessionConfig {
+    let mut session_config = SessionConfig::default();
+    session_config.client_id = KEYMASTER_CLIENT_ID.to_string();
+    if !device_id.trim().is_empty() {
+        session_config.device_id = device_id.to_string();
+    }
+    if let Some(dir) = cache_dir.filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            warn!("Failed to ensure librespot tmp_dir {}: {e}", dir.display());
+        }
+        session_config.tmp_dir = dir;
+    }
+    session_config
+}
 
 fn runtime() -> Result<&'static Runtime, String> {
     if let Some(rt) = RUNTIME.get() {
@@ -298,11 +552,12 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
     let rt = runtime()?;
     shutdown_active_engine();
 
-    let mut session_config = SessionConfig::default();
-    session_config.client_id = KEYMASTER_CLIENT_ID.to_string();
-    if !device_id.trim().is_empty() {
-        session_config.device_id = device_id;
-    }
+    let cache_dir = CACHE_DIR.lock().ok().and_then(|guard| guard.clone());
+    let session_config = build_session_config(&device_id, cache_dir);
+    info!(
+        "Connecting librespot session (tmp_dir={})",
+        session_config.tmp_dir.display()
+    );
 
     let cache = Cache::new(None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None)
         .map_err(|e| format!("初始化凭证缓存失败: {e}"))?
@@ -317,18 +572,29 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
             .await
             .map_err(|e| format!("连接 Spotify 失败: {e}"))?;
 
-        // Wait briefly for Spotify AP's ProductInfo packet so non-Premium accounts are
-        // rejected cleanly without calling the rate-limited /v1/me Web API.
+        // Wait briefly for Spotify AP's ProductInfo and CountryCode packets so non-Premium
+        // accounts are rejected cleanly and country-based availability checks have a
+        // populated country code before the first Player::load.
         let mut account_type: Option<String> = None;
         for _ in 0..60 {
-            if let Some(t) = session.get_user_attribute("type") {
-                account_type = Some(t);
-                break;
+            if account_type.is_none() {
+                account_type = session.get_user_attribute("type");
+            }
+            if let Some(ref acct) = account_type {
+                if !acct.trim().eq_ignore_ascii_case("premium") {
+                    break;
+                }
+                if !session.country().trim().is_empty() {
+                    break;
+                }
             }
             if session.is_invalid() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if account_type.is_none() {
+            account_type = session.get_user_attribute("type");
         }
         if let Some(acct) = account_type {
             let trimmed = acct.trim();
@@ -337,6 +603,11 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
                 return Err(format!("NON_PREMIUM:{trimmed}"));
             }
         }
+        info!(
+            "Spotfurry session metadata ready (country={}, type={:?})",
+            session.country(),
+            session.get_user_attribute("type")
+        );
         Ok::<Session, String>(session)
     })?;
 
@@ -365,6 +636,7 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
         move || Box::new(AndroidAudioTrackSink::new()),
     );
 
+    let event_session = session.clone();
     let mut event_rx = player.get_player_event_channel();
     let event_task = rt.spawn(async move {
         while let Some(event) = event_rx.recv().await {
@@ -458,6 +730,13 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
                     notify_player_event("STOPPED", &track_id.to_uri(), "", "", 0, 0, "");
                 }
                 PlayerEvent::Unavailable { track_id, .. } => {
+                    let epoch = LOAD_EPOCH.load(Ordering::Acquire);
+                    let entries = collect_recent_diag_logs(epoch);
+                    let country = event_session.country();
+                    let account_type = event_session.get_user_attribute("type");
+                    let detail =
+                        format_unavailable_detail(&entries, &country, account_type.as_deref());
+                    info!("Track unavailable ({}): {detail}", track_id.to_uri());
                     notify_player_event(
                         "UNAVAILABLE",
                         &track_id.to_uri(),
@@ -465,7 +744,7 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
                         "",
                         0,
                         0,
-                        "当前曲目在账号下暂不可播放",
+                        &detail,
                     );
                 }
                 PlayerEvent::SessionDisconnected { .. } => {
@@ -492,15 +771,19 @@ fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<S
 
 #[no_mangle]
 pub extern "system" fn Java_com_weifurry_spotfurry_spotifynative_LibrespotBridge_nativeInit(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     callbacks: JObject<'_>,
+    cache_dir: JString<'_>,
 ) {
-    android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("SpotfurryLibrespot"),
-    );
+    init_logger();
+
+    if !cache_dir.is_null() {
+        match get_string(&mut env, cache_dir) {
+            Ok(dir) => store_cache_dir(&dir),
+            Err(msg) => warn!("Failed to read cacheDir in nativeInit: {msg}"),
+        }
+    }
 
     if let Ok(vm) = env.get_java_vm() {
         let _ = JVM.set(vm);
@@ -637,7 +920,10 @@ pub extern "system" fn Java_com_weifurry_spotfurry_spotifynative_LibrespotBridge
         });
 
     match player {
-        Some(p) => p.load(uri, start_playing == JNI_TRUE, position_ms.max(0) as u32),
+        Some(p) => {
+            LOAD_EPOCH.fetch_add(1, Ordering::AcqRel);
+            p.load(uri, start_playing == JNI_TRUE, position_ms.max(0) as u32);
+        }
         None => throw_illegal_state(&mut env, "本机 Spotify 会话未连接"),
     }
 }
@@ -712,18 +998,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connect_engine_initializes_session_and_tls_without_panicking_from_plain_thread() {
+    fn connect_engine_initializes_session_tmp_dir_and_tls_without_panicking_from_plain_thread() {
         // Exercises the exact non-Tokio entry path used by Android's nativeExecutor thread:
-        // Session::new (Tokio handle) + HttpClient/rustls initialization (apresolver).
+        // build_session_config(tmp_dir) + Session::new (Tokio handle) + HttpClient/rustls
+        // initialization (apresolver).
+        let test_tmp_dir = std::env::temp_dir().join(format!(
+            "spotfurry_librespot_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&test_tmp_dir);
+
         let rt = runtime().expect("runtime");
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             rt.block_on(async {
-                let mut config = SessionConfig::default();
-                config.client_id = KEYMASTER_CLIENT_ID.to_string();
+                let config =
+                    build_session_config("wear-test-device", Some(test_tmp_dir.clone()));
+                assert_eq!(config.client_id, KEYMASTER_CLIENT_ID);
+                assert_eq!(config.device_id, "wear-test-device");
+                assert_eq!(config.tmp_dir, test_tmp_dir);
+                assert!(
+                    test_tmp_dir.is_dir(),
+                    "build_session_config should create configured tmp_dir"
+                );
+
                 let cache = Cache::new(None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None)
                     .expect("cache")
                     .with_memory_credentials();
                 let session = Session::new(config, Some(cache));
+                assert_eq!(session.config().tmp_dir, test_tmp_dir);
+
                 // Trigger lazy hyper_rustls HyperClient initialization through apresolver
                 // (exact first network step of Session::connect) so any missing rustls
                 // CryptoProvider or Tokio runtime panic is caught immediately in CI.
@@ -734,10 +1037,104 @@ mod tests {
                 .await;
             });
         }));
+
+        let _ = std::fs::remove_dir_all(&test_tmp_dir);
         assert!(
             res.is_ok(),
             "Session::new or rustls HttpClient panicked: {:?}",
             res.err().map(panic_payload_message)
         );
+    }
+
+    #[test]
+    fn format_unavailable_detail_classifies_known_causes_and_bounds_length() {
+        let audio_key_detail = format_unavailable_detail(
+            &[
+                "audio_key: error audio key 0 1".to_string(),
+                "player: Unable to load key, continuing without decryption: timeout".to_string(),
+                "player: Unable to read audio file: end of stream".to_string(),
+                "player: Skipping to next track, unable to load track".to_string(),
+            ],
+            "US",
+            Some("premium"),
+        );
+        assert!(audio_key_detail.starts_with("Spotify 拒发 AudioKey（服务端限制）: "));
+        assert!(audio_key_detail.contains("error audio key 0 1"));
+        assert!(audio_key_detail.ends_with("[cc=US type=premium]"));
+        assert!(audio_key_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+
+        let perm_detail = format_unavailable_detail(
+            &[
+                "player: Unable to load encrypted file: Os { code: 13, kind: PermissionDenied }"
+                    .to_string(),
+            ],
+            "JP",
+            Some("premium"),
+        );
+        assert!(perm_detail.starts_with("缓存目录无写权限: "));
+        assert!(perm_detail.ends_with("[cc=JP type=premium]"));
+
+        let region_detail = format_unavailable_detail(
+            &["player: Track is unavailable: NotWhitelisted".to_string()],
+            "",
+            None,
+        );
+        assert!(region_detail.starts_with("曲目在当前地区受限: "));
+        assert!(region_detail.ends_with("[cc=empty type=none]"));
+
+        let login5_bad_req = format_unavailable_detail(
+            &["login5: Login request was denied: BAD_REQUEST".to_string()],
+            "US",
+            Some("premium"),
+        );
+        assert!(login5_bad_req.starts_with("Spotify login5 鉴权失败: "));
+
+        let login5_generic = format_unavailable_detail(
+            &["spclient: Login failed with FaultyRequest".to_string()],
+            "SG",
+            Some("premium"),
+        );
+        assert!(login5_generic.starts_with("Spotify login5 鉴权失败: "));
+
+        let long_raw = format!("player: Unable to load audio item: {}", "很长错误信息x".repeat(40));
+        let bounded = format_unavailable_detail(&[long_raw], "US", Some("premium"));
+        assert!(bounded.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+        assert!(bounded.ends_with("[cc=US type=premium]"));
+
+        let empty_detail = format_unavailable_detail(&[], "", None);
+        assert_eq!(empty_detail, "当前曲目在账号下暂不可播放 [cc=empty type=none]");
+    }
+
+    #[test]
+    fn select_diag_entries_prefers_current_epoch_and_falls_back_to_latest_two() {
+        let logs = vec![
+            (1, "spclient: first old warning".to_string()),
+            (2, "audio_key: second old error".to_string()),
+            (3, "fetch: third old error".to_string()),
+            (4, "player: Skipping to next track, unable to load track".to_string()),
+        ];
+
+        // Epoch 4 only has the generic skip line -> fall back to latest 2 non-skip entries.
+        let fallback = select_diag_entries(logs.iter(), 4);
+        assert_eq!(
+            fallback,
+            vec![
+                "audio_key: second old error".to_string(),
+                "fetch: third old error".to_string(),
+            ]
+        );
+
+        // Epoch 2 has a direct match -> return only epoch 2 entries.
+        let matched = select_diag_entries(logs.iter(), 2);
+        assert_eq!(matched, vec!["audio_key: second old error".to_string()]);
+    }
+
+    #[test]
+    fn short_log_target_and_truncate_chars_handle_utf8_safely() {
+        assert_eq!(short_log_target("librespot_core::audio_key"), "audio_key");
+        assert_eq!(short_log_target("spotfurry_librespot"), "spotfurry_librespot");
+        assert_eq!(truncate_chars("你好世界abc", 4), "你好世…");
+        assert_eq!(truncate_chars("你好世界", 4), "你好世界");
+        assert_eq!(truncate_chars("abc", 0), "");
     }
 }

@@ -24,7 +24,7 @@ internal object LibrespotBridge {
         get() = loadResult.exceptionOrNull()?.let { "未能加载本机音频内核（${it.javaClass.simpleName}）" }
 
     @JvmStatic
-    external fun nativeInit(callbacks: LibrespotCallbacks)
+    external fun nativeInit(callbacks: LibrespotCallbacks, cacheDir: String)
 
     @JvmStatic
     external fun nativeConnectWithAccessToken(accessToken: String, deviceId: String): String

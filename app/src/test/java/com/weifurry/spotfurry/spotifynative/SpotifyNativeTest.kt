@@ -298,4 +298,62 @@ class SpotifyNativeTest {
         assertFalse(machine.snapshot.paired)
         assertEquals(1, backend.disconnectCount)
     }
+
+    @Test
+    fun unavailableEventSurfacesDiagnosticDetailVerbatim() {
+        val backend = FakeNativeBackend()
+        val machine = SpotifyNativeStateMachine(backend)
+        val diagnostic = "Spotify 拒发 AudioKey [cc=US type=premium]"
+
+        machine.playQueue(listOf(track1), 0)
+        val gen1 = backend.startedTracks.last().second
+        machine.onBackendTrackLoaded(gen1)
+        assertEquals(NativePlaybackPhase.LOADING, machine.snapshot.phase)
+
+        machine.onNativeEvent(
+            kind = "UNAVAILABLE",
+            trackUri = track1.uri,
+            title = "",
+            artist = "",
+            positionMs = 0L,
+            durationMs = 0L,
+            detail = diagnostic
+        )
+
+        assertEquals(NativePlaybackPhase.FAILED, machine.snapshot.phase)
+        assertEquals(diagnostic, machine.snapshot.detail)
+        assertFalse(machine.snapshot.active)
+        assertFalse(machine.snapshot.holdsWakeLock)
+        assertEquals(0L, machine.snapshot.positionMs)
+        assertEquals(1, backend.stopCount)
+        assertEquals(0, backend.disconnectCount)
+
+        // Stale native events after UNAVAILABLE must not overwrite the diagnostic detail.
+        machine.onNativeEvent("PLAYING", track1.uri, "", "", 1_500L, 0L, "")
+        assertEquals(NativePlaybackPhase.FAILED, machine.snapshot.phase)
+        assertEquals(diagnostic, machine.snapshot.detail)
+
+        // Also verify clean transition out of PLAYING.
+        machine.replayCurrent()
+        machine.onNativeEvent("PLAYING", track1.uri, "", "", 12_000L, 0L, "")
+        assertEquals(NativePlaybackPhase.PLAYING, machine.snapshot.phase)
+
+        machine.onNativeEvent(
+            kind = "UNAVAILABLE",
+            trackUri = track1.uri,
+            title = "",
+            artist = "",
+            positionMs = 12_000L,
+            durationMs = 0L,
+            detail = diagnostic
+        )
+
+        assertEquals(NativePlaybackPhase.FAILED, machine.snapshot.phase)
+        assertEquals(diagnostic, machine.snapshot.detail)
+        assertFalse(machine.snapshot.active)
+        assertFalse(machine.snapshot.holdsWakeLock)
+        assertEquals(0L, machine.snapshot.positionMs)
+        assertEquals(2, backend.stopCount)
+        assertEquals(0, backend.disconnectCount)
+    }
 }

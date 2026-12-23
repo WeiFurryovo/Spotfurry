@@ -35,6 +35,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.weifurry.spotfurry.audio.AudioOutputPolicy
 import com.weifurry.spotfurry.presentation.MainActivity
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -235,7 +236,8 @@ class SpotifyNativeAudioService : MediaSessionService() {
         credentialStore = LibrespotCredentialStore(this)
 
         if (LibrespotBridge.isAvailable) {
-            LibrespotBridge.nativeInit(nativeCallbacks)
+            val tempDirPath = File(cacheDir, "librespot_tmp").apply { mkdirs() }.absolutePath
+            LibrespotBridge.nativeInit(nativeCallbacks, tempDirPath)
         }
 
         val backend =

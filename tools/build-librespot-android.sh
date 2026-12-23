@@ -48,19 +48,22 @@ prepare_patched_librespot() {
   local cargo_home="${CARGO_HOME:-$HOME/.cargo}"
   local src_dir
   src_dir="$(find "$cargo_home/git/checkouts" -maxdepth 2 -type d -name '15e02e8' 2>/dev/null | head -n 1)"
-  if [[ -z "$src_dir" || ! -f "$src_dir/core/src/session.rs" ]]; then
+  if [[ -z "$src_dir" || ! -f "$src_dir/core/src/session.rs" || ! -f "$src_dir/core/src/config.rs" ]]; then
     echo "Error: Could not locate cached librespot rev 15e02e8 under $cargo_home/git/checkouts" >&2
     exit 1
   fi
 
   mkdir -p "$CRATE_DIR/target"
-  if [[ ! -f "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" ]] || ! grep -q "Spotfurry: skipping process::exit(1)" "$PATCHED_LIBRESPOT_DIR/core/src/session.rs"; then
+  if [[ ! -f "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" ]] \
+    || [[ ! -f "$PATCHED_LIBRESPOT_DIR/core/src/config.rs" ]] \
+    || ! grep -q "Spotfurry: skipping process::exit(1)" "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" \
+    || ! grep -q "Spotfurry: align Android with Desktop Linux Keymaster" "$PATCHED_LIBRESPOT_DIR/core/src/config.rs"; then
     rm -rf "$PATCHED_LIBRESPOT_DIR"
     mkdir -p "$PATCHED_LIBRESPOT_DIR"
     cp -R "$src_dir"/. "$PATCHED_LIBRESPOT_DIR"/
     rm -rf "$PATCHED_LIBRESPOT_DIR/.git"
 
-    python3 - "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" <<'PY'
+    python3 - "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" "$PATCHED_LIBRESPOT_DIR/core/src/config.rs" <<'PY'
 import sys
 from pathlib import Path
 
@@ -89,6 +92,14 @@ new = """    fn check_catalogue(attributes: &UserAttributes) {
 if old not in text:
     raise SystemExit("Expected check_catalogue exit(1) block not found in librespot session.rs")
 session_rs.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+config_rs = Path(sys.argv[2])
+config_text = config_rs.read_text(encoding="utf-8")
+old_os = 'pub const OS: &str = std::env::consts::OS;'
+new_os = 'pub const OS: &str = "linux"; // Spotfurry: align Android with Desktop Linux Keymaster client_token & login5'
+if old_os not in config_text:
+    raise SystemExit("Expected pub const OS line not found in librespot config.rs")
+config_rs.write_text(config_text.replace(old_os, new_os, 1), encoding="utf-8")
 PY
   fi
 }
