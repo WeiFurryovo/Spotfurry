@@ -34,9 +34,9 @@ use tokio::{runtime::Runtime, task::JoinHandle};
 const KEYMASTER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const SAMPLE_RATE_HZ: i32 = 44_100;
 const CHANNELS: i32 = 2;
-const DIAG_LOG_CAPACITY: usize = 24;
+const DIAG_LOG_CAPACITY: usize = 48;
 const DIAG_LINE_MAX_CHARS: usize = 160;
-const UNAVAILABLE_DETAIL_MAX_CHARS: usize = 180;
+const UNAVAILABLE_DETAIL_MAX_CHARS: usize = 220;
 
 struct ActiveEngine {
     session: Session,
@@ -48,13 +48,20 @@ struct SpotfurryLogger {
     inner: android_logger::AndroidLogger,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiagLogEntry {
+    epoch: u64,
+    level: log::Level,
+    line: String,
+}
+
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static LOGGER: OnceLock<SpotfurryLogger> = OnceLock::new();
 static CALLBACK: Mutex<Option<GlobalRef>> = Mutex::new(None);
 static ENGINE: Mutex<Option<ActiveEngine>> = Mutex::new(None);
 static CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-static DIAG_LOGS: Mutex<VecDeque<(u64, String)>> = Mutex::new(VecDeque::new());
+static DIAG_LOGS: Mutex<VecDeque<DiagLogEntry>> = Mutex::new(VecDeque::new());
 static LOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -85,16 +92,38 @@ fn short_log_target(target: &str) -> &str {
         .unwrap_or(target)
 }
 
-fn push_diag_log(epoch: u64, line: String) {
-    if line.is_empty() {
+fn should_capture_diag_target(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    lower.starts_with("librespot") || lower.starts_with("spotfurry")
+}
+
+fn capture_diag_record(
+    logs: &mut VecDeque<DiagLogEntry>,
+    epoch: u64,
+    record: &log::Record<'_>,
+) {
+    if record.level() > log::Level::Warn || !should_capture_diag_target(record.target()) {
         return;
     }
-    if let Ok(mut guard) = DIAG_LOGS.try_lock() {
-        while guard.len() >= DIAG_LOG_CAPACITY {
-            guard.pop_front();
-        }
-        guard.push_back((epoch, line));
+    let target = short_log_target(record.target());
+    let raw = if target.is_empty() {
+        format!("{}", record.args())
+    } else {
+        format!("{target}: {}", record.args())
+    };
+    let normalized = normalize_single_line(&raw);
+    if normalized.is_empty() {
+        return;
     }
+    let truncated = truncate_chars(&normalized, DIAG_LINE_MAX_CHARS);
+    while logs.len() >= DIAG_LOG_CAPACITY {
+        logs.pop_front();
+    }
+    logs.push_back(DiagLogEntry {
+        epoch,
+        level: record.level(),
+        line: truncated,
+    });
 }
 
 impl log::Log for SpotfurryLogger {
@@ -104,16 +133,10 @@ impl log::Log for SpotfurryLogger {
 
     fn log(&self, record: &log::Record<'_>) {
         self.inner.log(record);
-        if record.level() <= log::Level::Warn {
-            let target = short_log_target(record.target());
-            let raw = if target.is_empty() {
-                format!("{}", record.args())
-            } else {
-                format!("{target}: {}", record.args())
-            };
-            let normalized = normalize_single_line(&raw);
-            let truncated = truncate_chars(&normalized, DIAG_LINE_MAX_CHARS);
-            push_diag_log(LOAD_EPOCH.load(Ordering::Relaxed), truncated);
+        if record.level() <= log::Level::Warn && should_capture_diag_target(record.target()) {
+            if let Ok(mut guard) = DIAG_LOGS.try_lock() {
+                capture_diag_record(&mut guard, LOAD_EPOCH.load(Ordering::Relaxed), record);
+            }
         }
     }
 
@@ -139,20 +162,40 @@ fn is_generic_skip_line(line: &str) -> bool {
     line.to_ascii_lowercase().contains("skipping to next track")
 }
 
+fn is_audio_key_line(line: &str) -> bool {
+    line.to_ascii_lowercase().starts_with("audio_key:")
+}
+
+fn contains_isolated_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 fn select_diag_entries<'a>(
-    logs: impl IntoIterator<Item = &'a (u64, String)>,
+    logs: impl IntoIterator<Item = &'a DiagLogEntry>,
     epoch: u64,
-) -> Vec<String> {
+) -> Vec<DiagLogEntry> {
     let mut current_epoch = Vec::new();
     let mut fallback = Vec::new();
-    for (entry_epoch, line) in logs {
-        if is_generic_skip_line(line) {
+    for entry in logs {
+        if is_generic_skip_line(&entry.line) {
             continue;
         }
-        if *entry_epoch == epoch {
-            current_epoch.push(line.clone());
+        if entry.epoch == epoch {
+            current_epoch.push(entry.clone());
         }
-        fallback.push(line.clone());
+        fallback.push(entry.clone());
     }
     if !current_epoch.is_empty() {
         current_epoch
@@ -162,7 +205,7 @@ fn select_diag_entries<'a>(
     }
 }
 
-fn collect_recent_diag_logs(epoch: u64) -> Vec<String> {
+fn collect_recent_diag_logs(epoch: u64) -> Vec<DiagLogEntry> {
     DIAG_LOGS
         .lock()
         .ok()
@@ -170,63 +213,164 @@ fn collect_recent_diag_logs(epoch: u64) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn classify_unavailable_cause(entries: &[String]) -> Option<(&'static str, &str)> {
-    let checks: &[(&[&str], &'static str)] = &[
-        (
-            &["error audio key", "unable to load key", "audio key"],
-            "Spotify 拒发 AudioKey（服务端限制）",
-        ),
-        (
-            &["permissiondenied", "permission denied", "eacces"],
-            "缓存目录无写权限",
-        ),
-        (
-            &[
-                "notwhitelisted",
-                "blacklisted",
-                "embargo",
-                "track is unavailable",
-            ],
-            "曲目在当前地区受限",
-        ),
-        (
-            &[
-                "bad_request",
-                "login5",
-                "login request",
-                "invalid_credentials",
-                "hash cash",
-                "client token",
-                "login",
-            ],
-            "Spotify login5 鉴权失败",
-        ),
-    ];
+fn find_best_matching_entry<'a, F>(
+    entries: &'a [DiagLogEntry],
+    predicate: F,
+) -> Option<&'a DiagLogEntry>
+where
+    F: Fn(&str) -> bool,
+{
+    let matches = |entry: &&DiagLogEntry| predicate(&entry.line.to_ascii_lowercase());
 
-    for (patterns, label) in checks {
-        for pattern in *patterns {
-            if let Some(matched) = entries
+    entries
+        .iter()
+        .rev()
+        .find(|e| e.level == log::Level::Error && is_audio_key_line(&e.line) && matches(e))
+        .or_else(|| {
+            entries
                 .iter()
                 .rev()
-                .find(|line| line.to_ascii_lowercase().contains(pattern))
-            {
-                return Some((*label, matched.as_str()));
-            }
-        }
+                .find(|e| e.level == log::Level::Error && matches(e))
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .rev()
+                .find(|e| is_audio_key_line(&e.line) && matches(e))
+        })
+        .or_else(|| entries.iter().rev().find(matches))
+}
+
+fn select_fallback_entry(entries: &[DiagLogEntry]) -> Option<&DiagLogEntry> {
+    entries
+        .iter()
+        .rev()
+        .find(|e| e.level == log::Level::Error && is_audio_key_line(&e.line))
+        .or_else(|| entries.iter().rev().find(|e| e.level == log::Level::Error))
+        .or_else(|| entries.last())
+}
+
+fn classify_unavailable_cause(entries: &[DiagLogEntry]) -> Option<(&'static str, &str)> {
+    if let Some(matched) =
+        find_best_matching_entry(entries, |lower| lower.contains("error audio key 0 1"))
+    {
+        return Some((
+            "Spotify 服务端已对该账号关闭旧版 AudioKey (0 1)，librespot 无法解密",
+            matched.line.as_str(),
+        ));
     }
+
+    if let Some(matched) =
+        find_best_matching_entry(entries, |lower| lower.contains("error audio key 0 2"))
+    {
+        return Some((
+            "Spotify AudioKey 请求限流 (0 2)，请稍后重试",
+            matched.line.as_str(),
+        ));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("audio key response timeout")
+            || ((lower.contains("audio key") || lower.contains("unable to load key"))
+                && (lower.contains("timeout") || lower.contains("timed out")))
+    }) {
+        return Some((
+            "Spotify AudioKey 请求超时，请检查网络",
+            matched.line.as_str(),
+        ));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("error audio key")
+            || lower.contains("audio key unavailable")
+            || lower.contains("unable to load key")
+            || lower.contains("audio key")
+    }) {
+        return Some(("Spotify 拒发 AudioKey", matched.line.as_str()));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("permissiondenied")
+            || lower.contains("permission denied")
+            || lower.contains("eacces")
+    }) {
+        return Some(("缓存目录无写权限", matched.line.as_str()));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("notwhitelisted")
+            || lower.contains("not whitelisted")
+            || lower.contains("blacklisted")
+            || lower.contains("embargo")
+            || lower.contains("track is unavailable")
+    }) {
+        return Some(("曲目在当前地区受限", matched.line.as_str()));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("bad_request")
+            || lower.contains("login5")
+            || lower.contains("login request")
+            || lower.contains("invalid_credentials")
+            || lower.contains("hash cash")
+            || lower.contains("client token")
+            || lower.contains("client_token")
+            || lower.contains("login")
+    }) {
+        return Some(("Spotify login5 鉴权失败", matched.line.as_str()));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        contains_isolated_token(lower, "429")
+            || lower.contains("too many requests")
+            || lower.contains("rate limit")
+    }) {
+        return Some((
+            "Spotify 请求过于频繁 (429)，请稍后重试",
+            matched.line.as_str(),
+        ));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        contains_isolated_token(lower, "403") || lower.contains("forbidden")
+    }) {
+        return Some(("Spotify 拒绝访问 (403)", matched.line.as_str()));
+    }
+
+    if let Some(matched) = find_best_matching_entry(entries, |lower| {
+        lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("deadline exceeded")
+    }) {
+        return Some((
+            "Spotify 网络请求超时，请检查网络",
+            matched.line.as_str(),
+        ));
+    }
+
     None
 }
 
 fn format_unavailable_detail(
-    entries: &[String],
+    entries: &[DiagLogEntry],
     country: &str,
     account_type: Option<&str>,
 ) -> String {
-    let filtered: Vec<String> = entries
+    let filtered: Vec<DiagLogEntry> = entries
         .iter()
-        .filter(|line| !is_generic_skip_line(line))
-        .map(|line| normalize_single_line(line))
-        .filter(|line| !line.is_empty())
+        .filter(|entry| !is_generic_skip_line(&entry.line))
+        .filter_map(|entry| {
+            let normalized = normalize_single_line(&entry.line);
+            if normalized.is_empty() {
+                None
+            } else {
+                Some(DiagLogEntry {
+                    epoch: entry.epoch,
+                    level: entry.level,
+                    line: normalized,
+                })
+            }
+        })
         .collect();
 
     let cc = {
@@ -246,8 +390,8 @@ fn format_unavailable_detail(
     let (prefix, snippet): (&str, Option<&str>) =
         if let Some((label, matched)) = classify_unavailable_cause(&filtered) {
             (label, Some(matched))
-        } else if let Some(last) = filtered.last() {
-            ("当前曲目在账号下暂不可播放", Some(last.as_str()))
+        } else if let Some(fallback) = select_fallback_entry(&filtered) {
+            ("当前曲目在账号下暂不可播放", Some(fallback.line.as_str()))
         } else {
             ("当前曲目在账号下暂不可播放", None)
         };
@@ -1046,28 +1190,176 @@ mod tests {
         );
     }
 
+    fn diag_entry(epoch: u64, level: log::Level, line: &str) -> DiagLogEntry {
+        DiagLogEntry {
+            epoch,
+            level,
+            line: line.to_string(),
+        }
+    }
+
     #[test]
-    fn format_unavailable_detail_classifies_known_causes_and_bounds_length() {
-        let audio_key_detail = format_unavailable_detail(
+    fn symphonia_warn_flood_does_not_evict_audio_key_error() {
+        let mut logs = VecDeque::new();
+        let epoch = 7;
+
+        let audio_key_record = log::Record::builder()
+            .level(log::Level::Error)
+            .target("librespot_core::audio_key")
+            .args(format_args!("error audio key 0 1"))
+            .build();
+        capture_diag_record(&mut logs, epoch, &audio_key_record);
+
+        let load_key_warn = log::Record::builder()
+            .level(log::Level::Warn)
+            .target("librespot_playback::player")
+            .args(format_args!(
+                "Unable to load key, continuing without decryption: audio key error"
+            ))
+            .build();
+        capture_diag_record(&mut logs, epoch, &load_key_warn);
+
+        for i in 0..500 {
+            let offset = i * 5178;
+            capture_diag_record(
+                &mut logs,
+                epoch,
+                &log::Record::builder()
+                    .level(log::Level::Warn)
+                    .target("symphonia_bundle_mp3::demuxer")
+                    .args(format_args!("skipping junk at {offset} bytes"))
+                    .build(),
+            );
+        }
+
+        let player_eof_record = log::Record::builder()
+            .level(log::Level::Error)
+            .target("librespot_playback::player")
+            .args(format_args!(
+                "Unable to read audio file: Symphonia Decoder Error: end of stream"
+            ))
+            .build();
+        capture_diag_record(&mut logs, epoch, &player_eof_record);
+
+        let skip_record = log::Record::builder()
+            .level(log::Level::Warn)
+            .target("librespot_playback::player")
+            .args(format_args!("Skipping to next track, unable to load track"))
+            .build();
+        capture_diag_record(&mut logs, epoch, &skip_record);
+
+        assert_eq!(logs.len(), 4);
+        assert!(logs.iter().all(|e| !e.line.contains("demuxer")));
+        assert!(logs
+            .iter()
+            .any(|e| e.line == "audio_key: error audio key 0 1"));
+
+        let selected = select_diag_entries(logs.iter(), epoch);
+        let detail = format_unavailable_detail(&selected, "NG", Some("premium"));
+        assert!(detail.starts_with(
+            "Spotify 服务端已对该账号关闭旧版 AudioKey (0 1)，librespot 无法解密: "
+        ));
+        assert!(detail.contains("audio_key: error audio key 0 1"));
+        assert!(!detail.contains("Symphonia"));
+        assert!(detail.ends_with("[cc=NG type=premium]"));
+        assert!(detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+    }
+
+    #[test]
+    fn format_unavailable_detail_distinguishes_audio_key_causes() {
+        let code_1_detail = format_unavailable_detail(
             &[
-                "audio_key: error audio key 0 1".to_string(),
-                "player: Unable to load key, continuing without decryption: timeout".to_string(),
-                "player: Unable to read audio file: end of stream".to_string(),
-                "player: Skipping to next track, unable to load track".to_string(),
+                diag_entry(1, log::Level::Error, "audio_key: error audio key 0 1"),
+                diag_entry(
+                    1,
+                    log::Level::Warn,
+                    "player: Unable to load key, continuing without decryption: timeout",
+                ),
+                diag_entry(
+                    1,
+                    log::Level::Error,
+                    "player: Unable to read audio file: end of stream",
+                ),
+                diag_entry(
+                    1,
+                    log::Level::Warn,
+                    "player: Skipping to next track, unable to load track",
+                ),
             ],
             "US",
             Some("premium"),
         );
-        assert!(audio_key_detail.starts_with("Spotify 拒发 AudioKey（服务端限制）: "));
-        assert!(audio_key_detail.contains("error audio key 0 1"));
-        assert!(audio_key_detail.ends_with("[cc=US type=premium]"));
-        assert!(audio_key_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+        assert!(code_1_detail.starts_with(
+            "Spotify 服务端已对该账号关闭旧版 AudioKey (0 1)，librespot 无法解密: "
+        ));
+        assert!(code_1_detail.contains("audio_key: error audio key 0 1"));
+        assert!(code_1_detail.ends_with("[cc=US type=premium]"));
+        assert!(code_1_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
 
-        let perm_detail = format_unavailable_detail(
+        let code_2_detail = format_unavailable_detail(
             &[
-                "player: Unable to load encrypted file: Os { code: 13, kind: PermissionDenied }"
-                    .to_string(),
+                diag_entry(2, log::Level::Error, "audio_key: error audio key 0 2"),
+                diag_entry(
+                    2,
+                    log::Level::Warn,
+                    "audio_key: Audio key rate-limited (0 2), retrying once after 600ms",
+                ),
+                diag_entry(2, log::Level::Error, "audio_key: error audio key 0 2"),
+                diag_entry(
+                    2,
+                    log::Level::Error,
+                    "player: Audio key unavailable for encrypted track: audio key error",
+                ),
             ],
+            "JP",
+            Some("premium"),
+        );
+        assert!(code_2_detail.starts_with("Spotify AudioKey 请求限流 (0 2)，请稍后重试: "));
+        assert!(code_2_detail.contains("audio_key: error audio key 0 2"));
+        assert!(!code_2_detail.contains("retrying once"));
+        assert!(code_2_detail.ends_with("[cc=JP type=premium]"));
+        assert!(code_2_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+
+        let timeout_detail = format_unavailable_detail(
+            &[
+                diag_entry(3, log::Level::Error, "audio_key: Audio key response timeout"),
+                diag_entry(
+                    3,
+                    log::Level::Error,
+                    "player: Audio key unavailable for encrypted track: audio key response timeout",
+                ),
+            ],
+            "DE",
+            Some("premium"),
+        );
+        assert!(timeout_detail.starts_with("Spotify AudioKey 请求超时，请检查网络: "));
+        assert!(timeout_detail.contains("audio_key: Audio key response timeout"));
+        assert!(timeout_detail.ends_with("[cc=DE type=premium]"));
+        assert!(timeout_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+
+        let unavailable_detail = format_unavailable_detail(
+            &[diag_entry(
+                4,
+                log::Level::Error,
+                "player: Audio key unavailable for encrypted track: other end of channel disconnected",
+            )],
+            "NG",
+            Some("premium"),
+        );
+        assert!(unavailable_detail.starts_with("Spotify 拒发 AudioKey: "));
+        assert!(unavailable_detail.contains("Audio key unavailable for encrypted track"));
+        assert!(unavailable_detail.ends_with("[cc=NG type=premium]"));
+        assert!(unavailable_detail.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
+    }
+
+    #[test]
+    fn format_unavailable_detail_classifies_known_causes_and_bounds_length() {
+        let perm_detail = format_unavailable_detail(
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "player: Unable to load encrypted file: Os { code: 13, kind: PermissionDenied }",
+            )],
             "JP",
             Some("premium"),
         );
@@ -1075,7 +1367,11 @@ mod tests {
         assert!(perm_detail.ends_with("[cc=JP type=premium]"));
 
         let region_detail = format_unavailable_detail(
-            &["player: Track is unavailable: NotWhitelisted".to_string()],
+            &[diag_entry(
+                1,
+                log::Level::Warn,
+                "player: Track is unavailable: NotWhitelisted",
+            )],
             "",
             None,
         );
@@ -1083,21 +1379,86 @@ mod tests {
         assert!(region_detail.ends_with("[cc=empty type=none]"));
 
         let login5_bad_req = format_unavailable_detail(
-            &["login5: Login request was denied: BAD_REQUEST".to_string()],
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "login5: Login request was denied: BAD_REQUEST",
+            )],
             "US",
             Some("premium"),
         );
         assert!(login5_bad_req.starts_with("Spotify login5 鉴权失败: "));
 
-        let login5_generic = format_unavailable_detail(
-            &["spclient: Login failed with FaultyRequest".to_string()],
+        let client_token_err = format_unavailable_detail(
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "spclient: Failed to fetch client token",
+            )],
             "SG",
             Some("premium"),
         );
-        assert!(login5_generic.starts_with("Spotify login5 鉴权失败: "));
+        assert!(client_token_err.starts_with("Spotify login5 鉴权失败: "));
 
-        let long_raw = format!("player: Unable to load audio item: {}", "很长错误信息x".repeat(40));
-        let bounded = format_unavailable_detail(&[long_raw], "US", Some("premium"));
+        let rate_limit_429 = format_unavailable_detail(
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "fetch: CDN returned HTTP 429 Too Many Requests",
+            )],
+            "US",
+            Some("premium"),
+        );
+        assert!(rate_limit_429.starts_with("Spotify 请求过于频繁 (429)，请稍后重试: "));
+
+        let forbidden_403 = format_unavailable_detail(
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "fetch: CDN returned status 403",
+            )],
+            "US",
+            Some("premium"),
+        );
+        assert!(forbidden_403.starts_with("Spotify 拒绝访问 (403): "));
+
+        let net_timeout = format_unavailable_detail(
+            &[diag_entry(
+                1,
+                log::Level::Error,
+                "fetch: wait timeout exceeded while reading chunk",
+            )],
+            "US",
+            Some("premium"),
+        );
+        assert!(net_timeout.starts_with("Spotify 网络请求超时，请检查网络: "));
+
+        // Numbers containing 403/429 inside larger digits must not false-match, and fallback
+        // must prefer ERROR over trailing WARN.
+        let fallback_error_over_warn = format_unavailable_detail(
+            &[
+                diag_entry(1, log::Level::Error, "fetch: unexpected chunk size 4032"),
+                diag_entry(
+                    1,
+                    log::Level::Warn,
+                    "player: Unable to get normalisation data, continuing with defaults.",
+                ),
+            ],
+            "US",
+            Some("premium"),
+        );
+        assert!(fallback_error_over_warn.starts_with("当前曲目在账号下暂不可播放: "));
+        assert!(fallback_error_over_warn.contains("unexpected chunk size 4032"));
+
+        let long_raw = format!(
+            "player: Unable to load audio item: {}",
+            "很长错误信息x".repeat(40)
+        );
+        let bounded = format_unavailable_detail(
+            &[diag_entry(1, log::Level::Error, &long_raw)],
+            "US",
+            Some("premium"),
+        );
         assert!(bounded.chars().count() <= UNAVAILABLE_DETAIL_MAX_CHARS);
         assert!(bounded.ends_with("[cc=US type=premium]"));
 
@@ -1108,10 +1469,14 @@ mod tests {
     #[test]
     fn select_diag_entries_prefers_current_epoch_and_falls_back_to_latest_two() {
         let logs = vec![
-            (1, "spclient: first old warning".to_string()),
-            (2, "audio_key: second old error".to_string()),
-            (3, "fetch: third old error".to_string()),
-            (4, "player: Skipping to next track, unable to load track".to_string()),
+            diag_entry(1, log::Level::Warn, "spclient: first old warning"),
+            diag_entry(2, log::Level::Error, "audio_key: second old error"),
+            diag_entry(3, log::Level::Error, "fetch: third old error"),
+            diag_entry(
+                4,
+                log::Level::Warn,
+                "player: Skipping to next track, unable to load track",
+            ),
         ];
 
         // Epoch 4 only has the generic skip line -> fall back to latest 2 non-skip entries.
@@ -1119,18 +1484,29 @@ mod tests {
         assert_eq!(
             fallback,
             vec![
-                "audio_key: second old error".to_string(),
-                "fetch: third old error".to_string(),
+                diag_entry(2, log::Level::Error, "audio_key: second old error"),
+                diag_entry(3, log::Level::Error, "fetch: third old error"),
             ]
         );
 
         // Epoch 2 has a direct match -> return only epoch 2 entries.
         let matched = select_diag_entries(logs.iter(), 2);
-        assert_eq!(matched, vec!["audio_key: second old error".to_string()]);
+        assert_eq!(
+            matched,
+            vec![diag_entry(
+                2,
+                log::Level::Error,
+                "audio_key: second old error"
+            )]
+        );
     }
 
     #[test]
     fn short_log_target_and_truncate_chars_handle_utf8_safely() {
+        assert!(should_capture_diag_target("librespot_core::audio_key"));
+        assert!(should_capture_diag_target("spotfurry_librespot"));
+        assert!(!should_capture_diag_target("symphonia_bundle_mp3::demuxer"));
+        assert!(!should_capture_diag_target("hyper_util::client"));
         assert_eq!(short_log_target("librespot_core::audio_key"), "audio_key");
         assert_eq!(short_log_target("spotfurry_librespot"), "spotfurry_librespot");
         assert_eq!(truncate_chars("你好世界abc", 4), "你好世…");
