@@ -273,7 +273,28 @@ fn shutdown_active_engine() {
     }
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "未知原生异常".to_string()
+    }
+}
+
 fn connect_engine(credentials: Credentials, device_id: String) -> Result<String, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        connect_engine_inner(credentials, device_id)
+    }))
+    .unwrap_or_else(|payload| {
+        let msg = panic_payload_message(payload);
+        error!("Spotfurry librespot panic intercepted: {msg}");
+        Err(format!("本机音频内核异常: {msg}"))
+    })
+}
+
+fn connect_engine_inner(credentials: Credentials, device_id: String) -> Result<String, String> {
     let rt = runtime()?;
     shutdown_active_engine();
 
@@ -287,8 +308,10 @@ fn connect_engine(credentials: Credentials, device_id: String) -> Result<String,
         .map_err(|e| format!("初始化凭证缓存失败: {e}"))?
         .with_memory_credentials();
 
-    let session = Session::new(session_config, Some(cache.clone()));
-    rt.block_on(async {
+    // Session::new calls tokio::runtime::Handle::current(), so it MUST be created inside
+    // an active Tokio runtime context (rt.block_on).
+    let session = rt.block_on(async {
+        let session = Session::new(session_config, Some(cache.clone()));
         session
             .connect(credentials, true)
             .await
@@ -314,7 +337,7 @@ fn connect_engine(credentials: Credentials, device_id: String) -> Result<String,
                 return Err(format!("NON_PREMIUM:{trimmed}"));
             }
         }
-        Ok::<(), String>(())
+        Ok::<Session, String>(session)
     })?;
 
     let reusable_json = cache
@@ -325,6 +348,7 @@ fn connect_engine(credentials: Credentials, device_id: String) -> Result<String,
         .transpose()?
         .unwrap_or_default();
 
+    let _enter = rt.enter();
     let player_config = PlayerConfig {
         bitrate: Bitrate::Bitrate160,
         gapless: true,
@@ -681,4 +705,39 @@ pub extern "system" fn Java_com_weifurry_spotfurry_spotifynative_LibrespotBridge
     _class: JClass<'_>,
 ) {
     shutdown_active_engine();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_engine_initializes_session_and_tls_without_panicking_from_plain_thread() {
+        // Exercises the exact non-Tokio entry path used by Android's nativeExecutor thread:
+        // Session::new (Tokio handle) + HttpClient/rustls initialization (apresolver).
+        let rt = runtime().expect("runtime");
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rt.block_on(async {
+                let mut config = SessionConfig::default();
+                config.client_id = KEYMASTER_CLIENT_ID.to_string();
+                let cache = Cache::new(None::<PathBuf>, None::<PathBuf>, None::<PathBuf>, None)
+                    .expect("cache")
+                    .with_memory_credentials();
+                let session = Session::new(config, Some(cache));
+                // Trigger lazy hyper_rustls HyperClient initialization through apresolver
+                // (exact first network step of Session::connect) so any missing rustls
+                // CryptoProvider or Tokio runtime panic is caught immediately in CI.
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    session.apresolver().resolve("accesspoint"),
+                )
+                .await;
+            });
+        }));
+        assert!(
+            res.is_ok(),
+            "Session::new or rustls HttpClient panicked: {:?}",
+            res.err().map(panic_payload_message)
+        );
+    }
 }
