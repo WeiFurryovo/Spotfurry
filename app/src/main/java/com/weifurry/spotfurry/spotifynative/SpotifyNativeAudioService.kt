@@ -680,20 +680,7 @@ class SpotifyNativeAudioService : MediaSessionService() {
         }
     }
 
-    private fun sanitizeNativeError(raw: String?): String {
-        val text = raw?.trim().orEmpty()
-        return when {
-            text.isEmpty() -> "本机 Spotify 播放失败，请稍后重试"
-            text.contains("BadCredentials", ignoreCase = true) ||
-                text.contains("PremiumAccountRequired", ignoreCase = true) ->
-                "账号认证失败或需要 Spotify Premium 订阅"
-            text.contains("dns", ignoreCase = true) ||
-                text.contains("connect", ignoreCase = true) ||
-                text.contains("timeout", ignoreCase = true) ->
-                "连接 Spotify 服务器超时，请检查手表网络"
-            else -> text.take(120)
-        }
-    }
+    private fun sanitizeNativeError(raw: String?): String = formatNativeLibrespotError(raw)
 
     private class NativeSessionPlayer(
         private val machine: SpotifyNativeStateMachine
@@ -878,5 +865,24 @@ class SpotifyNativeAudioService : MediaSessionService() {
                 detail = getString(EXTRA_DETAIL).orEmpty()
             )
         }
+    }
+}
+
+internal fun formatNativeLibrespotError(raw: String?): String {
+    val text = raw?.trim().orEmpty()
+    if (text.startsWith("NON_PREMIUM:")) {
+        val accountType = text.removePrefix("NON_PREMIUM:").trim().ifBlank { "free" }
+        return "当前账号为免费账号（$accountType），librespot 仅支持 Spotify Premium，已安全拦截避免闪退。"
+    }
+    return when {
+        text.isEmpty() -> "本机 Spotify 播放失败，请稍后重试"
+        text.contains("BadCredentials", ignoreCase = true) ||
+            text.contains("PremiumAccountRequired", ignoreCase = true) ->
+            "账号认证失败或需要 Spotify Premium 订阅"
+        text.contains("dns", ignoreCase = true) ||
+            text.contains("connect", ignoreCase = true) ||
+            text.contains("timeout", ignoreCase = true) ->
+            "连接 Spotify 服务器超时，请检查手表网络"
+        else -> text.take(120)
     }
 }

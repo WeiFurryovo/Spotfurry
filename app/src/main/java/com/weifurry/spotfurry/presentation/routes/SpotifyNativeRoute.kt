@@ -52,7 +52,6 @@ import com.weifurry.spotfurry.audio.formatMillisClock
 import com.weifurry.spotfurry.presentation.components.ActionRowButton
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
 import com.weifurry.spotfurry.presentation.components.TrackCard
-import com.weifurry.spotfurry.spotifynative.AccountProductCheck
 import com.weifurry.spotfurry.spotifynative.DevicePollOutcome
 import com.weifurry.spotfurry.spotifynative.LibrespotBridge
 import com.weifurry.spotfurry.spotifynative.NativePlaybackPhase
@@ -299,7 +298,8 @@ internal fun SpotifyNativeRoute(
         }
     }
 
-    // Verify account subscription and connect librespot in a dedicated non-self-canceling effect.
+    // Connect librespot directly via Spotify AP (which validates account type via ProductInfo
+    // without touching the globally rate-limited Keymaster /v1/me Web API endpoint).
     val pendingToken = authorizedToken
     LaunchedEffect(controller, pendingToken) {
         val activeController = controller ?: return@LaunchedEffect
@@ -310,30 +310,7 @@ internal fun SpotifyNativeRoute(
         }
 
         pairingWithCore = true
-        authStatus = "已拿到授权，正在校验账号订阅类型…"
-        try {
-            when (val check = deviceAuthClient.checkAccountProduct(token)) {
-                is AccountProductCheck.NonPremium -> {
-                    pairingWithCore = false
-                    authorizedToken = null
-                    authStatus =
-                        "当前账号为免费账号（${check.product}），librespot 仅支持 Spotify Premium，已安全拦截避免闪退。"
-                    return@LaunchedEffect
-                }
-                is AccountProductCheck.Failed -> {
-                    pairingWithCore = false
-                    authorizedToken = null
-                    authStatus = check.message
-                    return@LaunchedEffect
-                }
-                AccountProductCheck.Premium -> {
-                    authStatus = "已确认 Premium，正在连接 Spotify 保存本机凭证…"
-                }
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            pairingWithCore = false
-            throw e
-        }
+        authStatus = "已拿到授权，正在直连 Spotify 校验并保存凭证…"
 
         val pairArgs =
             Bundle().apply {

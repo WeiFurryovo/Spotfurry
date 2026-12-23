@@ -31,6 +31,74 @@ if [[ ! -d "$TOOLCHAIN" ]]; then
 fi
 
 ABIS="${1:-armeabi-v7a,arm64-v8a}"
+PATCHED_LIBRESPOT_DIR="$CRATE_DIR/target/patched-librespot"
+CARGO_LOCK_BACKUP=""
+
+restore_cargo_lock() {
+  if [[ -n "$CARGO_LOCK_BACKUP" && -f "$CARGO_LOCK_BACKUP" ]]; then
+    cp "$CARGO_LOCK_BACKUP" "$CRATE_DIR/Cargo.lock"
+    rm -f "$CARGO_LOCK_BACKUP"
+  fi
+}
+trap restore_cargo_lock EXIT
+
+prepare_patched_librespot() {
+  cargo fetch --manifest-path "$CRATE_DIR/Cargo.toml"
+
+  local cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  local src_dir
+  src_dir="$(find "$cargo_home/git/checkouts" -maxdepth 2 -type d -name '15e02e8' 2>/dev/null | head -n 1)"
+  if [[ -z "$src_dir" || ! -f "$src_dir/core/src/session.rs" ]]; then
+    echo "Error: Could not locate cached librespot rev 15e02e8 under $cargo_home/git/checkouts" >&2
+    exit 1
+  fi
+
+  mkdir -p "$CRATE_DIR/target"
+  if [[ ! -f "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" ]] || ! grep -q "Spotfurry: skipping process::exit(1)" "$PATCHED_LIBRESPOT_DIR/core/src/session.rs"; then
+    rm -rf "$PATCHED_LIBRESPOT_DIR"
+    mkdir -p "$PATCHED_LIBRESPOT_DIR"
+    cp -R "$src_dir"/. "$PATCHED_LIBRESPOT_DIR"/
+    rm -rf "$PATCHED_LIBRESPOT_DIR/.git"
+
+    python3 - "$PATCHED_LIBRESPOT_DIR/core/src/session.rs" <<'PY'
+import sys
+from pathlib import Path
+
+session_rs = Path(sys.argv[1])
+text = session_rs.read_text(encoding="utf-8")
+old = """    fn check_catalogue(attributes: &UserAttributes) {
+        if let Some(account_type) = attributes.get("type") {
+            if account_type != "premium" {
+                error!("librespot does not support {account_type:?} accounts.");
+                info!("Please support Spotify and your artists and sign up for a premium account.");
+
+                // TODO: logout instead of exiting
+                exit(1);
+            }
+        }
+    }"""
+new = """    fn check_catalogue(attributes: &UserAttributes) {
+        if let Some(account_type) = attributes.get("type") {
+            if account_type != "premium" {
+                error!("librespot does not support {account_type:?} accounts.");
+                // Spotfurry: skipping process::exit(1) so Android UI rejects non-Premium cleanly.
+                warn!("Spotfurry: skipping process::exit(1) on {account_type:?} account.");
+            }
+        }
+    }"""
+if old not in text:
+    raise SystemExit("Expected check_catalogue exit(1) block not found in librespot session.rs")
+session_rs.write_text(text.replace(old, new, 1), encoding="utf-8")
+PY
+  fi
+}
+
+prepare_patched_librespot
+
+if [[ -f "$CRATE_DIR/Cargo.lock" ]]; then
+  CARGO_LOCK_BACKUP="$(mktemp)"
+  cp "$CRATE_DIR/Cargo.lock" "$CARGO_LOCK_BACKUP"
+fi
 
 build_abi() {
   local abi="$1"
@@ -69,7 +137,13 @@ build_abi() {
     "CARGO_TARGET_${upper_target}_LINKER=$cc" \
     "CARGO_TARGET_${upper_target}_AR=$ar" \
     "CARGO_TARGET_${upper_target}_RUSTFLAGS=$extra_rustflags" \
-    cargo build --manifest-path "$CRATE_DIR/Cargo.toml" --release --target "$target"
+    cargo build --manifest-path "$CRATE_DIR/Cargo.toml" \
+      --config "patch.\"https://github.com/librespot-org/librespot.git\".librespot-core.path=\"$PATCHED_LIBRESPOT_DIR/core\"" \
+      --config "patch.\"https://github.com/librespot-org/librespot.git\".librespot-protocol.path=\"$PATCHED_LIBRESPOT_DIR/protocol\"" \
+      --config "patch.\"https://github.com/librespot-org/librespot.git\".librespot-audio.path=\"$PATCHED_LIBRESPOT_DIR/audio\"" \
+      --config "patch.\"https://github.com/librespot-org/librespot.git\".librespot-metadata.path=\"$PATCHED_LIBRESPOT_DIR/metadata\"" \
+      --config "patch.\"https://github.com/librespot-org/librespot.git\".librespot-playback.path=\"$PATCHED_LIBRESPOT_DIR/playback\"" \
+      --release --target "$target"
 
   mkdir -p "$JNILIBS_DIR/$abi"
   cp "$CRATE_DIR/target/$target/release/libspotfurry_librespot.so" "$JNILIBS_DIR/$abi/libspotfurry_librespot.so"
