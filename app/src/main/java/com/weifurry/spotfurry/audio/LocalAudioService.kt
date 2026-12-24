@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -25,6 +26,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -35,6 +37,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.weifurry.spotfurry.R
 import com.weifurry.spotfurry.presentation.MainActivity
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Single-owner foreground playback service for offline watch audio samples.
@@ -45,19 +49,31 @@ import com.weifurry.spotfurry.presentation.MainActivity
 class LocalAudioService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var audioManager: AudioManager
+    private lateinit var power: PowerManager
+    private lateinit var renderers: TrialRenderers
+    private val diagnostics = TrialDiagnostics { lastReport.value = it }
+    private val checkRoute = Runnable {
+        if (exoPlayer?.isPlaying == true) renderers.sampleOutput()
+    }
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var engine: LocalTrialEngine? = null
     private var internalMutation = false
     private var pendingTimeout: Runnable? = null
-    private var noisyReceiverRegistered = false
+    private var playbackReceiverRegistered = false
     private var deviceCallbackRegistered = false
 
-    private val noisyReceiver =
+    private val playbackReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                    mainHandler.post { engine?.onOutputDisconnected() }
+                when (intent?.action) {
+                    AudioManager.ACTION_AUDIO_BECOMING_NOISY -> engine?.onOutputDisconnected()
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
+                        val player = exoPlayer ?: return
+                        if (engine?.snapshot?.phase == TrialPhase.PLAYING) {
+                            diagnostics.sample(player.currentPosition, power.isInteractive)
+                        }
+                    }
                 }
             }
         }
@@ -77,6 +93,15 @@ class LocalAudioService : MediaSessionService() {
         super.onCreate()
         audioManager = getSystemService(AudioManager::class.java)
 
+        power = getSystemService(PowerManager::class.java)
+        renderers = TrialRenderers(this, mainHandler) { type ->
+            if (exoPlayer?.isPlaying == true) {
+                diagnostics.onRoute(type)
+                if (!isPlayableMediaOutputType(type, AudioOutputPolicy.isHeadphonesOnly(this))) {
+                    engine?.onOutputDisconnected()
+                }
+            }
+        }
         val audioAttributes =
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -84,12 +109,17 @@ class LocalAudioService : MediaSessionService() {
                 .build()
 
         val player =
-            ExoPlayer.Builder(this)
+            ExoPlayer.Builder(this, renderers)
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build()
         exoPlayer = player
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                mainHandler.post(checkRoute)
+            }
+        })
 
         val backend =
             object : LocalTrialBackend {
@@ -136,6 +166,9 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun stopAndReleaseSession() {
+                    diagnostics.discontinuity(currentPositionMs())
+                    mainHandler.removeCallbacks(checkRoute)
+                    renderers.detach()
                     mutatePlayer {
                         player.playWhenReady = false
                         player.stop()
@@ -181,6 +214,12 @@ class LocalAudioService : MediaSessionService() {
 
         player.addListener(
             object : Player.Listener {
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                    if (!internalMutation) {
+                        diagnostics.discontinuity(oldPosition.positionMs, newPosition.positionMs)
+                    }
+                }
+
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (internalMutation) return
                     if (isPlaying) {
@@ -219,7 +258,7 @@ class LocalAudioService : MediaSessionService() {
                                 if (!internalMutation) coordinator.onExternalPause()
                             else -> Unit
                         }
-                    } else if (!internalMutation && player.playbackState == Player.STATE_READY) {
+                    } else if (!internalMutation && player.isPlaying) {
                         coordinator.onPlaybackReady(isPlaying = true)
                     }
                 }
@@ -320,11 +359,14 @@ class LocalAudioService : MediaSessionService() {
 
         ContextCompat.registerReceiver(
             this,
-            noisyReceiver,
-            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            playbackReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        noisyReceiverRegistered = true
+        playbackReceiverRegistered = true
 
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
         deviceCallbackRegistered = true
@@ -350,13 +392,15 @@ class LocalAudioService : MediaSessionService() {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
             deviceCallbackRegistered = false
         }
-        if (noisyReceiverRegistered) {
-            unregisterReceiver(noisyReceiver)
-            noisyReceiverRegistered = false
+        if (playbackReceiverRegistered) {
+            unregisterReceiver(playbackReceiver)
+            playbackReceiverRegistered = false
         }
 
         engine?.release()
         engine = null
+        mainHandler.removeCallbacks(checkRoute)
+        renderers.detach()
 
         mediaSession?.release()
         mediaSession = null
@@ -394,6 +438,17 @@ class LocalAudioService : MediaSessionService() {
     }
 
     private fun publishSnapshot(snapshot: TrialSnapshot) {
+        if (snapshot.phase == TrialPhase.PREPARING) {
+            // The engine publishes PREPARING before replacing the previous item.
+            diagnostics.discontinuity(exoPlayer?.currentPosition ?: 0L)
+            renderers.detach()
+        }
+        diagnostics.onSnapshot(snapshot, power.isInteractive)
+        mainHandler.removeCallbacks(checkRoute)
+        if (snapshot.phase == TrialPhase.PLAYING) {
+            // A resumed AudioTrack can be reused without another initialization callback.
+            mainHandler.postDelayed(checkRoute, 350L)
+        }
         mediaSession?.setSessionExtras(snapshot.toBundle())
     }
 
@@ -481,6 +536,8 @@ class LocalAudioService : MediaSessionService() {
     }
 
     internal companion object {
+        private val lastReport = MutableStateFlow<TrialReport?>(null)
+        val trialReport = lastReport.asStateFlow()
         private const val SESSION_ID = "spotfurry_local_audio_trial"
         private val SAMPLE_RAW_RESOURCES = listOf(R.raw.local_morning, R.raw.local_night)
 

@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -63,6 +64,7 @@ internal fun LocalAudioRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mainExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
 
+    val report by LocalAudioService.trialReport.collectAsStateWithLifecycle()
     var snapshot by remember { mutableStateOf(TrialSnapshot()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var connectionError by remember { mutableStateOf<String?>(null) }
@@ -73,6 +75,7 @@ internal fun LocalAudioRoute(
         extrasSnapshot: TrialSnapshot,
         activeController: MediaController
     ) {
+        if (controller !== activeController) return
         snapshot =
             if (extrasSnapshot.phase == TrialPhase.PLAYING && activeController.isPlaying) {
                 val duration = activeController.duration
@@ -106,6 +109,7 @@ internal fun LocalAudioRoute(
             )
         future.addListener(
             {
+                if (controller !== activeController) return@addListener
                 commandInFlight = false
                 try {
                     val result = future.get()
@@ -158,6 +162,7 @@ internal fun LocalAudioRoute(
                     override fun onDisconnected(controller: MediaController) {
                         if (boundController === controller) {
                             detachController()
+                            connectionError = "试听服务已断开"
                         }
                     }
                 }
@@ -196,11 +201,12 @@ internal fun LocalAudioRoute(
                                 Bundle.EMPTY
                             )
                         syncFuture.addListener(
-                            {
+                            sync@{
+                                if (boundController !== connected) return@sync
                                 try {
                                     val result = syncFuture.get()
                                     if (result.resultCode == SessionResult.RESULT_SUCCESS) {
-                                        result.extras.toTrialSnapshotOrNull()?.let { snapshot = it }
+                                        result.extras.toTrialSnapshotOrNull()?.let { applyAuthoritativeSnapshot(it, connected) }
                                     }
                                 } catch (_: Exception) {
                                     // Keep existing extras snapshot if sync fails transiently.
@@ -243,13 +249,15 @@ internal fun LocalAudioRoute(
         if (snapshot.phase != TrialPhase.PLAYING) return@LaunchedEffect
         while (true) {
             delay(POSITION_POLL_INTERVAL_MS)
+            if (controller !== activeController || snapshot.phase != TrialPhase.PLAYING) break
             val authoritative = activeController.sessionExtras.toTrialSnapshotOrNull()
             if (authoritative != null && authoritative.phase != TrialPhase.PLAYING) {
                 snapshot = authoritative
                 break
             }
-            if (snapshot.phase != TrialPhase.PLAYING || !activeController.isPlaying) {
-                break
+            if (!activeController.isPlaying) {
+                // Buffering can interrupt isPlaying without a change of trial phase.
+                continue
             }
             val duration = activeController.duration
             val safeDuration =
@@ -358,10 +366,20 @@ internal fun LocalAudioRoute(
                 }
             }
 
+            report?.let { result ->
+                item(key = "local-audio-report") {
+                    InfoBanner(
+                        title = if (result.phase == TrialPhase.HEADPHONES) "输出中断或不可用" else "最近一次试听",
+                        body = result.summary,
+                        badge = if (result.phase == TrialPhase.HEADPHONES) null else result.phase.label
+                    )
+                }
+            }
+
             item(key = "local-audio-note") {
                 InfoBanner(
                     title = "本地离线样音说明",
-                    body = "内置「晨光 / 夜航」样音（非 Spotify），支持手表扬声器或蓝牙耳机手动点击播放；可在「实验与工具」开启仅蓝牙耳机模式。",
+                    body = "内置样音，离线可用。熄屏几秒后亮屏查看进度变化。输出取自系统音频路由，是否出声请以实际听感为准。",
                     tone = BannerTone.NEUTRAL
                 )
             }

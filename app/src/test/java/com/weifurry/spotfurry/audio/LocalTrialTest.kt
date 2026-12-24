@@ -12,6 +12,8 @@ class LocalTrialTest {
         var durationMs: Long = 24_000L
         var resumeOutcome: ResumeOutcome = ResumeOutcome.PLAYING
 
+        var duringPrepare: () -> Unit = {}
+        var duringResume: () -> Unit = {}
         val preparedIndices = mutableListOf<Int>()
         var pauseCount = 0
         var resumeCount = 0
@@ -21,6 +23,7 @@ class LocalTrialTest {
 
         override fun prepareAndPlay(index: Int) {
             preparedIndices += index
+            duringPrepare()
         }
 
         override fun pause() {
@@ -29,6 +32,7 @@ class LocalTrialTest {
 
         override fun resume(): ResumeOutcome {
             resumeCount += 1
+            duringResume()
             return resumeOutcome
         }
 
@@ -347,5 +351,41 @@ class LocalTrialTest {
         assertTrue(isPlayableMediaOutputType(26, requireHeadphonesOnly = true)) // BLE_HEADSET
         assertFalse(isPlayableMediaOutputType(1, requireHeadphonesOnly = true)) // BUILTIN_EARPIECE
         assertFalse(isPlayableMediaOutputType(7, requireHeadphonesOnly = true)) // BLUETOOTH_SCO
+    }
+
+    @Test
+    fun synchronousCallbacksCannotOverwriteTerminalStateOrReturnStaleCommands() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        backend.duringPrepare = { engine.onPlaybackReady(true) }
+        assertEquals(TrialPhase.PLAYING, engine.dispatch(TrialCommand.START).phase)
+        engine.dispatch(TrialCommand.PAUSE)
+        backend.duringResume = { engine.onOutputDisconnected() }
+        assertEquals(TrialPhase.HEADPHONES, engine.dispatch(TrialCommand.RESUME).phase)
+        assertEquals(1, backend.releaseCount)
+        assertEquals(null, timer.scheduledToken)
+    }
+
+    @Test
+    fun repeatedSwitchesIgnoreLatePrepareTimersEvenAfterReady() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        engine.dispatch(TrialCommand.START)
+        engine.onPlaybackReady(true)
+        repeat(50) { i ->
+            engine.dispatch(TrialCommand.OTHER)
+            val token = requireNotNull(timer.scheduledToken)
+            engine.dispatch(TrialCommand.OTHER)
+            engine.onPlaybackReady(true)
+            engine.onTimeout(token)
+            assertEquals(TrialPhase.PLAYING, engine.snapshot.phase)
+            assertEquals((i + 1) % 2, engine.snapshot.index)
+        }
+        engine.onOutputDisconnected()
+        engine.onOutputDisconnected()
+        assertEquals(51, backend.preparedIndices.size)
+        assertEquals(1, backend.releaseCount)
     }
 }

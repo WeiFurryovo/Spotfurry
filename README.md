@@ -1,6 +1,6 @@
 # Spotfurry
 
-> **接手开发先读 [HANDOFF.md](HANDOFF.md)（2026-12-22）。** 本分支 `experiment/wear-local-audio` 是未完成的本地音频实验快照，仍缺 `LocalAudioRoute` 和 `LocalAudioService`，不能直接构建。需要可构建的 P0-04 请用 [review/wear-playback 的 65549b9](https://github.com/WeiFurryovo/Spotfurry/tree/65549b9abcbe5422b928a94197c49dfcaf11fae2)，不要从旧 `main` 开始。Spotify 手表本机全曲播放尚未实现。
+> **手表播放验证见 [HANDOFF.md](HANDOFF.md)。** `review/wear-playback-qa` 基于 `experiment/wear-widevine` 的 `a658e54`（Android Build #70），增加本地试听记录。手表独立播放 Spotify 全曲仍待实机确认。
 
 Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照抄手机端播放器，而是先做出一个适合圆形小屏的 `流媒体播放体验`。
 
@@ -20,7 +20,8 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 - 本地假数据与播放器状态模型，已经形成一个可交互的闭环
 - Apple Music 实验页，可检测本地 MusicKit SDK、发起登录并测试 catalog 歌曲播放
 - Apple Music 扫码登录原型，手表显示二维码和短码，手机端后续可通过配对后端完成授权
-- Spotify 扫码登录与已有设备遥控，不使用手表 WebView，尚未接入 Spotify 本机全曲播放
+- Spotify 扫码、音乐库、已有设备遥控，另有独立的实验播放入口
+- 音乐库 → 实验与本机工具 → 手表本地试听，支持离线样音、切换、暂停以及查看最近一次试听记录
 
 ## 项目结构
 
@@ -75,7 +76,7 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 ### 第三阶段
 
 - 验证无 WebView 的原生授权与本机播放入口，保持遥控与本机播放分离
-- 评估本地音频 / 自有音源的 Media3 离线播放模式
+- 在真机验证 Media3 的熄屏播放、耳机断开和连续切换
 - 增加 Tile、Complication、通知控制和语音入口
 - 针对圆屏和方屏分别优化布局
 
@@ -88,7 +89,7 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 1. 用 Android Studio 打开本项目。
 2. 安装 `JDK 17+` 与最新的 Wear OS SDK。
 3. 执行 `./gradlew assembleDebug --stacktrace` 验证构建。
-4. 先跑 Wear OS 模拟器确认 UI 与导航，再开始接真实播放能力。
+4. 需要包含原生库的完整调试包时，按 [交接文档](HANDOFF.md) 使用 Android Build。在真机确认音频输出。
 
 ## 自动构建
 
@@ -99,7 +100,7 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 - 构建内容：`debug APK`
 - 产物位置：Actions 页面中的 `spotfurry-debug-apk`
 
-当前工作流安装 `JDK 17` 和 `Android SDK 36`，然后使用仓库内的 Gradle Wrapper 执行构建。
+当前工作流安装 JDK 17、Android SDK 36、NDK 和 Rust 目标，生成 ARM 原生库，再运行单元测试和 debug 构建。
 
 ## Debug 签名
 
@@ -165,13 +166,13 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 
 遇到手表直连 Spotify 登录服务的网络故障时，可在没有可续期登录的情况下手动选择「尝试短期登录」。这会用新的二维码，由配对服务代换令牌，仅适用于可信的自建配对服务，无法自动续期。不会重用失败的授权码，也不代理音乐库或播放请求。右侧刷新按钮默认恢复 PKCE。
 
-本应用只依赖原有 `SpotfurryAuth` 做扫码授权，未增加音频代理。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
+扫码与遥控使用 `SpotfurryAuth` 做授权。Soloist 实验依赖独立的音频服务器，与扫码服务分开。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
 
 [Wear OS 播放迁移评估及验收清单](docs/wear-playback-review.md)
 
 ### SpotifyAuth 后端
 
-Spotify 扫码登录后端放在独立仓库 `SpotfurryAuth`，当前 Android 主仓只保留手表端客户端逻辑，避免把 Worker 部署物和 App 混在一起维护。
+Spotify 扫码登录后端放在独立仓库 `SpotfurryAuth`，本仓库的 `server/soloist-bridge` 属于另一个实验服务。
 
 后端需要提供这些接口：
 

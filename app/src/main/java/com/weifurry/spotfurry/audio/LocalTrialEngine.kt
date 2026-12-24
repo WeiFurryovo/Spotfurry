@@ -91,8 +91,9 @@ internal class LocalTrialEngine(
             if (snapshot.phase == TrialPhase.PLAYING) backend.currentPositionMs() else 0L
         val duration =
             if (snapshot.phase == TrialPhase.PLAYING) backend.durationMs() else 0L
-        backend.pause()
         val token = nextGeneration()
+        backend.pause()
+        if (token != generation) return snapshot
         timer.schedule(pausedIdleTimeoutMs, token)
         return update(
             TrialSnapshot.sample(
@@ -131,7 +132,8 @@ internal class LocalTrialEngine(
     }
 
     fun onTimeout(token: Int): TrialSnapshot {
-        if (token != generation || !snapshot.active) return snapshot
+        if (token != generation) return snapshot
+        if (snapshot.phase != TrialPhase.PREPARING && snapshot.phase != TrialPhase.PAUSED) return snapshot
         return finishWith(TrialPhase.TIMEOUT, positionMs = 0L, durationMs = 0L)
     }
 
@@ -173,17 +175,18 @@ internal class LocalTrialEngine(
         }
 
         val token = nextGeneration()
-        val preparing = update(TrialSnapshot.sample(TrialPhase.PREPARING, safeIndex, 0L, 0L))
+        update(TrialSnapshot.sample(TrialPhase.PREPARING, safeIndex, 0L, 0L))
         timer.schedule(prepareTimeoutMs, token)
         backend.prepareAndPlay(safeIndex)
-        return preparing
+        return snapshot
     }
 
     private fun pauseActive(): TrialSnapshot {
         val position = backend.currentPositionMs()
         val duration = backend.durationMs()
-        backend.pause()
         val token = nextGeneration()
+        backend.pause()
+        if (token != generation) return snapshot
         timer.schedule(pausedIdleTimeoutMs, token)
         return update(
             TrialSnapshot.sample(
@@ -202,7 +205,10 @@ internal class LocalTrialEngine(
         val token = nextGeneration()
         val position = backend.currentPositionMs()
         val duration = maxOf(backend.durationMs(), snapshot.durationMs)
-        return when (backend.resume()) {
+        val outcome = backend.resume()
+        // A synchronous disconnect or player failure has already ended this session.
+        if (token != generation || snapshot.phase != TrialPhase.PAUSED) return snapshot
+        return when (outcome) {
             ResumeOutcome.PLAYING -> {
                 timer.cancel()
                 update(

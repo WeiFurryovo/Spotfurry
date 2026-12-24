@@ -1,56 +1,33 @@
-# Spotfurry 开发交接 · 2026-12-22
+# Spotfurry 手表播放验证 · 2026-12-24
 
-**接手点：`experiment/wear-local-audio`。** 先补齐手表本地试听的服务和界面，不要从 `main` 重新开发。此分支是按用户要求保存的未完成快照，**不能直接构建**。需要可安装基线时，请用下方 P0-04。当前不需要重新部署授权端，也不要让用户重新跑整套 P0 测试。
+`review/wear-playback-qa` 基于 `experiment/wear-widevine` 的 `a658e54`（[Android Build #70](https://github.com/WeiFurryovo/Spotfurry/actions/runs/51363464894)）。`f63e19e` 已完成 Media3 试听服务及页面。#70 可用作对照包，新增记录卡和回调修复只在验证分支中。保留既有登录，不必重新配对。
 
-## 目标与边界
+## 用手表做一次离线验证
 
-目标是 Spotfurry 自身在 Wear OS 播放完整 Spotify 曲目：手表独立 Wi-Fi、断开手机、不依赖官方 Spotify App 或手表 WebView、不要求用户配置代理，尽量不增加自建服务。手机扫码可以用于首次授权。优先验证本机音频链路，再确认本项目可用的授权播放入口，暂不优先添加搜索、歌词等功能。
+打开 **音乐库 → 实验与本机工具 → 手表本地试听**。两段内置样音各 24 秒。建议先调低手表音量，将蓝牙耳机直接连到手表，打开「仅蓝牙耳机播放」。试听不需要账号、网络或音频服务器。
 
-目前 **未实现 Spotify 独立全曲播放**。已有的扫码、Web API 音乐库、对其他设备的遥控以及下面的自制样音是四件不同的事。官方 App 在这块表上能独立播放，不代表本应用也能使用同一音频入口。不要把 Spotify URI 当作媒体文件交给 ExoPlayer。此前的 SDK、Flutify 评估见 [播放迁移评估](docs/wear-playback-review.md)，其中早期测试数量不是最新数字。
+1. 打开页面应保持安静。手动开始，确认耳机中实际有声。暂停几秒确认进度不动，再继续。
+2. 连续切换三次，每次等到播放开始。应依次听到不同样音，记录卡显示切换 3 次。重复点击造成的无效命令不应计数。
+3. 返回表盘并熄屏约 8 秒，再亮屏返回。检查播放是否连续、进度是否从原位置推进，并查看「最近一次试听」的输出和非交互进度。可让一段样音自然结束，检查系统媒体通知是否退出。
+4. 新开一轮，播放中断开耳机。确认没有突然外放，重连后没有自动播放。若出现外放，立即停止并记录当时的输出类型。
 
-## 仓库与版本
+记录卡只保留本次进程内最近一轮的结果，下一轮开始时重置。输出来自播放器 AudioTrack 的最近一次有效路由，不读取设备名。非交互进度累计系统处于非交互状态时的播放位置增量，可能包含息屏显示。跳转距离及暂停时间不计入。未收到路由或屏幕事件时可能显示「未采到」。返回表盘本身不一定会进入非交互状态。听感、漏音和后台连续性仍需单独确认。
 
-| 用途 | 仓库 / 分支 | 截止交接时的状态 |
-|---|---|---|
-| 继续开发 | `WeiFurryovo/Spotfurry` → `experiment/wear-local-audio` | `b2efc0e` 保存了 10 个实验文件，之后是本交接文档。基于 `65549b9`。 |
-| 可构建基线 | [Spotfurry · P0-04](https://github.com/WeiFurryovo/Spotfurry/tree/65549b9abcbe5422b928a94197c49dfcaf11fae2) → `review/wear-playback` | 本地 96 个 JVM 测试及两种授权协议模拟联测通过；[Android Build #57](https://github.com/WeiFurryovo/Spotfurry/actions/runs/51074912355) 成功。CI 执行 assembleDebug，不代表真机验收。 |
-| 扫码服务 | [SpotfurryAuth](https://github.com/WeiFurryovo/SpotfurryAuth/tree/6f33c85bda841ad613ed6620efe51a26c2646a0f) → `review/wear-p0` | `6f33c85`，31 个测试、类型检查、打包预检、[Worker CI #3](https://github.com/WeiFurryovo/SpotfurryAuth/actions/runs/51063943163) 通过。上次发布为 Cloudflare v17，回读 100% 流量。 |
-| 独立诊断工具 | `WeiFurryovo/SpotfurryDeviceProbe` → `review/probe-0.1.1` | 仅供参考，独立包。0.1.1 修正 FLAC 提取器已经输出 PCM 时的判断，原 0.1.0 在 `034ef36`。不需要先装探针。 |
+## 验收范围
 
-三个仓库都保留原 `main`，不把实验直接合并进主线。若模型只能查看默认分支，请显式指定分支或提交 SHA。
+- 自动测试通过只说明被测试的状态转换符合预期。请记录构建号、手表型号、输出类型、进度、切换次数、听感和断开后的行为。无需提供账号、配对码或日志原文。
+- 本地试听、演示队列、Spotify Connect 遥控都无法证明独立播放。最终目标是断开手机、仅手表 Wi-Fi、不依赖官方 App、WebView 或音频代理，由应用通过获准的播放入口播完一首未缓存的完整曲目。尚无本机全曲验收结论。
+- 分支包含原生播放、Widevine 和 Soloist 实验。Soloist 依赖另一台音频服务器，需单独记录其结果。SpotfurryAuth 只负责配对，无须为了离线试听变更线上服务。
 
-## 从这里继续（按顺序）
+## 构建与回归
 
-源码根目录为 `app/src/main/java/com/weifurry/spotfurry/`。现在缺失的两个文件不是下载失败：它们还没有写。
-
-1. **`audio/LocalAudioService.kt`**：Manifest 已声明 `.audio.LocalAudioService`，非导出，类型 `mediaPlayback`，已加前台服务和唤醒锁权限。计划由 `MediaSessionService` 持有单一 `ExoPlayer` 与 `MediaSession`，不要让 Activity 或 Composable 重建播放器。仅由用户点击开始，播放两个内置资源；处理暂停、继续、切换、停止、播完、音频焦点、耳机断开、异常和资源释放，避免意外外放或后台自动重播。确保可从系统媒体控件停止。
-2. **`presentation/routes/LocalAudioRoute.kt`**：`presentation/SpotfurryApp.kt` 已 import 并调用 `LocalAudioRoute(onBack = { ... })`，因此当前会报未解析引用。`presentation/navigation/SpotfurryScreen.kt` 与 `presentation/routes/LibraryRoute.kt` 已接入「音乐库 → 手表本地试听」。接入实际播放器状态，按生命周期连接、释放 UI 控制器，返回表盘不应导致在播音频重启。界面应明确是本地样音，不能借用 Spotify 遥控队列或演示进度。
-3. **复用已有文件**：`audio/LocalTrial.kt` 只有 `TrialPhase`、`TrialCommand`、`TrialSnapshot` 和命令可用性规则，不会出声。`app/src/main/res/raw/local_morning.ogg`（晨光）和 `local_night.ogg`（夜航）各 24 秒、单声道、24 kHz、576000 帧；已经入库，不必重新生成。可选生成器 `tools/make_local_samples.py` 依赖 Python 3 和 libsndfile。版本目录和 `app/build.gradle.kts` 已声明 Media3 ExoPlayer、Session 1.11.2。
-4. **验证**：补 `TrialSnapshot` 状态转换、进度边界、重复点击、准备中停止及结束释放测试。资源和依赖已变，必须完整构建，不能复用旧 APK 的资源和第三方 DEX 来打实验包。没有可用的本地试听 APK；#57 和 96 项测试只属于 P0 基线。
-5. **真机验收**：低音量、耳机与手表直连，离线打开试听，确认进入页面不自动播放。实际听到两段不同音频，验证暂停时进度不动、继续、切换、停止，返回表盘和熄屏后播放持续且回到页面进度正确，耳机断开或失去焦点时不意外外放，结束后不留播放通知或唤醒锁。确认不影响 Spotify 登录和遥控。记录实际听感，不仅看进度条。
-6. **之后才是 Spotify 音源**：重新核实官方允许本项目使用、可在目标表运行的原生全曲播放接口。没有授权音源时保持两个模块分离。最终验收要求是无手机连接、无官方 App 依赖、无 WebView、无自建音频代理时，由 Spotfurry 自身完整播放未缓存的 Spotify 曲目。独立样音实验不能替代这一步。
-
-## 构建与恢复
+在 GitHub Actions 手动运行对应分支的 Android Build，核对提交 SHA，取 `spotfurry-debug-apk`。完整流程见 `.github/workflows/android-build.yml`，使用 JDK 17、SDK 36、Build Tools 36.0.0、NDK 28.2.13676358，先构建 ARMv7 和 ARM64 原生库，再运行以下 Gradle 任务。仅运行 Gradle 不会补齐缺失的 Rust 原生库。
 
 ```sh
-# 新环境，已有仓库则只需 fetch 并切到相应分支；有本地修改时先保存。
-git clone --branch experiment/wear-local-audio https://github.com/WeiFurryovo/Spotfurry.git
-cd Spotfurry
-git status -sb
-git log -4 --oneline
-git diff --stat 65549b9..HEAD
-
-# 要立即构建 P0，不动实验工作树：
-git worktree add --detach ../Spotfurry-P0-check 65549b9abcbe5422b928a94197c49dfcaf11fae2
-(cd ../Spotfurry-P0-check && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
-
-# 补齐两个缺失文件后，在实验分支执行：
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-标准环境：JDK 17，Android SDK Platform 36、Build Tools 36.0.0，使用仓库 Gradle Wrapper 9.3.1。包名 `com.weifurry.spotfurry`，minSdk 26、targetSdk 36。输出 `app/build/outputs/apk/debug/`。使用现有测试签名，绝不用于正式发布。`.github/workflows/android-build.yml` 仅 main 推送、PR、手动触发；推送实验分支后手动选择该分支运行 Android Build，核对 `head_sha` 和 `spotfurry-debug-apk`，另跑单测。
-
-手机上三个仓库在 `Download/GitHub/` 下，使用 Linux 环境访问。共享存储不适合符号链接和可执行位；优先用标准 Linux 目录或 GitHub Actions。此前本机为实验额外下载 Gradle/Build Tools 时分片失败，不要反复下载或把缺失分片当成源码问题。临时缓存、绝对路径脚本、APK 和签名私密材料不是交接依赖。手机 `Download/Spotfurry-p0-04-debug.apk` 是复用 #55 资源和依赖、本地重编应用代码的已验签基线包，不是 #57 原始产物，也不含试听服务。
+`review/wear-playback` 的 `65549b9` 是较早的 P0-04 扫码与遥控基线。`main`、P0-04 和 `experiment/wear-local-audio` 不能代表本分支状态。
 
 ## 已有能力与容易误判的现象
 
