@@ -1,5 +1,15 @@
 # Spotfurry 手表播放验证 · 2026-12-24
 
+## 圆屏播放界面
+
+`review/wear-media-ui` 从 `review/wear-playback-qa` 的 `97700b8`（#72）继续。首页与正在播放共用 `NowPlayingRoute`。轻触歌名打开音乐库，音量按当前来源分别控制演示值、遥控设备或本机媒体音量。更多菜单提供队列、随机、循环等可用选项。Spotify 遥控只展示当前曲目。
+
+本地试听左键停止，右键切换，加载时可用中键取消。点标题或更多查看记录，225 dp 及以上还有记录快捷键。报告中的「内置扬声器」表示本机音频路由，在手机上运行同样会显示该文案。请单独注明测试设备。
+
+尺寸参考 [Wear OS 媒体控制](https://developer.android.com/design/ui/wear/guides/patterns/media/controls)，界面和回调分离参考 [Horologist Material 3](https://google.github.io/horologist/media-ui-material3/)。保留现有的 Wear Compose Material 3、Navigation 3 和播放器后端。
+
+## 试听验证基线
+
 `review/wear-playback-qa` 基于 `experiment/wear-widevine` 的 `a658e54`（[Android Build #70](https://github.com/WeiFurryovo/Spotfurry/actions/runs/51363464894)）。`f63e19e` 已完成 Media3 试听服务及页面。#70 可用作对照包，新增记录卡和回调修复只在验证分支中。保留既有登录，不必重新配对。
 
 ## 用手表做一次离线验证

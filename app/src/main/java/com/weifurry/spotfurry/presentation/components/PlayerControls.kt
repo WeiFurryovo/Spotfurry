@@ -4,7 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +21,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -75,10 +75,11 @@ internal fun StatusPill(
 @Composable
 internal fun ProgressRing(
     progress: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stroke: Dp = 3.5.dp
 ) {
     Canvas(modifier = modifier) {
-        val strokeWidth = 3.5.dp.toPx()
+        val strokeWidth = stroke.toPx()
         val inset = strokeWidth / 2
         val arcSize =
             Size(
@@ -89,78 +90,24 @@ internal fun ProgressRing(
 
         drawArc(
             color = SpotfurryColors.SurfaceElevated,
-            startAngle = -220f,
-            sweepAngle = 260f,
+            startAngle = -90f,
+            sweepAngle = 360f,
             useCenter = false,
             topLeft = topLeft,
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
         )
+        if (progress <= 0f || !progress.isFinite()) return@Canvas
         drawArc(
-            color = SpotfurryColors.Emerald,
-            startAngle = -220f,
-            sweepAngle = 260f * progress.coerceIn(0f, 1f),
+            color = SpotfurryColors.EmeraldSoft,
+            startAngle = -90f,
+            sweepAngle = 360f * progress.coerceIn(0f, 1f),
             useCenter = false,
             topLeft = topLeft,
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
         )
     }
-}
-
-@Composable
-internal fun PrimaryPlayerButton(
-    icon: ImageVector,
-    onClick: () -> Unit,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-    size: Dp = 84.dp,
-    accent: Boolean = true
-) {
-    Box(
-        modifier =
-            modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(if (accent) SpotfurryColors.Emerald else SpotfurryColors.SurfaceElevated)
-                .border(
-                    width = 1.dp,
-                    color = if (accent) SpotfurryColors.EmeraldSoft.copy(alpha = 0.45f) else SpotfurryColors.SurfaceOutline,
-                    shape = CircleShape
-                )
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (accent) Color(0xFF00210C) else SpotfurryColors.TextPrimary,
-            modifier = Modifier.size(size * 0.44f)
-        )
-    }
-}
-
-@Composable
-internal fun SecondaryPlayerButton(
-    icon: ImageVector,
-    onClick: () -> Unit,
-    contentDescription: String,
-    size: Dp,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true
-) {
-    SmallIconBubble(
-        icon = icon,
-        onClick = onClick,
-        contentDescription = contentDescription,
-        modifier = modifier.alpha(if (enabled) 1f else 0.35f),
-        size = size,
-        iconSize = size * 0.48f,
-        bubbleColor = SpotfurryColors.SurfaceCard,
-        borderColor = SpotfurryColors.SurfaceOutline,
-        iconTint = SpotfurryColors.TextPrimary,
-        enabled = enabled
-    )
 }
 
 @Composable
@@ -226,32 +173,20 @@ internal fun TransportCluster(
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SecondaryPlayerButton(
-            icon = Icons.Filled.SkipPrevious,
-            onClick = onPrevious,
-            contentDescription = "上一首",
-            size = 40.dp,
-            modifier = Modifier.size(48.dp),
-            enabled = canPrevious
+        PlayerKey(
+            PlayerAction(Icons.Filled.SkipPrevious, "上一首", canPrevious, onPrevious),
+            Modifier.weight(1f).height(56.dp), 38f, 42f, 21f
         )
-        PrimaryPlayerButton(
-            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            onClick = onPlayPause,
-            contentDescription = if (isPlaying) "暂停" else "播放",
-            size = 56.dp,
-            accent = playEnabled,
-            modifier = Modifier.alpha(if (playEnabled) 1f else 0.45f)
+        PlayerKey(
+            PlayerAction(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (isPlaying) "暂停" else "播放", playEnabled, onPlayPause),
+            Modifier.width(56.dp).height(56.dp), 52f, 52f, 26f, main = true
         )
-        SecondaryPlayerButton(
-            icon = Icons.Filled.SkipNext,
-            onClick = onNext,
-            contentDescription = "下一首",
-            size = 40.dp,
-            modifier = Modifier.size(48.dp),
-            enabled = canNext
+        PlayerKey(
+            PlayerAction(Icons.Filled.SkipNext, "下一首", canNext, onNext),
+            Modifier.weight(1f).height(56.dp), 38f, 42f, 21f
         )
     }
 }

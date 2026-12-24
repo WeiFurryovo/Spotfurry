@@ -1,5 +1,7 @@
 # Spotfurry
 
+> **圆屏播放器** · `review/wear-media-ui` 从 #72 继续。标题可打开音乐库，本地试听标题打开记录。音量与更多在主控下方。
+>
 > **手表播放验证见 [HANDOFF.md](HANDOFF.md)。** `review/wear-playback-qa` 基于 `experiment/wear-widevine` 的 `a658e54`（Android Build #70），增加本地试听记录。手表独立播放 Spotify 全曲仍待实机确认。
 
 Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照抄手机端播放器，而是先做出一个适合圆形小屏的 `流媒体播放体验`。
@@ -13,7 +15,7 @@ Spotfurry 是一个 `Wear OS` 手表端音乐播放器原型，目标不是照�
 ## 当前已实现
 
 - `Wear OS + Kotlin + Compose for Wear OS` 项目结构
-- 首页 `Home`，展示当前播放和推荐曲目
+- 首页 `Home` 与播放页共用固定高度的圆屏控件，标注遥控或演示来源
 - 播放页 `Now Playing`，包含播放/暂停、上一首、下一首、喜欢、随机、重复、音量调节
 - 资料库页 `Library`，可切换不同的预置歌单队列
 - 队列页 `Queue`，可直接点选队列中的歌曲

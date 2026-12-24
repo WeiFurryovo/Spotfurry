@@ -21,6 +21,8 @@ import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.model.Track
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
+import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
+import com.weifurry.spotfurry.presentation.player.blockedBy
 
 @Composable
 internal fun QueueRoute(
@@ -34,7 +36,7 @@ internal fun QueueRoute(
     ScreenScaffold(
         scrollState = listState,
         edgeButton = {
-            if (!state.isSpotifyNotice) {
+            if (!state.isSpotifyNotice && state.queue.isNotEmpty() && !Tap.Next.blockedBy(state)) {
                 EdgeButton(
                     onClick = onSkipNext,
                     buttonSize = EdgeButtonSize.ExtraSmall

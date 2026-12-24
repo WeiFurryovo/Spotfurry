@@ -63,7 +63,6 @@ import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
 import com.weifurry.spotfurry.presentation.player.blockedBy
 import com.weifurry.spotfurry.presentation.player.description
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
-import com.weifurry.spotfurry.presentation.routes.HomeRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicPairingRoute
 import com.weifurry.spotfurry.presentation.routes.AppleMusicRoute
 import com.weifurry.spotfurry.presentation.routes.LabToolsRoute
@@ -253,33 +252,22 @@ internal fun SpotfurryApp() {
         AppScaffold {
             val entryProvider =
                 remember(appState, backStack) {
+                    val sharedPlayer: @Composable () -> Unit = {
+                        NowPlayingRoute(
+                            state = appState,
+                            onTogglePlayPause = ::togglePlayPause,
+                            onSkipNext = ::skipNext,
+                            onSkipPrevious = ::skipPrevious,
+                            onToggleShuffle = ::toggleShuffle,
+                            onCycleRepeat = ::cycleRepeat,
+                            onVolumeChange = ::changeVolume,
+                            onOpenQueue = { navigateTo(QueueScreen) },
+                            onOpenLibrary = { navigateTo(LibraryScreen) }
+                        )
+                    }
                     entryProvider<NavKey> {
-                        entry<HomeScreen> {
-                            HomeRoute(
-                                state = appState,
-                                onTogglePlayPause = ::togglePlayPause,
-                                onSkipPrevious = ::skipPrevious,
-                                onSkipNext = ::skipNext,
-                                onVolumeUp = { changeVolume(5) },
-                                onToggleShuffle = ::toggleShuffle,
-                                onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
-                                onOpenLibrary = { navigateTo(LibraryScreen) },
-                                onOpenQueue = { navigateTo(QueueScreen) }
-                            )
-                        }
-                        entry<NowPlayingScreen> {
-                            NowPlayingRoute(
-                                state = appState,
-                                onTogglePlayPause = ::togglePlayPause,
-                                onSkipNext = ::skipNext,
-                                onSkipPrevious = ::skipPrevious,
-                                onToggleShuffle = ::toggleShuffle,
-                                onCycleRepeat = ::cycleRepeat,
-                                onVolumeChange = ::changeVolume,
-                                onOpenQueue = { navigateTo(QueueScreen) },
-                                onOpenLibrary = { navigateTo(LibraryScreen) }
-                            )
-                        }
+                        entry<HomeScreen> { sharedPlayer() }
+                        entry<NowPlayingScreen> { sharedPlayer() }
                         entry<LibraryScreen> {
                             LibraryRoute(
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },

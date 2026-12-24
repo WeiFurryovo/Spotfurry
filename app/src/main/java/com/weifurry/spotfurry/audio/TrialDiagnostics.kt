@@ -9,7 +9,7 @@ internal data class TrialReport(
 ) {
     val output: String get() = when (lastOutputType) {
         null -> "未采到"
-        2 -> "手表扬声器"
+        2 -> "内置扬声器"
         3, 4 -> "有线耳机"
         8 -> "蓝牙 A2DP"
         11, 22 -> "USB 音频"

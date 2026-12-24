@@ -70,7 +70,7 @@ class TrialDiagnosticsTest {
         assertNull(result.lastOutputType)
         recorder.onRoute(2)
         recorder.sample(4_000, interactive = true)
-        assertEquals("手表扬声器", result.output)
+        assertEquals("内置扬声器", result.output)
         assertEquals(1_000L, result.inactiveProgressMs)
     }
 }

@@ -2,13 +2,15 @@ package com.weifurry.spotfurry.presentation.routes
 
 import android.content.ComponentName
 import android.os.Bundle
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,7 +19,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -31,17 +32,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
-import androidx.wear.compose.material3.ListHeader
-import androidx.wear.compose.material3.ListHeaderDefaults
-import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
-import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.lazy.transformedHeight
 import com.google.common.util.concurrent.ListenableFuture
 import com.weifurry.spotfurry.audio.LocalAudioService
 import com.weifurry.spotfurry.audio.LocalAudioService.Companion.toTrialSnapshotOrNull
@@ -52,7 +42,11 @@ import com.weifurry.spotfurry.audio.formatTrialProgress
 import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
-import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.components.LocalVolumePanel
+import com.weifurry.spotfurry.presentation.components.PlayerAction
+import com.weifurry.spotfurry.presentation.components.PlayerMenu
+import com.weifurry.spotfurry.presentation.components.PlayerSurface
+import com.weifurry.spotfurry.presentation.components.playbackFraction
 import kotlinx.coroutines.delay
 
 @Composable
@@ -272,117 +266,68 @@ internal fun LocalAudioRoute(
         }
     }
 
-    val listState = rememberTransformingLazyColumnState()
-    val transformationSpec = rememberTransformationSpec()
-    val primaryCommand = snapshot.primary
-    val otherTitle = TrialSnapshot.trackTitles[snapshot.otherIndex]
-
-    ScreenScaffold(
-        scrollState = listState,
-        edgeButton = {
-            EdgeButton(
-                onClick = onBack,
-                buttonSize = EdgeButtonSize.ExtraSmall
-            ) {
-                Text("返回")
+    var showMore by remember { mutableStateOf(false) }
+    var showVolume by remember { mutableStateOf(false) }
+    var showReport by remember { mutableStateOf(false) }
+    val ready = controller != null && !commandInFlight && connectionError == null
+    val primary = snapshot.primary
+    val other = TrialSnapshot.trackTitles[snapshot.otherIndex]
+    val progress = formatTrialProgress(snapshot)
+    val detail = when {
+        connectionError != null -> "连接失败 · 点按重连"
+        controller == null -> "连接中"
+        snapshot.phase == TrialPhase.PLAYING -> progress
+        snapshot.phase == TrialPhase.IDLE -> "未开始"
+        snapshot.phase == TrialPhase.HEADPHONES -> "检查耳机"
+        else -> snapshot.phase.label
+    }
+    val history = PlayerAction(Icons.Filled.History, "试听记录") { showReport = true }
+    PlayerSurface(
+        title = snapshot.title,
+        subtitle = "本地 · $detail",
+        header = PlayerAction(Icons.Filled.GraphicEq, "查看试听详情") { showReport = true },
+        previous = PlayerAction(Icons.Filled.Stop, "停止试听", ready && snapshot.active && primary != TrialCommand.STOP) {
+            sendTrialCommand(TrialCommand.STOP)
+        },
+        primary = if (connectionError != null) {
+            PlayerAction(Icons.Filled.Refresh, "重新连接服务") { reconnectTick++ }
+        } else {
+            PlayerAction(primaryIcon(primary), primaryLabel(primary, snapshot), ready) { sendTrialCommand(primary) }
+        },
+        next = PlayerAction(Icons.Filled.SkipNext, "切换到$other", ready && snapshot.allows(TrialCommand.OTHER)) {
+            sendTrialCommand(TrialCommand.OTHER)
+        },
+        shortcut = history,
+        progress = playbackFraction(snapshot.positionMs, snapshot.durationMs),
+        timeLabel = if (detail == progress) progress else "$detail · $progress",
+        onVolume = { showVolume = true },
+        onMore = { showMore = true }
+    )
+    LocalVolumePanel(showVolume) { showVolume = false }
+    PlayerMenu(showMore || showReport, if (showReport) "试听记录" else "本地试听", {
+        showMore = false
+        showReport = false
+    }) { spec ->
+        if (!showReport) {
+            item(key = "return") {
+                MenuTile(title = "返回实验与工具", icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    onClick = {
+                        showMore = false
+                        onBack()
+                    }, transformationSpec = spec)
             }
         }
-    ) { contentPadding ->
-        TransformingLazyColumn(
-            state = listState,
-            contentPadding = contentPadding
-        ) {
-            item(key = "local-audio-header") {
-                ListHeader(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec)
-                            .minimumVerticalContentPadding(
-                                ListHeaderDefaults.minimumTopListContentPadding
-                            ),
-                    transformation = surfaceTransformation(transformationSpec)
-                ) {
-                    Text("手表本地试听")
-                }
-            }
-
-            item(key = "local-audio-status") {
-                InfoBanner(
-                    title = snapshot.title,
-                    body = statusBody(snapshot, controller != null, connectionError),
-                    tone = statusBannerTone(snapshot, connectionError),
-                    badge = if (connectionError != null) "连接异常" else snapshot.phase.label
-                )
-            }
-
-            if (connectionError != null) {
-                item(key = "local-audio-reconnect") {
-                    MenuTile(
-                        title = "重新连接服务",
-                        subtitle = "重新绑定 Media3 本地试听服务",
-                        icon = Icons.Filled.Refresh,
-                        tone = TileTone.PRIMARY,
-                        onClick = { reconnectTick += 1 },
-                        transformationSpec = transformationSpec
-                    )
-                }
-            } else {
-                item(key = "local-audio-primary") {
-                    MenuTile(
-                        title = primaryLabel(primaryCommand, snapshot),
-                        subtitle = primaryDetail(primaryCommand, snapshot, controller != null),
-                        icon = primaryIcon(primaryCommand),
-                        tone = TileTone.PRIMARY,
-                        onClick = { sendTrialCommand(primaryCommand) },
-                        transformationSpec = transformationSpec
-                    )
-                }
-
-                if (snapshot.allows(TrialCommand.OTHER)) {
-                    item(key = "local-audio-other") {
-                        MenuTile(
-                            title = "切换「$otherTitle」",
-                            subtitle = "切到另一段 24 秒内置离线样音",
-                            icon = Icons.Filled.SwapHoriz,
-                            tone = TileTone.DEFAULT,
-                            onClick = { sendTrialCommand(TrialCommand.OTHER) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-
-                if (snapshot.allows(TrialCommand.STOP) && primaryCommand != TrialCommand.STOP) {
-                    item(key = "local-audio-stop") {
-                        MenuTile(
-                            title = "停止试听",
-                            subtitle = "结束播放并清除通知与唤醒锁",
-                            icon = Icons.Filled.Stop,
-                            tone = TileTone.DANGER,
-                            onClick = { sendTrialCommand(TrialCommand.STOP) },
-                            transformationSpec = transformationSpec
-                        )
-                    }
-                }
-            }
-
-            report?.let { result ->
-                item(key = "local-audio-report") {
-                    InfoBanner(
-                        title = if (result.phase == TrialPhase.HEADPHONES) "输出中断或不可用" else "最近一次试听",
-                        body = result.summary,
-                        badge = if (result.phase == TrialPhase.HEADPHONES) null else result.phase.label
-                    )
-                }
-            }
-
-            item(key = "local-audio-note") {
-                InfoBanner(
-                    title = "本地离线样音说明",
-                    body = "内置样音，离线可用。熄屏几秒后亮屏查看进度变化。输出取自系统音频路由，是否出声请以实际听感为准。",
-                    tone = BannerTone.NEUTRAL
-                )
-            }
+        item(key = "status") {
+            InfoBanner(title = snapshot.title, body = statusBody(snapshot, controller != null, connectionError),
+                tone = statusBannerTone(snapshot, connectionError))
+        }
+        item(key = "report") {
+            val last = report
+            InfoBanner(title = "最近一次试听", body = last?.summary ?: "播放后可查看音频输出、切换次数和熄屏期间的进度。",
+                badge = last?.phase?.let { if (it == TrialPhase.HEADPHONES) "输出中断" else it.label })
+        }
+        item(key = "note") {
+            InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")
         }
     }
 }
@@ -403,7 +348,7 @@ private fun primaryIcon(command: TrialCommand): ImageVector =
         TrialCommand.START, TrialCommand.RESUME -> Icons.Filled.PlayArrow
         TrialCommand.PAUSE -> Icons.Filled.Pause
         TrialCommand.STOP -> Icons.Filled.Stop
-        TrialCommand.OTHER -> Icons.Filled.SwapHoriz
+        TrialCommand.OTHER -> Icons.Filled.SkipNext
     }
 
 private fun statusBody(
@@ -441,20 +386,5 @@ private fun primaryLabel(command: TrialCommand, snapshot: TrialSnapshot): String
         TrialCommand.STOP -> "停止准备"
         TrialCommand.OTHER -> "切换样音"
     }
-
-private fun primaryDetail(
-    command: TrialCommand,
-    snapshot: TrialSnapshot,
-    connected: Boolean
-): String {
-    if (!connected) return "等待服务连接完成后可用"
-    return when (command) {
-        TrialCommand.START -> "通过手表扬声器或蓝牙耳机播放 24 秒离线样音"
-        TrialCommand.PAUSE -> "暂停当前样音「${snapshot.title}」"
-        TrialCommand.RESUME -> "从 ${formatTrialProgress(snapshot)} 继续"
-        TrialCommand.STOP -> "取消当前加载并释放试听会话"
-        TrialCommand.OTHER -> "切换另一段样音"
-    }
-}
 
 private const val POSITION_POLL_INTERVAL_MS = 500L

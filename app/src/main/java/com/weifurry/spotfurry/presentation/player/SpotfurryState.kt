@@ -82,7 +82,7 @@ internal class SpotfurryState internal constructor(
     private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifySuspended }
 
     private var origin by mutableStateOf(Origin.Preview)
-    var disallowed: Set<String> = emptySet()
+    var disallowed by mutableStateOf(emptySet<String>())
         private set
     private var remoteDeviceName by mutableStateOf<String?>(null)
 
