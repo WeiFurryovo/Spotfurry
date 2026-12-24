@@ -4,7 +4,9 @@ internal data class Track(
     val id: String,
     val title: String,
     val artist: String,
-    val durationSeconds: Int
+    val durationSeconds: Int,
+    val coverUrl: String? = null,
+    val webUrl: String? = null
 ) {
     val durationLabel: String
         get() = formatClock(durationSeconds)

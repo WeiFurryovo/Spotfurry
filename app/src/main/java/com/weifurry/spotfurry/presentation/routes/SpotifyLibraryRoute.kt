@@ -6,10 +6,10 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
+import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
+import com.weifurry.spotfurry.presentation.components.SpotifyCover
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -32,10 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -92,6 +88,7 @@ internal fun SpotifyLibraryRoute(
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
     onAccount: () -> Unit,
+    developerMode: Boolean,
     onPlayRemote: suspend (String, () -> Boolean) -> Unit,
     onPlaySoloist: (List<SoloistTrackItem>, Int) -> Unit = { _, _ -> },
     onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> },
@@ -170,11 +167,14 @@ internal fun SpotifyLibraryRoute(
                             ListHeaderDefaults.minimumTopListContentPadding
                         )
                     ) {
-                        SpotifyAttribution()
+                        SpotifyAttribution(Modifier.padding(end = 12.dp))
                         Text(title)
                     }
                 }
                 if (song != null) {
+                    if (song.coverUrl != null) {
+                        item(key = "artwork") { SpotifyCover(song.coverUrl, song.webUrl) }
+                    }
                     item(key = "metadata") {
                         InfoBanner(
                             title = song.name,
@@ -183,11 +183,40 @@ internal fun SpotifyLibraryRoute(
                         )
                     }
                     val uri = song.remoteUri
-                    if (uri != null) {
+                    item(key = "remote") {
+                        if (uri == null) {
+                            InfoBanner(
+                                title = "暂不可播放",
+                                body = "请在 Spotify 中查看",
+                                tone = BannerTone.WARNING
+                            )
+                        } else {
+                            MenuTile(
+                                title = if (selection.sending) "正在点播…" else "在播放设备上点播",
+                                subtitle = "Spotify 遥控 · 手表不出声",
+                                icon = Icons.Filled.Cast,
+                                tone = TileTone.DEFAULT,
+                                onClick = {
+                                    if (current() && !selection.sending) {
+                                        selection.sending = true
+                                        detailScope.launch {
+                                            try {
+                                                onPlayRemote(uri, ::current)
+                                            } finally {
+                                                selection.sending = false
+                                            }
+                                        }
+                                    }
+                                },
+                                transformationSpec = spec
+                            )
+                        }
+                    }
+                    if (developerMode && uri != null) {
                         item(key = "soloist") {
                             MenuTile(
                                 title = "云端 Soloist 播放",
-                                subtitle = "个人服务器 · 官方引擎直出声音",
+                                subtitle = "实验功能 · 需独立服务器",
                                 icon = Icons.Filled.CloudQueue,
                                 tone = TileTone.PRIMARY,
                                 onClick = {
@@ -228,7 +257,7 @@ internal fun SpotifyLibraryRoute(
                         item(key = "native") {
                             MenuTile(
                                 title = "手表独立播放",
-                                subtitle = "librespot · Premium 免 Widevine",
+                                subtitle = "实验功能 · 兼容性未确认",
                                 icon = Icons.Filled.Headphones,
                                 tone = TileTone.DEFAULT,
                                 onClick = {
@@ -269,7 +298,7 @@ internal fun SpotifyLibraryRoute(
                         item(key = "widevine") {
                             MenuTile(
                                 title = "Widevine 播放",
-                                subtitle = "免费/付费通用 · 需系统 Widevine",
+                                subtitle = "实验功能 · 需设备支持",
                                 icon = Icons.Filled.Security,
                                 tone = TileTone.INFO,
                                 onClick = {
@@ -302,35 +331,6 @@ internal fun SpotifyLibraryRoute(
                                             }
                                         val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
                                         onPlayWidevine(queue, index)
-                                    }
-                                },
-                                transformationSpec = spec
-                            )
-                        }
-                    }
-                    item(key = "remote") {
-                        if (uri == null) {
-                            InfoBanner(
-                                title = "暂不可播放",
-                                body = "请在 Spotify 中查看",
-                                tone = BannerTone.WARNING
-                            )
-                        } else {
-                            MenuTile(
-                                title = if (selection.sending) "正在点播…" else "在播放设备上点播",
-                                subtitle = "Spotify 遥控 · 手表不出声",
-                                icon = Icons.Filled.Cast,
-                                tone = TileTone.DEFAULT,
-                                onClick = {
-                                    if (current() && !selection.sending) {
-                                        selection.sending = true
-                                        detailScope.launch {
-                                            try {
-                                                onPlayRemote(uri, ::current)
-                                            } finally {
-                                                selection.sending = false
-                                            }
-                                        }
                                     }
                                 },
                                 transformationSpec = spec
@@ -532,28 +532,3 @@ private fun Context.openSpotifyLink(url: String) {
         Toast.makeText(this, "系统不允许打开 Spotify 链接", Toast.LENGTH_SHORT).show()
     }
 }
-
-@Composable
-private fun SpotifyAttribution() {
-    val path = remember { PathParser().parsePathString(SPOTIFY_ICON).toPath() }
-    Canvas(Modifier.padding(end = 12.dp).size(26.dp, 25.dp)) {
-        scale(size.width / 236.05f, pivot = Offset.Zero) { drawPath(path, Color.White) }
-    }
-}
-
-// Spotify's white attribution icon (Primary_Logo_White_RGB.svg), unchanged geometry.
-// https://developer.spotify.com/images/guidelines/design/2024-spotify-logo-icon.zip
-private const val SPOTIFY_ICON =
-    "M 122.37 3.31 C 61.99 0.91 11.1 47.91 8.71 108.29 c -2.4 60.38 44.61 111.26 104.98 113.66 60.38 " +
-    "2.4 111.26 -44.6 113.66 -104.98 C 229.74 56.59 182.74 5.7 122.37 3.31 Z m 46.18 160.28 c -1.36 " +
-    "2.4 -4.01 3.6 -6.59 3.24 -0.79 -0.11 -1.58 -0.37 -2.32 -0.79 -14.46 -8.23 -30.22 -13.59 -46.84 " +
-    "-15.93 -16.62 -2.34 -33.25 -1.53 -49.42 2.4 -3.51 0.85 -7.04 -1.3 -7.89 -4.81 -0.85 -3.51 1.3 " +
-    "-7.04 4.81 -7.89 17.78 -4.32 36.06 -5.21 54.32 -2.64 18.26 2.57 35.58 8.46 51.49 17.51 3.13 " +
-    "1.79 4.23 5.77 2.45 8.91 Z m 14.38 -28.72 c -2.23 4.12 -7.39 5.66 -11.51 3.43 -16.92 -9.15 " +
-    "-35.24 -15.16 -54.45 -17.86 -19.21 -2.7 -38.47 -1.97 -57.26 2.16 -1.02 0.22 -2.03 0.26 -3.01 0.12 " +
-    "-3.41 -0.48 -6.33 -3.02 -7.11 -6.59 -1.01 -4.58 1.89 -9.11 6.47 -10.12 20.77 -4.57 42.06 -5.38 " +
-    "63.28 -2.4 21.21 2.98 41.46 9.62 60.16 19.74 4.13 2.23 5.66 7.38 3.43 11.51 Z m 15.94 -32.38 c " +
-    "-2.1 4.04 -6.47 6.13 -10.73 5.53 -1.15 -0.16 -2.28 -0.52 -3.37 -1.08 -19.7 -10.25 -40.92 -17.02 " +
-    "-63.07 -20.13 -22.15 -3.11 -44.42 -2.45 -66.18 1.97 -5.66 1.15 -11.17 -2.51 -12.32 -8.16 -1.15 " +
-    "-5.66 2.51 -11.17 8.16 -12.32 24.1 -4.89 48.74 -5.62 73.25 -2.18 24.51 3.44 47.99 10.94 69.81 " +
-    "22.29 5.12 2.66 7.11 8.97 4.45 14.09 Z"

@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.spotifysoloist
 
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.playback.watchPlayback
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -68,6 +72,12 @@ class SpotifySoloistAudioService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var stateMachine: SpotifySoloistStateMachine? = null
+    private val publisher = watchPlayback.Publisher(
+        WatchSource.SOLOIST,
+        stop = { stateMachine?.stop() },
+        pause = { stateMachine?.pause() }
+    )
+
 
     private var activeGeneration: Int = 0
     private var internalMutation: Boolean = false
@@ -590,6 +600,7 @@ class SpotifySoloistAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        publisher.close()
         cancelStatusPolling()
         resolvePendingProbes(stateMachine?.snapshot ?: SoloistPlaybackSnapshot())
         if (deviceCallbackRegistered) {
@@ -687,6 +698,19 @@ class SpotifySoloistAudioService : MediaSessionService() {
     }
 
     private fun onSnapshotUpdated(snapshot: SoloistPlaybackSnapshot) {
+        publisher.update(
+            if (!snapshot.active) null else WatchTrack(
+                phase = when (snapshot.phase) {
+                    SoloistPlaybackPhase.PLAYING -> WatchPhase.PLAYING
+                    SoloistPlaybackPhase.PAUSED -> WatchPhase.PAUSED
+                    else -> WatchPhase.WAITING
+                },
+                title = snapshot.title,
+                artist = snapshot.artist,
+                positionMs = snapshot.positionMs,
+                durationMs = snapshot.durationMs
+            )
+        )
         mediaSession?.setSessionExtras(snapshot.toBundle())
         syncStatusPolling(snapshot.phase)
     }

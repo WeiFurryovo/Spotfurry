@@ -11,6 +11,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 internal class SpotifyPlaybackClient(
     private val json: Json =
@@ -123,6 +124,9 @@ internal class SpotifyPlaybackClient(
         val progress = progressMs?.takeIf { durationMs > 0 && it >= 0 }
             ?.let { (it.toFloat() / durationMs.toFloat()).coerceAtMost(1f) }
 
+        val page = if (currentItem.isLocal == true) null
+            else spotifyTrackPage(currentItem.id, currentItem.uri, currentItem.type)
+
         return SpotifyPlaybackSnapshot(
             id = currentItem.uri ?: currentItem.id?.let { "spotify:$it" } ?: "spotify:$title",
             title = title,
@@ -137,7 +141,9 @@ internal class SpotifyPlaybackClient(
             disallowed = actions?.disallows.orEmpty().filterValues { it == true }.keys,
             volumePercent = device?.takeIf { it.supportsVolume && !it.restricted }
                 ?.volumePercent?.takeIf { it in 0..100 },
-            deviceName = device?.name?.trim().orEmpty().ifBlank { null }
+            deviceName = device?.name?.trim().orEmpty().ifBlank { null },
+            coverUrl = page?.let { spotifyAlbumCover(currentItem.album) },
+            webUrl = page
         )
     }
 
@@ -255,7 +261,9 @@ internal data class SpotifyPlaybackSnapshot(
     val repeatMode: SpotifyRepeatMode,
     val volumePercent: Int?,
     val deviceName: String?,
-    val disallowed: Set<String> = emptySet()
+    val disallowed: Set<String> = emptySet(),
+    val coverUrl: String? = null,
+    val webUrl: String? = null
 )
 
 internal enum class SpotifyRepeatMode(val apiValue: String) {
@@ -300,7 +308,10 @@ private data class SpotifyPlaybackItem(
     val uri: String? = null,
     val name: String = "",
     @SerialName("duration_ms") val durationMs: Long = 0,
-    val artists: List<SpotifyNamedEntity> = emptyList()
+    val artists: List<SpotifyNamedEntity> = emptyList(),
+    val type: String? = null,
+    @SerialName("is_local") val isLocal: Boolean? = null,
+    val album: JsonElement? = null
 )
 
 @Serializable

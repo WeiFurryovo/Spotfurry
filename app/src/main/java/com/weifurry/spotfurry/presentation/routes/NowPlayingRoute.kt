@@ -28,13 +28,15 @@ internal fun NowPlayingRoute(
     onSkipPrevious: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onExitDemo: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenLibrary: () -> Unit
 ) {
     val track = state.currentTrack
     if (state.isSpotifyNotice || state.queue.isEmpty()) {
-        PlayerNotice(track.title, track.artist, onOpenLibrary)
+        if (state.queue.isEmpty()) PlayerNotice("Spotfurry", "打开音乐库，选择播放来源", onOpenLibrary)
+        else PlayerNotice(track.title, track.artist, onOpenLibrary)
         return
     }
     val remote = state.isSpotifyPlayback
@@ -43,6 +45,7 @@ internal fun NowPlayingRoute(
     var showVolume by remember(remote) { mutableStateOf(false) }
     val playing = state.isPlaying
     val library = PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onOpenLibrary)
+    val artwork = PlayerAction(Icons.Filled.Album, "专辑封面与详情") { showMore = true }
     val queue = PlayerAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", click = onOpenQueue)
     PlayerSurface(
         title = track.title,
@@ -52,7 +55,7 @@ internal fun NowPlayingRoute(
         primary = PlayerAction(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
             if (playing) "暂停" else "播放", !Tap.PlayPause.blockedBy(state), onTogglePlayPause),
         next = PlayerAction(Icons.Filled.SkipNext, "下一首", !Tap.Next.blockedBy(state), onSkipNext),
-        shortcut = if (remote) library else queue,
+        shortcut = if (remote && track.coverUrl != null) artwork else if (remote) library else queue,
         progress = state.progress.takeIf { state.hasProgress },
         timeLabel = "$source · ${state.timeRangeLabel}",
         onVolume = if (state.volumePercent != null) ({ showVolume = true }) else null,
@@ -61,6 +64,9 @@ internal fun NowPlayingRoute(
     VolumePanel(showVolume, if (state.volumePercent == null) "音量不可调" else "${source}音量",
         state.volumePercent, { showVolume = false }) { onVolumeChange(it * 5) }
     PlayerMenu(showMore, "播放选项", { showMore = false }) { spec ->
+        if (remote && track.webUrl != null) {
+            item(key = "cover") { SpotifyCover(track.coverUrl, track.webUrl) }
+        }
         item(key = "details") {
             InfoBanner(title = track.title, body = "${track.artist}\n${state.playbackSummary}")
         }
@@ -78,6 +84,12 @@ internal fun NowPlayingRoute(
                 }, transformationSpec = spec)
         }
         if (!remote) {
+            item(key = "exit-demo") {
+                MenuTile(title = "退出演示", icon = Icons.Filled.Close, onClick = {
+                    showMore = false
+                    onExitDemo()
+                }, transformationSpec = spec)
+            }
             item(key = "like") {
                 MenuTile(title = if (state.isLiked) "已喜欢" else "喜欢这首歌", subtitle = "仅限演示歌曲",
                     icon = if (state.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,

@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.runtime.Composable
@@ -51,7 +52,9 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun LocalAudioRoute(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    interactive: Boolean,
+    fromHome: Boolean = false
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -238,7 +241,8 @@ internal fun LocalAudioRoute(
     }
 
     // Poll actual player position only while playing and visible; never extrapolate from wall time.
-    LaunchedEffect(controller, snapshot.phase) {
+    LaunchedEffect(controller, snapshot.phase, interactive) {
+        if (!interactive) return@LaunchedEffect
         val activeController = controller ?: return@LaunchedEffect
         if (snapshot.phase != TrialPhase.PLAYING) return@LaunchedEffect
         while (true) {
@@ -285,7 +289,8 @@ internal fun LocalAudioRoute(
     PlayerSurface(
         title = snapshot.title,
         subtitle = "本地 · $detail",
-        header = PlayerAction(Icons.Filled.GraphicEq, "查看试听详情") { showReport = true },
+        header = if (fromHome) PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onBack)
+            else PlayerAction(Icons.Filled.GraphicEq, "查看试听详情") { showReport = true },
         previous = PlayerAction(Icons.Filled.Stop, "停止试听", ready && snapshot.active && primary != TrialCommand.STOP) {
             sendTrialCommand(TrialCommand.STOP)
         },
@@ -303,14 +308,14 @@ internal fun LocalAudioRoute(
         onVolume = { showVolume = true },
         onMore = { showMore = true }
     )
-    LocalVolumePanel(showVolume) { showVolume = false }
+    LocalVolumePanel(showVolume, interactive) { showVolume = false }
     PlayerMenu(showMore || showReport, if (showReport) "试听记录" else "本地试听", {
         showMore = false
         showReport = false
     }) { spec ->
         if (!showReport) {
             item(key = "return") {
-                MenuTile(title = "返回实验与工具", icon = Icons.AutoMirrored.Filled.ArrowBack,
+                MenuTile(title = if (fromHome) "音乐库" else "返回开发者选项", icon = Icons.AutoMirrored.Filled.ArrowBack,
                     onClick = {
                         showMore = false
                         onBack()
@@ -369,7 +374,7 @@ private fun statusBody(
             snapshot.phase == TrialPhase.PAUSED -> "已暂停 · 进度保持不变"
             snapshot.phase == TrialPhase.ENDED -> "本段样音已完整播完，已释放资源"
             snapshot.phase == TrialPhase.STOPPED -> "已停止并释放通知与唤醒锁"
-            snapshot.phase == TrialPhase.HEADPHONES -> "耳机已断开或已开启仅蓝牙耳机模式（可在「实验与工具」关闭）"
+            snapshot.phase == TrialPhase.HEADPHONES -> "耳机已断开或已开启仅蓝牙耳机模式（可在「开发者选项」关闭）"
             snapshot.phase == TrialPhase.TIMEOUT -> "准备或暂停超时，已自动停止"
             else -> "样音播放异常，已释放播放器"
         }

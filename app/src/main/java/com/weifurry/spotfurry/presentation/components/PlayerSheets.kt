@@ -91,7 +91,7 @@ internal fun VolumePanel(
 
 /** Only the explicitly opened local control can change STREAM_MUSIC. */
 @Composable
-internal fun LocalVolumePanel(visible: Boolean, onDismiss: () -> Unit) {
+internal fun LocalVolumePanel(visible: Boolean, interactive: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val manager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val stream = AudioManager.STREAM_MUSIC
@@ -102,8 +102,8 @@ internal fun LocalVolumePanel(visible: Boolean, onDismiss: () -> Unit) {
         value = if (max <= 0 || manager.isVolumeFixed) null else
             (100f * manager.getStreamVolume(stream) / max).roundToInt().coerceIn(0, 100)
     }
-    LaunchedEffect(visible, lifecycle) {
-        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(visible, interactive, lifecycle) {
+        if (visible && interactive) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 read()
                 delay(750L)

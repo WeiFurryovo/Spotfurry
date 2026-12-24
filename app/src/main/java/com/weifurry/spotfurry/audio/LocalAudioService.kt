@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.audio
 
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.playback.watchPlayback
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ContentResolver
@@ -58,6 +62,12 @@ class LocalAudioService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var engine: LocalTrialEngine? = null
+    private val publisher = watchPlayback.Publisher(
+        WatchSource.SAMPLE,
+        stop = { engine?.dispatch(TrialCommand.STOP) },
+        pause = { engine?.dispatch(TrialCommand.PAUSE) }
+    )
+
     private var internalMutation = false
     private var pendingTimeout: Runnable? = null
     private var playbackReceiverRegistered = false
@@ -385,6 +395,7 @@ class LocalAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        publisher.close()
         pendingTimeout?.let(mainHandler::removeCallbacks)
         pendingTimeout = null
 
@@ -449,6 +460,19 @@ class LocalAudioService : MediaSessionService() {
             // A resumed AudioTrack can be reused without another initialization callback.
             mainHandler.postDelayed(checkRoute, 350L)
         }
+        publisher.update(
+            if (!snapshot.active) null else WatchTrack(
+                phase = when (snapshot.phase) {
+                    TrialPhase.PLAYING -> WatchPhase.PLAYING
+                    TrialPhase.PAUSED -> WatchPhase.PAUSED
+                    else -> WatchPhase.WAITING
+                },
+                title = snapshot.title,
+                artist = "内置离线样音",
+                positionMs = snapshot.positionMs,
+                durationMs = snapshot.durationMs
+            )
+        )
         mediaSession?.setSessionExtras(snapshot.toBundle())
     }
 

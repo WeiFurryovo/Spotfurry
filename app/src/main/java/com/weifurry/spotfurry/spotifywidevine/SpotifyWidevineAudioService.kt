@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.spotifywidevine
 
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.playback.watchPlayback
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -69,6 +73,12 @@ class SpotifyWidevineAudioService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var stateMachine: SpotifyWidevineStateMachine? = null
+    private val publisher = watchPlayback.Publisher(
+        WatchSource.WIDEVINE,
+        stop = { stateMachine?.stop() },
+        pause = { stateMachine?.pause() }
+    )
+
     private var activeGeneration: Int = 0
     private var internalMutation: Boolean = false
     private var noisyReceiverRegistered: Boolean = false
@@ -547,6 +557,7 @@ class SpotifyWidevineAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        publisher.close()
         if (deviceCallbackRegistered) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
             deviceCallbackRegistered = false
@@ -642,6 +653,19 @@ class SpotifyWidevineAudioService : MediaSessionService() {
     }
 
     private fun onSnapshotUpdated(snapshot: WidevinePlaybackSnapshot) {
+        publisher.update(
+            if (!snapshot.active) null else WatchTrack(
+                phase = when (snapshot.phase) {
+                    WidevinePlaybackPhase.PLAYING -> WatchPhase.PLAYING
+                    WidevinePlaybackPhase.PAUSED -> WatchPhase.PAUSED
+                    else -> WatchPhase.WAITING
+                },
+                title = snapshot.title,
+                artist = snapshot.artist,
+                positionMs = snapshot.positionMs,
+                durationMs = snapshot.durationMs
+            )
+        )
         mediaSession?.setSessionExtras(snapshot.toBundle())
     }
 

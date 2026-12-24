@@ -14,7 +14,7 @@ internal sealed interface RemoteCommand {
 }
 
 /** Main-thread only. Keep pending intent separate from confirmed Spotify snapshots. */
-internal class RemoteCommandQueue {
+internal class RemoteCommandQueue(private val epoch: () -> Long? = { 0L }) {
     private var active: Batch? = null
 
     private var libraryGeneration: Int? = null
@@ -33,6 +33,7 @@ internal class RemoteCommandQueue {
     ) {
         currentCoroutineContext().ensureActive()
         if (!isCurrent()) return
+        val ticket = epoch() ?: return
         val generation = state.spotifyGeneration
         if (isBusy(generation)) return busy()
         libraryGeneration = generation
@@ -40,13 +41,13 @@ internal class RemoteCommandQueue {
         try {
             val result = send()
             currentCoroutineContext().ensureActive()
-            if (generation == state.spotifyGeneration && isCurrent()) complete(result)
+            if (generation == state.spotifyGeneration && ticket == epoch() && isCurrent()) complete(result)
         } finally {
             if (libraryGeneration == generation) libraryGeneration = null
         }
     }
 
-    private class Batch(val generation: Int, state: SpotfurryState) {
+    private class Batch(val generation: Int, val ticket: Long, state: SpotfurryState) {
         val pending = ArrayDeque<RemoteCommand>()
         var volume = state.volumePercent
         var shuffle = state.shuffleEnabled
@@ -99,13 +100,15 @@ internal class RemoteCommandQueue {
     ) {
         val generation = state.spotifyGeneration
         if (!state.acceptsSpotifyResult(generation) || state.isSpotifyNotice || isStartingTrack(generation)) return
-        val running = active?.takeIf { it.generation == generation }
-        val batch = running ?: Batch(generation, state)
+        val ticket = epoch() ?: return
+        val running = active?.takeIf { it.generation == generation && it.ticket == ticket }
+        val batch = running ?: Batch(generation, ticket, state)
         if (!batch.add(tap)) return
         state.invalidateSpotifyReads()
         if (running != null) return
         active = batch
-        fun current() = active === batch && state.acceptsSpotifyResult(generation) && !state.isSpotifyNotice
+        fun current() = active === batch && ticket == epoch() &&
+            state.acceptsSpotifyResult(generation) && !state.isSpotifyNotice
         try {
             while (current() && batch.pending.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()

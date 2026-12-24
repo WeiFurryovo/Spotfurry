@@ -238,4 +238,29 @@ class WearStabilityTest {
         first.cancelAndJoin()
         assertFalse(queue.isBusy(state.spotifyGeneration))
     }
+
+    @Test fun briefLocalSessionInvalidatesQueuedRemoteActions() = runBlocking {
+        val state = remote()
+        val hub = com.weifurry.spotfurry.playback.PlaybackCoordinator()
+        val local = hub.Publisher(com.weifurry.spotfurry.playback.WatchSource.SAMPLE, {}, {})
+        val queue = RemoteCommandQueue { hub.remoteEpoch }
+        val gate = CompletableDeferred<Unit>()
+        var sent = 0
+        suspend fun tap() = queue.submit(state, Tap.Next, {
+            sent++
+            gate.await()
+            Result.success(Unit)
+        }, { error("stale refresh") }, { error("stale error") })
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { tap() }
+        tap()
+        local.update(com.weifurry.spotfurry.playback.WatchTrack(
+            com.weifurry.spotfurry.playback.WatchPhase.PLAYING, "trial", "", 0, 24000
+        ))
+        tap()
+        local.close()
+        gate.complete(Unit)
+        first.join()
+        assertEquals(1, sent)
+        assertFalse(queue.isBusy(state.spotifyGeneration))
+    }
 }

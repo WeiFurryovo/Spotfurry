@@ -3,10 +3,7 @@ package com.weifurry.spotfurry.presentation.routes
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -30,9 +27,6 @@ internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
-    onOpenSpotifySoloist: () -> Unit,
-    onOpenSpotifyNative: () -> Unit,
-    onOpenSpotifyWidevine: () -> Unit,
     onOpenLabTools: () -> Unit
 ) {
     val listState = rememberTransformingLazyColumnState()
@@ -80,36 +74,6 @@ internal fun LibraryRoute(
                     transformationSpec = transformationSpec
                 )
             }
-            item(key = "spotify-soloist") {
-                MenuTile(
-                    title = "云端 Soloist 播放",
-                    subtitle = "个人服务器 · 官方引擎免 Widevine",
-                    icon = Icons.Filled.CloudQueue,
-                    tone = TileTone.INFO,
-                    onClick = onOpenSpotifySoloist,
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "spotify-native") {
-                MenuTile(
-                    title = "手表独立播放",
-                    subtitle = "librespot · Premium 免 Widevine",
-                    icon = Icons.Filled.Headphones,
-                    tone = TileTone.DEFAULT,
-                    onClick = onOpenSpotifyNative,
-                    transformationSpec = transformationSpec
-                )
-            }
-            item(key = "spotify-widevine") {
-                MenuTile(
-                    title = "Widevine 播放",
-                    subtitle = "免费/付费通用 · 需系统 Widevine",
-                    icon = Icons.Filled.Security,
-                    tone = TileTone.DEFAULT,
-                    onClick = onOpenSpotifyWidevine,
-                    transformationSpec = transformationSpec
-                )
-            }
             item(key = "spotify-account") {
                 MenuTile(
                     title = "遥控与账号",
@@ -125,8 +89,8 @@ internal fun LibraryRoute(
             }
             item(key = "lab-tools") {
                 MenuTile(
-                    title = "实验与本机工具",
-                    subtitle = "本地试听 · 硬件检测 · 演示歌单",
+                    title = "开发者选项",
+                    subtitle = "离线试听 · 演示 · 实验功能",
                     icon = Icons.Filled.Tune,
                     tone = TileTone.SUBTLE,
                     onClick = onOpenLabTools,

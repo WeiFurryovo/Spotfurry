@@ -5,6 +5,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
@@ -27,6 +29,7 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.weifurry.spotfurry.audio.AudioOutputPolicy
 import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.BatteryObservationCard
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.SectionLabel
@@ -38,6 +41,11 @@ import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
 @Composable
 internal fun LabToolsRoute(
     state: SpotfurryState,
+    onOpenSpotifySoloist: () -> Unit,
+    onOpenSpotifyNative: () -> Unit,
+    onOpenSpotifyWidevine: () -> Unit,
+    developerMode: Boolean,
+    onDeveloperMode: (Boolean) -> Unit,
     onOpenLocalAudio: () -> Unit,
     onOpenAppleMusic: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit,
@@ -78,7 +86,7 @@ internal fun LabToolsRoute(
                             ),
                     transformation = surfaceTransformation(transformationSpec)
                 ) {
-                    Text("实验与工具")
+                    Text("开发者选项")
                 }
             }
             item(key = "lab-section-local") {
@@ -89,9 +97,9 @@ internal fun LabToolsRoute(
                     title = "仅蓝牙耳机播放",
                     subtitle =
                         if (headphonesOnly) {
-                            "已开启 · 阻止手表扬声器外放"
+                            "已开启 · 阻止内置扬声器外放"
                         } else {
-                            "已关闭 · 允许手表扬声器直接外放"
+                            "已关闭 · 允许内置扬声器直接外放"
                         },
                     icon =
                         if (headphonesOnly) {
@@ -116,6 +124,49 @@ internal fun LabToolsRoute(
                     onClick = onOpenLocalAudio,
                     transformationSpec = transformationSpec
                 )
+            }
+            item(key = "power-observation") { BatteryObservationCard(transformationSpec) }
+            item(key = "lab-section-experiments") { SectionLabel("实验功能") }
+            item(key = "lab-options") {
+                MenuTile(
+                    title = if (developerMode) "隐藏实验入口" else "显示实验入口",
+                    subtitle = "仅本次使用，含歌曲详情页",
+                    icon = Icons.Filled.Security,
+                    onClick = { onDeveloperMode(!developerMode) },
+                    transformationSpec = transformationSpec
+                )
+            }
+            if (developerMode) {
+                item(key = "spotify-soloist") {
+                    MenuTile(
+                        title = "云端 Soloist 播放",
+                        subtitle = "需独立服务器 · 未验收",
+                        icon = Icons.Filled.CloudQueue,
+                        tone = TileTone.INFO,
+                        onClick = onOpenSpotifySoloist,
+                        transformationSpec = transformationSpec
+                    )
+                }
+                item(key = "spotify-native") {
+                    MenuTile(
+                        title = "原生播放实验",
+                        subtitle = "设备兼容性待确认",
+                        icon = Icons.Filled.Headphones,
+                        tone = TileTone.DEFAULT,
+                        onClick = onOpenSpotifyNative,
+                        transformationSpec = transformationSpec
+                    )
+                }
+                item(key = "spotify-widevine") {
+                    MenuTile(
+                        title = "Widevine 播放",
+                        subtitle = "需设备支持 · 未验收",
+                        icon = Icons.Filled.Security,
+                        tone = TileTone.DEFAULT,
+                        onClick = onOpenSpotifyWidevine,
+                        transformationSpec = transformationSpec
+                    )
+                }
             }
             item(key = "lab-apple-music") {
                 MenuTile(

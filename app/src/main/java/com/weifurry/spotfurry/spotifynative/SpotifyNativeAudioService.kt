@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.spotifynative
 
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.playback.watchPlayback
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -72,6 +76,12 @@ class SpotifyNativeAudioService : MediaSessionService() {
     private val sinkStopped = AtomicBoolean(true)
 
     private var stateMachine: SpotifyNativeStateMachine? = null
+    private val publisher = watchPlayback.Publisher(
+        WatchSource.NATIVE,
+        stop = { stateMachine?.stop() },
+        pause = { stateMachine?.pause() }
+    )
+
     private var sessionPlayer: NativeSessionPlayer? = null
     private var mediaSession: MediaSession? = null
 
@@ -506,6 +516,7 @@ class SpotifyNativeAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        publisher.close()
         sinkPaused.set(false)
         sinkStopped.set(true)
         pauseAndFlushTrackImmediate()
@@ -602,6 +613,19 @@ class SpotifyNativeAudioService : MediaSessionService() {
         } else {
             releaseWakeLock()
         }
+        publisher.update(
+            if (!snapshot.active) null else WatchTrack(
+                phase = when (snapshot.phase) {
+                    NativePlaybackPhase.PLAYING -> WatchPhase.PLAYING
+                    NativePlaybackPhase.PAUSED -> WatchPhase.PAUSED
+                    else -> WatchPhase.WAITING
+                },
+                title = snapshot.title,
+                artist = snapshot.artist,
+                positionMs = snapshot.positionMs,
+                durationMs = snapshot.durationMs
+            )
+        )
         mediaSession?.setSessionExtras(snapshot.toBundle())
         sessionPlayer?.notifyStateChanged()
     }

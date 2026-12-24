@@ -188,8 +188,26 @@ internal class SpotfurryState internal constructor(
         rebuildShuffleOrderIfNeeded()
     }
 
+    fun leaveDemo(authenticated: Boolean) {
+        if (isSpotifyPlayback) return
+        if (authenticated) {
+            openSpotifyRemote()
+            return
+        }
+        queue = emptyList()
+        currentTrackId = EmptyTrack.id
+        isPlaying = false
+        hasProgress = false
+        elapsedSeconds = 0
+        shuffleEnabled = false
+        shuffleOrder = emptyList()
+        shufflePosition = 0
+        volumePercent = null
+        repeatMode = RepeatMode.Queue
+    }
+
     fun loadPlaylist(playlist: Playlist) {
-        if (isSpotifyPlayback) {
+        if (isSpotifyPlayback || queue.isEmpty()) {
             spotifyGeneration++
             shuffleEnabled = false
             shuffleOrder = emptyList()
@@ -479,6 +497,7 @@ internal class SpotfurryState internal constructor(
     }
 
     fun saveSelection(): String {
+        if (!isSpotifyPlayback && queue.isEmpty()) return "empty"
         if (origin == Origin.SpotifySuspended) return "suspended"
         if (isSpotifyPlayback) return "remote"
         val playlist = playlists.firstOrNull { it.tracks == queue } ?: return "preview"
@@ -494,6 +513,7 @@ internal class SpotfurryState internal constructor(
 
     companion object {
         fun restoreSelection(saved: String, authenticated: Boolean): SpotfurryState {
+            if (saved == "empty") return initial(authenticated)
             val state = preview()
             if (saved == "suspended") {
                 state.openSpotifyRemote()
@@ -506,9 +526,9 @@ internal class SpotfurryState internal constructor(
                 return state
             }
             val bookmark = runCatching { Json.decodeFromString<PreviewBookmark>(saved) }.getOrNull()
-                ?: return state
-            val playlist = state.playlists.firstOrNull { it.id == bookmark.playlist } ?: return state
-            val selected = playlist.tracks.firstOrNull { it.id == bookmark.track } ?: return state
+                ?: return initial(false)
+            val playlist = state.playlists.firstOrNull { it.id == bookmark.playlist } ?: return initial(false)
+            val selected = playlist.tracks.firstOrNull { it.id == bookmark.track } ?: return initial(false)
             state.loadPlaylist(playlist)
             state.currentTrackId = selected.id
             state.elapsedSeconds = bookmark.elapsed.coerceIn(0, selected.durationSeconds)
@@ -524,6 +544,12 @@ internal class SpotfurryState internal constructor(
             state.likedTrackIds = bookmark.liked.toSet().intersect(state.playlists.flatMap { it.tracks }.map { it.id }.toSet())
             return state
         }
+
+        fun initial(authenticated: Boolean): SpotfurryState =
+            SpotfurryState(previewPlaylists(), emptyList(), EmptyTrack.id).apply {
+                volumePercent = null
+                if (authenticated) openSpotifyRemote()
+            }
 
         fun preview(): SpotfurryState {
             val playlists = previewPlaylists()
