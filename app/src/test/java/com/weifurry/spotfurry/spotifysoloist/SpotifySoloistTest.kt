@@ -899,7 +899,9 @@ class SpotifySoloistTest {
             notFoundConn.disconnect()
             assertEquals(4, forwarded.size)
         } finally {
-            server.close()
+            // close() wakes accept(); the JVM can defer the last native close until it returns.
+            // Wait for actual termination before the existing connection-refusal check.
+            assertTrue("Relay listener did not exit", server.closeAndAwaitListener(2_000L))
             // Calling close() again must be idempotent.
             server.close()
         }

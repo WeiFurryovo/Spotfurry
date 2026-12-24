@@ -285,6 +285,16 @@ internal class SoloistConnectRelayServer(
         )
     }
 
+    /** For callers that must observe completed shutdown off the UI thread, before reusing the port. */
+    internal fun closeAndAwaitListener(timeoutMs: Long): Boolean {
+        require(timeoutMs > 0)
+        val listener = acceptThread
+        close()
+        if (listener == null) return true
+        listener.join(timeoutMs)
+        return !listener.isAlive
+    }
+
     override fun close() {
         val wasRunning = running.getAndSet(false)
         val socketToClose = serverSocket
