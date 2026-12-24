@@ -34,6 +34,10 @@ internal data object SpotifyLibraryScreen : SpotfurryScreen
 internal data object LocalAudioScreen : SpotfurryScreen
 
 @Serializable
+internal data object LocalDocumentScreen : SpotfurryScreen
+
+// Deserialize #74 back stacks to an inert migration screen. No route can start these engines.
+@Serializable
 internal data object SpotifyNativeScreen : SpotfurryScreen
 
 @Serializable

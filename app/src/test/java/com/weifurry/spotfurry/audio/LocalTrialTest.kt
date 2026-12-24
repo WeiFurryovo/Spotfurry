@@ -1,6 +1,7 @@
 package com.weifurry.spotfurry.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -387,5 +388,48 @@ class LocalTrialTest {
         engine.onOutputDisconnected()
         assertEquals(51, backend.preparedIndices.size)
         assertEquals(1, backend.releaseCount)
+    }
+
+    @Test fun pendingLoadCannotResumeAfterSystemPause() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        engine.dispatch(TrialCommand.START)
+        val token = requireNotNull(timer.scheduledToken)
+        engine.onExternalPause()
+        assertEquals(TrialPhase.PAUSED, engine.snapshot.phase)
+        val pausedCalls = backend.pauseCount
+        engine.onPlaybackReady(true)
+        engine.onTimeout(token)
+        assertEquals(TrialPhase.PAUSED, engine.snapshot.phase)
+        assertEquals(pausedCalls + 1, backend.pauseCount)
+        assertEquals(0, backend.resumeCount)
+    }
+
+    @Test fun disconnectDuringLoadStaysStoppedEvenAfterOutputReturns() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        engine.dispatch(TrialCommand.START)
+        val token = requireNotNull(timer.scheduledToken)
+        backend.safeOutput = false
+        engine.onOutputDisconnected()
+        backend.safeOutput = true
+        engine.onPlaybackReady(true)
+        engine.dispatch(TrialCommand.RESUME)
+        engine.onTimeout(token)
+        assertEquals(TrialPhase.HEADPHONES, engine.snapshot.phase)
+        assertEquals(1, backend.releaseCount)
+        assertEquals(0, backend.resumeCount)
+    }
+
+    @Test fun onlyUserDocumentReferencesAreAccepted() {
+        for (location in listOf(null, "https://example.org/test", "file:///sdcard/test", "content:///clip", "content://provider", "spotify:track:sample", "content://example/" + "x".repeat(8200))) {
+            assertNull(LocalDocument.selected(location, "title"))
+        }
+        val item = requireNotNull(LocalDocument.selected("content://provider/document/42", " test\nfile "))
+        assertEquals("testfile", item.title)
+        assertFalse(item.toString().contains("provider"))
+        assertEquals("本地音频", LocalDocument.selected(item.location, null)?.title)
     }
 }

@@ -1,25 +1,21 @@
-# Spotfurry 0.2.0 · Wear OS 测试版
+# Spotfurry 0.3.0 · Wear OS 测试版
 
-本分支 `review/wear-0.2.0` 从 #73 的 `584029c` 继续。首页显示正在使用的本机会话。没有本机会话时，有效登录可以查看 Spotify 遥控状态，未登录时从音乐库开始。仅在「音乐库 → 开发者选项」里主动选择演示歌单后，才会显示模拟进度。
+`review/wear-0.3.0` 是从 #74（`ccc5b62`）分出的日常使用版。本版保留 Spotify 音乐库与遥控，增加系统选取的本机单曲播放。**没有接入 Spotify 独立全曲播放。**
 
-- 在歌曲详情和遥控播放器的更多菜单中查看专辑封面。点封面打开对应的 Spotify 页面。封面仅做临时内存缓存，网络不可用时保留文字和控制。
-- 通过「音乐库 → 开发者选项 → 手表本地试听」验证本机输出和后台播放。实验引擎入口默认隐藏，在开发者选项里可临时显示。
-- 在开发者选项中手动开始、结束整机耗电观察。结果仅保留在当前进程中。
+## 选择来源
 
-**仍待验证**　TicWatch Pro 3 的蓝牙输出、熄屏连续性、实际续航和独立 Spotify 全曲播放。步骤及限制见 [HANDOFF.md](HANDOFF.md)。
+| 入口 | 声音从哪里来 | 需要什么 |
+|---|---|---|
+| 音乐库 → 本地文件 | 本机音频输出 | 系统文件选择器、可读且可解码的音频，点播放后才开始 |
+| 音乐库 → Spotify 音乐库 → 歌曲详情 | Spotify 当前活跃设备 | 登录、遥控权限和可控设备，点击点播时再次确认设备 |
+| 音乐库 → 开发者选项 → 手表本地试听 | 本机音频输出 | 内置两段离线样音，无需账号 |
+| 开发者选项中的演示歌单 | 无声 | 用于查看界面，可从更多菜单退出 |
 
-## 当前已实现
+本机文件每次打开一首，不扫描曲库，不索取全盘读取权限，不保存长期文件访问权。部分手表没有系统文件选择器。若无法选择文件，可用内置样音检查耳机和后台播放。
 
-- `Wear OS + Kotlin + Compose for Wear OS` 项目结构
-- 首页 `Home` 与播放页共用圆屏控件，标注当前来源
-- 播放页 `Now Playing`，包含播放/暂停、上一首、下一首、喜欢、随机、重复、音量调节
-- 音乐库页 `Library`，提供 Spotify 音乐库、遥控与账号、开发者选项
-- 队列页 `Queue`，可直接点选队列中的歌曲
-- 演示模式可通过播放器的更多菜单退出
-- Apple Music 实验页，可检测本地 MusicKit SDK、发起登录并测试 catalog 歌曲播放
-- Apple Music 扫码登录原型，手表显示二维码和短码，手机端后续可通过配对后端完成授权
-- Spotify 扫码、音乐库、已有设备遥控，另有独立的实验播放入口
-- 音乐库 → 开发者选项 → 手表本地试听，支持离线样音、切换、暂停以及查看最近一次试听记录
+首次扫码与账号管理在「音乐库 → 遥控与账号」。歌曲详情和遥控的更多菜单支持原比例封面及原始页面链接，缓存只在内存中保留，最多 6 项、1 MiB。若旧登录未记录遥控权限，控制保持只读，可以在账号页重新授权。
+
+旧实验源码和测试保留在 `review/wear-0.2.0` 的 `ccc5b62`。本分支不包含 Soloist 音频桥、网页凭据导入、局域网配对服务及 librespot 内核。系统 DRM 能力检测只用于诊断。升级、验证与限制见 [HANDOFF.md](HANDOFF.md)。
 
 ## 项目结构
 
@@ -31,6 +27,8 @@
 │   │   └── README.md
 │   └── src/main
 │       ├── AndroidManifest.xml
+│       ├── java/com/weifurry/spotfurry/audio
+│       ├── java/com/weifurry/spotfurry/playback
 │       ├── java/com/weifurry/spotfurry/data/applemusic
 │       ├── java/com/weifurry/spotfurry/data/auth
 │       ├── java/com/weifurry/spotfurry/data/spotify
@@ -49,56 +47,16 @@
 └── settings.gradle.kts
 ```
 
-## 设计取向
+## 构建与验证
 
-- 以手表场景优先，不按手机思路硬缩小
-- 把“正在播放”做成最高优先级入口
-- 页面结构尽量少层级，避免用户在小屏幕里迷路
-- 先把本地状态模型跑通，再接真实鉴权和在线播放控制
-- 真实平台播放优先验证 Apple Music，因为 MusicKit for Android 更接近“App 内直接播放完整曲库”的目标
+使用 JDK 17、Android SDK 36 和 Build Tools 36.0.0。日常构建无需 Rust、NDK 或额外音频服务器。
 
-## 下一步建议
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+python3 tools/check_daily_apk.py app/build/outputs/apk/debug/app-debug.apk
+```
 
-### 第一阶段
-
-- 在真机手表上验证 Apple MusicKit SDK 是否能登录和在线播放
-- 把假数据替换成真实的领域层与仓库层
-- 增加专辑封面、真实播放进度、收藏列表
-
-### 第二阶段
-
-- 接入 Apple Music catalog / library 数据
-- 将首页播放按钮切到真实 MusicKit 播放状态
-- 处理未登录、未订阅、SDK 不可用、播放失败等状态
-
-### 第三阶段
-
-- 验证无 WebView 的原生授权与本机播放入口，保持遥控与本机播放分离
-- 在真机验证 Media3 的熄屏播放、耳机断开和连续切换
-- 增加 Tile、Complication、通知控制和语音入口
-- 针对圆屏和方屏分别优化布局
-
-## 开发说明
-
-当前工程已经包含 Gradle Wrapper，可直接用仓库内的 `./gradlew` 构建。验证命令：`./gradlew :app:testDebugUnitTest :app:assembleDebug`。
-
-你本地继续推进时建议：
-
-1. 用 Android Studio 打开本项目。
-2. 安装 `JDK 17+` 与最新的 Wear OS SDK。
-3. 执行 `./gradlew assembleDebug --stacktrace` 验证构建。
-4. 需要包含原生库的完整调试包时，按 [交接文档](HANDOFF.md) 使用 Android Build。在真机确认音频输出。
-
-## 自动构建
-
-仓库已经添加 GitHub Actions 工作流：
-
-- 文件位置：`.github/workflows/android-build.yml`
-- 触发方式：`push 到 main`、`pull request`、手动 `workflow_dispatch`
-- 构建内容：`debug APK`
-- 产物位置：Actions 页面中的 `spotfurry-debug-apk`
-
-当前工作流安装 JDK 17、Android SDK 36、NDK 和 Rust 目标，生成 ARM 原生库，再运行单元测试和 debug 构建。
+GitHub Actions 的 Android Build 工作流生成 `spotfurry-debug-apk`。安装前核对所选分支与提交号。
 
 ## Debug 签名
 
@@ -114,8 +72,8 @@ Debug 构建使用仓库内固定测试签名：
 
 当前仓库已经预留 Apple Music 实验播放入口：
 
-- 页面入口：`音乐库` -> `Apple Music 实验`
-- 扫码入口：`音乐库` -> `Apple Music 实验` -> `手机扫码登录`
+- 页面入口：`音乐库` → `开发者选项` → `Apple Music 实验`
+- 扫码入口：`音乐库` → `开发者选项` → `Apple Music 实验` -> `手机扫码登录`
 - 默认扫码后端：`https://spotfurry-auth.weifurry-c80.workers.dev`
 - SDK 位置：`app/libs/`
 - 配置方式：使用本机 Gradle 属性，不要写入仓库内的 `gradle.properties`
@@ -150,7 +108,7 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 
 ## Spotify 扫码与遥控
 
-入口：**音乐库 → Spotify 遥控与账号**。手机浏览器只负责扫码授权，手表不打开 WebView。账号页显示登录能否续期和已知的音乐库授权状态，可以直接重新授权，无须先清除旧登录。
+入口为 **音乐库 → 遥控与账号**。手机浏览器只负责扫码授权，手表不打开 WebView。账号页显示登录能否续期和已知的音乐库授权状态，可以直接重新授权，无须先清除旧登录。
 
 - **音乐库**：在「音乐库 → Spotify 音乐库」浏览歌单、歌单曲目和已喜欢的歌曲，每页 10 项。点开歌曲后确认点播，命令发往已有的 Spotify 播放设备。没有可用设备时请先在 Spotify 中开始播放。分享或关注的歌单可能没有曲目访问权限。
 - **遥控**：展示 Web API 返回的当前曲目和设备，而非完整的远端队列。单条命令收到 403 时只提示该操作失败；读取播放状态被拒绝、登录失效或限流时才停止轮询。即使设备名叫 Watch，也不说明 Spotfurry 在手表上输出了音频。
@@ -164,13 +122,13 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 
 遇到手表直连 Spotify 登录服务的网络故障时，可在没有可续期登录的情况下手动选择「尝试短期登录」。这会用新的二维码，由配对服务代换令牌，仅适用于可信的自建配对服务，无法自动续期。不会重用失败的授权码，也不代理音乐库或播放请求。右侧刷新按钮默认恢复 PKCE。
 
-扫码与遥控使用 `SpotfurryAuth` 做授权。Soloist 实验依赖独立的音频服务器，与扫码服务分开。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
+扫码与遥控使用 `SpotfurryAuth` 做授权。本版本不转发音频。需要自定义配对服务时，在用户级 `~/.gradle/gradle.properties` 中设置 `spotfurry.spotifyAuthBaseUrl`（HTTPS）。不再把 Spotify 测试令牌或播放 URI 编入 APK。
 
 [Wear OS 播放迁移评估及验收清单](docs/wear-playback-review.md)
 
 ### SpotifyAuth 后端
 
-Spotify 扫码登录后端放在独立仓库 `SpotfurryAuth`，本仓库的 `server/soloist-bridge` 属于另一个实验服务。
+Spotify 扫码登录后端放在独立仓库 `SpotfurryAuth`，其部署与本客户端更新相互独立。
 
 后端需要提供这些接口：
 

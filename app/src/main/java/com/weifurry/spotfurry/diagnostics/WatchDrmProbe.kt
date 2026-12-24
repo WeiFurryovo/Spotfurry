@@ -1,4 +1,4 @@
-package com.weifurry.spotfurry.spotifynative
+package com.weifurry.spotfurry.diagnostics
 
 import android.media.MediaDrm
 import android.os.Build
@@ -11,7 +11,6 @@ internal data class WatchDrmReport(
     val vendor: String?,
     val version: String?,
     val abis: String,
-    val nativeCoreLoaded: Boolean,
     val error: String? = null
 ) {
     fun summary(): String {
@@ -28,12 +27,13 @@ internal data class WatchDrmReport(
                 lines += "CDM：$meta"
             }
         } else {
-            lines += "Widevine：不支持（无系统 Widevine CDM）"
+            lines += "未检测到系统 Widevine 支持"
         }
         if (!error.isNullOrBlank()) {
             lines += "探针备注：$error"
         }
-        lines += "ABI：$abis · 原生库：${if (nativeCoreLoaded) "已加载" else "未加载"}"
+        lines += "ABI · $abis"
+        lines += "仅检测系统能力，不代表音乐服务已授权。"
         return lines.joinToString("\n")
     }
 }
@@ -44,7 +44,6 @@ internal object WatchDrmProbe {
 
     fun inspect(): WatchDrmReport {
         val abis = Build.SUPPORTED_ABIS?.joinToString(", ").orEmpty().ifBlank { "unknown" }
-        val nativeLoaded = LibrespotBridge.isAvailable
 
         val supported =
             runCatching { MediaDrm.isCryptoSchemeSupported(WIDEVINE_UUID) }.getOrDefault(false)
@@ -56,7 +55,6 @@ internal object WatchDrmProbe {
                 vendor = null,
                 version = null,
                 abis = abis,
-                nativeCoreLoaded = nativeLoaded
             )
         }
 
@@ -77,7 +75,6 @@ internal object WatchDrmProbe {
                 vendor = vendor,
                 version = version,
                 abis = abis,
-                nativeCoreLoaded = nativeLoaded
             )
         } catch (e: Exception) {
             WatchDrmReport(
@@ -87,7 +84,6 @@ internal object WatchDrmProbe {
                 vendor = null,
                 version = null,
                 abis = abis,
-                nativeCoreLoaded = nativeLoaded,
                 error = "打开 Widevine 失败：${e.javaClass.simpleName}"
             )
         } finally {

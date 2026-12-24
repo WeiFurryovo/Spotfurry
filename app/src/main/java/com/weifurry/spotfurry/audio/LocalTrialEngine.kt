@@ -54,10 +54,12 @@ internal class LocalTrialEngine(
     }
 
     fun onPlaybackReady(isPlaying: Boolean): TrialSnapshot {
+        if (!isPlaying) return snapshot
         if (snapshot.phase != TrialPhase.PREPARING && snapshot.phase != TrialPhase.PLAYING) {
+            // A queued ready callback cannot reverse an explicit pause or a lost output.
+            if (snapshot.phase == TrialPhase.PAUSED) backend.pause()
             return snapshot
         }
-        if (!isPlaying) return snapshot
         if (!backend.hasSafeOutput()) {
             return onOutputDisconnected()
         }
@@ -106,6 +108,7 @@ internal class LocalTrialEngine(
     }
 
     fun onExternalPause(): TrialSnapshot {
+        if (snapshot.phase == TrialPhase.PREPARING) return onAudioFocusLost()
         if (snapshot.phase != TrialPhase.PLAYING) return snapshot
         val position = backend.currentPositionMs()
         val duration = backend.durationMs()

@@ -99,7 +99,7 @@ internal class RemoteCommandQueue(private val epoch: () -> Long? = { 0L }) {
         failure: (Throwable) -> Unit
     ) {
         val generation = state.spotifyGeneration
-        if (!state.acceptsSpotifyResult(generation) || state.isSpotifyNotice || isStartingTrack(generation)) return
+        if (!state.acceptsSpotifyResult(generation) || state.isSpotifyNotice || !state.controlAllowed || isStartingTrack(generation)) return
         val ticket = epoch() ?: return
         val running = active?.takeIf { it.generation == generation && it.ticket == ticket }
         val batch = running ?: Batch(generation, ticket, state)
@@ -144,6 +144,7 @@ internal fun RemoteCommandQueue.Tap.description() = when (this) {
 }
 
 internal fun RemoteCommandQueue.Tap.blockedBy(state: SpotfurryState): Boolean {
+    if (state.isSpotifyPlayback && !state.controlAllowed) return true
     val blocked = state.disallowed
     return when (this) {
         RemoteCommandQueue.Tap.PlayPause -> (if (state.isPlaying) "pausing" else "resuming") in blocked

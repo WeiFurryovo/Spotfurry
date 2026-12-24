@@ -37,6 +37,7 @@ internal fun Throwable.spotifyHint(): String {
     val api = chain.filterIsInstance<SpotifyApiException>().firstOrNull()
     return when {
         session?.reason in setOf("LOGIN", "EXPIRED") || api?.statusCode == 401 -> "登录已失效，请扫码授权"
+        session?.reason == "DEVICE_CHANGED" -> "播放设备已变化，请重新确认"
         session?.reason == "CHANGED" -> "账号已切换，请重试"
         session?.reason == "STORAGE" -> "手表安全存储不可用，请稍后重试"
         session?.reason == "SCOPE" || api?.denial == Denial.SCOPE -> "缺少此功能的授权，请在账号页重新授权"

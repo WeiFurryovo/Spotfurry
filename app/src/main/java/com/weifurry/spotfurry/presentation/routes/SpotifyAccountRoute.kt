@@ -20,6 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
+import com.weifurry.spotfurry.playback.playbackAccess
+import com.weifurry.spotfurry.playback.Access
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -127,7 +129,9 @@ internal fun SpotifyAccountRoute(
                         },
                     color = if (scopesIncomplete) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
                 )
-                AccountButton("进入遥控", tone = AccountButtonTone.PRIMARY) {
+                val access = account.playbackAccess()
+                Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
+                AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {
                     signedIn = account.hasSession()
                     if (signedIn) onUseRemote()
                 }

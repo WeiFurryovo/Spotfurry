@@ -3,6 +3,10 @@ package com.weifurry.spotfurry.presentation.routes
 import android.content.ComponentName
 import android.os.Bundle
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
+import com.weifurry.spotfurry.audio.LocalDocument
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.watchPlayback
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -54,7 +58,9 @@ import kotlinx.coroutines.delay
 internal fun LocalAudioRoute(
     onBack: () -> Unit,
     interactive: Boolean,
-    fromHome: Boolean = false
+    fromHome: Boolean = false,
+    document: LocalDocument? = null,
+    onReselect: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -62,6 +68,9 @@ internal fun LocalAudioRoute(
     val mainExecutor = remember(appContext) { ContextCompat.getMainExecutor(appContext) }
 
     val report by LocalAudioService.trialReport.collectAsStateWithLifecycle()
+    val live by watchPlayback.active.collectAsStateWithLifecycle()
+    val activeDocument = live?.takeIf { it.source == WatchSource.DOCUMENT }
+    val fileMode = activeDocument != null || document != null
     var snapshot by remember { mutableStateOf(TrialSnapshot()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var connectionError by remember { mutableStateOf<String?>(null) }
@@ -97,12 +106,20 @@ internal fun LocalAudioRoute(
 
     fun sendTrialCommand(command: TrialCommand) {
         val activeController = controller ?: return
-        if (commandInFlight || !snapshot.allows(command)) return
+        if (!interactive || commandInFlight || !snapshot.allows(command)) return
+        if (command == TrialCommand.START && (fromHome || watchPlayback.active.value != null)) return
+        if (command == TrialCommand.OTHER && fileMode) return
+        val open = document?.takeIf { command == TrialCommand.START }
+        val action = if (open == null) LocalAudioService.commandAction(command) else LocalAudioService.ACTION_DOCUMENT_START
+        val args = if (open == null) Bundle.EMPTY else Bundle().apply {
+            putString(LocalAudioService.EXTRA_DOCUMENT, open.location)
+            putString(LocalAudioService.EXTRA_TITLE, open.title)
+        }
         commandInFlight = true
         val future =
             activeController.sendCustomCommand(
-                SessionCommand(LocalAudioService.commandAction(command), Bundle.EMPTY),
-                Bundle.EMPTY
+                SessionCommand(action, Bundle.EMPTY),
+                args
             )
         future.addListener(
             {
@@ -273,7 +290,9 @@ internal fun LocalAudioRoute(
     var showMore by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
-    val ready = controller != null && !commandInFlight && connectionError == null
+    val title = activeDocument?.track?.title ?: document?.title ?: snapshot.title
+    val ready = interactive && controller != null && !commandInFlight && connectionError == null &&
+        (snapshot.active || (!fromHome && live == null))
     val primary = snapshot.primary
     val other = TrialSnapshot.trackTitles[snapshot.otherIndex]
     val progress = formatTrialProgress(snapshot)
@@ -282,25 +301,33 @@ internal fun LocalAudioRoute(
         controller == null -> "连接中"
         snapshot.phase == TrialPhase.PLAYING -> progress
         snapshot.phase == TrialPhase.IDLE -> "未开始"
+        snapshot.phase == TrialPhase.FAILED -> "播放失败"
+        snapshot.phase == TrialPhase.TIMEOUT -> "播放超时"
         snapshot.phase == TrialPhase.HEADPHONES -> "检查耳机"
         else -> snapshot.phase.label
     }
-    val history = PlayerAction(Icons.Filled.History, "试听记录") { showReport = true }
+    val history = PlayerAction(Icons.Filled.History, "播放记录") { showReport = true }
     PlayerSurface(
-        title = snapshot.title,
-        subtitle = "本地 · $detail",
+        title = title,
+        subtitle = if (fileMode) "文件 · $detail" else "试听 · $detail",
         header = if (fromHome) PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onBack)
-            else PlayerAction(Icons.Filled.GraphicEq, "查看试听详情") { showReport = true },
-        previous = PlayerAction(Icons.Filled.Stop, "停止试听", ready && snapshot.active && primary != TrialCommand.STOP) {
+            else PlayerAction(Icons.Filled.GraphicEq, "查看播放详情") { showReport = true },
+        previous = PlayerAction(Icons.Filled.Stop, "停止播放", ready && snapshot.active && primary != TrialCommand.STOP) {
             sendTrialCommand(TrialCommand.STOP)
         },
         primary = if (connectionError != null) {
             PlayerAction(Icons.Filled.Refresh, "重新连接服务") { reconnectTick++ }
         } else {
-            PlayerAction(primaryIcon(primary), primaryLabel(primary, snapshot), ready) { sendTrialCommand(primary) }
+            PlayerAction(primaryIcon(primary), primaryLabel(primary, title), ready) { sendTrialCommand(primary) }
         },
-        next = PlayerAction(Icons.Filled.SkipNext, "切换到$other", ready && snapshot.allows(TrialCommand.OTHER)) {
-            sendTrialCommand(TrialCommand.OTHER)
+        next = when {
+            fileMode && (snapshot.active || fromHome) -> PlayerAction(Icons.Filled.LibraryMusic, "返回音乐库", click = onBack)
+            fileMode -> PlayerAction(Icons.Filled.FolderOpen, "选择其他文件", onReselect != null && !commandInFlight) {
+                onReselect?.invoke()
+            }
+            else -> PlayerAction(Icons.Filled.SkipNext, "切换到$other", ready && snapshot.allows(TrialCommand.OTHER)) {
+                sendTrialCommand(TrialCommand.OTHER)
+            }
         },
         shortcut = history,
         progress = playbackFraction(snapshot.positionMs, snapshot.durationMs),
@@ -309,13 +336,13 @@ internal fun LocalAudioRoute(
         onMore = { showMore = true }
     )
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
-    PlayerMenu(showMore || showReport, if (showReport) "试听记录" else "本地试听", {
+    PlayerMenu(showMore || showReport, if (showReport) "播放记录" else if (fileMode) "本地文件" else "本地试听", {
         showMore = false
         showReport = false
     }) { spec ->
         if (!showReport) {
             item(key = "return") {
-                MenuTile(title = if (fromHome) "音乐库" else "返回开发者选项", icon = Icons.AutoMirrored.Filled.ArrowBack,
+                MenuTile(title = if (fromHome || fileMode) "音乐库" else "返回开发者选项", icon = Icons.AutoMirrored.Filled.ArrowBack,
                     onClick = {
                         showMore = false
                         onBack()
@@ -323,16 +350,28 @@ internal fun LocalAudioRoute(
             }
         }
         item(key = "status") {
-            InfoBanner(title = snapshot.title, body = statusBody(snapshot, controller != null, connectionError),
+            val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
+                connectionError != null -> "本机媒体服务未连接，请重试"
+                snapshot.phase == TrialPhase.FAILED -> "无法读取或解码文件，请重新选择"
+                snapshot.phase == TrialPhase.HEADPHONES -> "请检查耳机与音频输出设置"
+                else -> "$detail · 本机音频"
+            }
+            InfoBanner(title = title, body = body,
                 tone = statusBannerTone(snapshot, connectionError))
         }
         item(key = "report") {
             val last = report
-            InfoBanner(title = "最近一次试听", body = last?.summary ?: "播放后可查看音频输出、切换次数和熄屏期间的进度。",
-                badge = last?.phase?.let { if (it == TrialPhase.HEADPHONES) "输出中断" else it.label })
+            InfoBanner(title = "最近一次播放", body = last?.summary ?: "播放后可查看音频输出、切换次数和熄屏期间的进度。",
+                badge = last?.phase?.let { when (it) {
+                    TrialPhase.HEADPHONES -> "输出中断"
+                    TrialPhase.FAILED -> "失败"
+                    TrialPhase.TIMEOUT -> "超时"
+                    else -> it.label
+                } })
         }
         item(key = "note") {
-            InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")
+            if (fileMode) InfoBanner("本地文件", "单曲播放。停止后可重新选择文件，退出后不保存文件路径。")
+            else InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")
         }
     }
 }
@@ -381,15 +420,12 @@ private fun statusBody(
     return "$progressLine\n$hint"
 }
 
-private fun primaryLabel(command: TrialCommand, snapshot: TrialSnapshot): String =
-    when (command) {
-        TrialCommand.START ->
-            if (snapshot.phase == TrialPhase.IDLE) "开始试听「${snapshot.title}」"
-            else "重新试听「${snapshot.title}」"
-        TrialCommand.PAUSE -> "暂停试听"
-        TrialCommand.RESUME -> "继续试听"
-        TrialCommand.STOP -> "停止准备"
-        TrialCommand.OTHER -> "切换样音"
-    }
+private fun primaryLabel(command: TrialCommand, title: String): String = when (command) {
+    TrialCommand.START -> "播放「$title」"
+    TrialCommand.PAUSE -> "暂停"
+    TrialCommand.RESUME -> "继续播放"
+    TrialCommand.STOP -> "取消加载"
+    TrialCommand.OTHER -> "切换样音"
+}
 
 private const val POSITION_POLL_INTERVAL_MS = 500L

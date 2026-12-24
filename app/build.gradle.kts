@@ -14,8 +14,8 @@ android {
         applicationId = "com.weifurry.spotfurry"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         resValue(
             "string",
@@ -87,6 +87,8 @@ android {
     }
 
     packaging {
+        // Do not package a stale binary left by switching from an experiment branch.
+        jniLibs.excludes += "**/libspotfurry_librespot.so"
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -100,7 +102,6 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.media3.exoplayer)
-    implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.session)
     implementation(libs.wear.compose.material)
     implementation(libs.wear.compose.foundation)

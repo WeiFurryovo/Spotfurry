@@ -6,6 +6,16 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
+import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
+import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.playback.DeviceCheck
+import com.weifurry.spotfurry.playback.RemoteDevice
+import com.weifurry.spotfurry.playback.Readiness
+import com.weifurry.spotfurry.playback.playbackAccess
+import com.weifurry.spotfurry.playback.readiness
+import com.weifurry.spotfurry.playback.watchPlayback
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
 import com.weifurry.spotfurry.presentation.components.SpotifyCover
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,12 +27,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,9 +68,6 @@ import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.TileTone
-import com.weifurry.spotfurry.spotifynative.NativeTrackItem
-import com.weifurry.spotfurry.spotifysoloist.SoloistTrackItem
-import com.weifurry.spotfurry.spotifywidevine.WidevineTrackItem
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -80,6 +84,8 @@ private class LibraryWindow(val query: SpotifyLibraryQuery) {
 // Each opening gets a new identity, even when the user reselects the same row.
 private class SongSelection(val song: SpotifyLibrarySong) {
     var sending by mutableStateOf(false)
+    var check by mutableStateOf<DeviceCheck>(DeviceCheck.Checking)
+    var refresh by mutableStateOf(0)
 }
 
 @Composable
@@ -88,11 +94,9 @@ internal fun SpotifyLibraryRoute(
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
     onAccount: () -> Unit,
-    developerMode: Boolean,
-    onPlayRemote: suspend (String, () -> Boolean) -> Unit,
-    onPlaySoloist: (List<SoloistTrackItem>, Int) -> Unit = { _, _ -> },
-    onPlayNative: (List<NativeTrackItem>, Int) -> Unit = { _, _ -> },
-    onPlayWidevine: (List<WidevineTrackItem>, Int) -> Unit = { _, _ -> }
+    playbackClient: SpotifyPlaybackClient,
+    interactive: Boolean,
+    onPlayRemote: suspend (String, RemoteDevice, () -> Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -144,6 +148,19 @@ internal fun SpotifyLibraryRoute(
     }
 
     if (leaving) return
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val live by watchPlayback.active.collectAsStateWithLifecycle()
+    val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val access = remember(session, selection, selection?.refresh, visible) { session.playbackAccess() }
+    val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
+    LaunchedEffect(selection, selection?.refresh, visible, eligible) {
+        if (selection == null) return@LaunchedEffect
+        selection.check = DeviceCheck.Checking
+        if (!visible || eligible != Readiness.CHECKING) return@LaunchedEffect
+        val result = session.authorized(com.weifurry.spotfurry.data.spotify.READ_PLAYBACK, playbackClient::checkDevice)
+        currentCoroutineContext().ensureActive()
+        if (current()) selection.check = result.getOrElse { DeviceCheck.Failed(it.spotifyHint()) }
+    }
     val spec = rememberTransformationSpec()
     val scroll = if (song == null) window.scroll else remember(song) { TransformingLazyColumnState() }
     val title = when {
@@ -183,158 +200,46 @@ internal fun SpotifyLibraryRoute(
                         )
                     }
                     val uri = song.remoteUri
+                    val check = selection.check
+                    val device = (check as? DeviceCheck.Active)?.device
+                    val status = readiness(access, live != null, uri != null, check)
                     item(key = "remote") {
-                        if (uri == null) {
-                            InfoBanner(
-                                title = "暂不可播放",
-                                body = "请在 Spotify 中查看",
-                                tone = BannerTone.WARNING
-                            )
-                        } else {
+                        if (selection.sending || status == Readiness.CHECKING) {
+                            InfoBanner(if (selection.sending) "正在确认点播设备" else status.label, "Spotify 遥控 · 手表不出声")
+                        } else if (status == Readiness.READY && device != null && uri != null) {
                             MenuTile(
-                                title = if (selection.sending) "正在点播…" else "在播放设备上点播",
+                                title = "在${device.name}上点播",
                                 subtitle = "Spotify 遥控 · 手表不出声",
                                 icon = Icons.Filled.Cast,
-                                tone = TileTone.DEFAULT,
+                                tone = TileTone.PRIMARY,
                                 onClick = {
-                                    if (current() && !selection.sending) {
+                                    if (current() && visible && !selection.sending && selection.check === check) {
                                         selection.sending = true
                                         detailScope.launch {
                                             try {
-                                                onPlayRemote(uri, ::current)
+                                                onPlayRemote(uri, device, ::current)
                                             } finally {
                                                 selection.sending = false
+                                                if (current()) selection.refresh++
                                             }
                                         }
                                     }
                                 },
                                 transformationSpec = spec
                             )
+                        } else {
+                            InfoBanner(status.label, (check as? DeviceCheck.Failed)?.message ?: status.hint, BannerTone.WARNING)
                         }
                     }
-                    if (developerMode && uri != null) {
-                        item(key = "soloist") {
-                            MenuTile(
-                                title = "云端 Soloist 播放",
-                                subtitle = "实验功能 · 需独立服务器",
-                                icon = Icons.Filled.CloudQueue,
-                                tone = TileTone.PRIMARY,
-                                onClick = {
-                                    if (current()) {
-                                        val pageSongs =
-                                            window.page
-                                                ?.entries
-                                                ?.filterIsInstance<SpotifyLibrarySong>()
-                                                ?.mapNotNull { entry ->
-                                                    entry.remoteUri?.let { entryUri ->
-                                                        SoloistTrackItem(
-                                                            uri = entryUri,
-                                                            title = entry.name,
-                                                            artist = entry.artists.ifBlank { "Spotify" }
-                                                        )
-                                                    }
-                                                }
-                                                .orEmpty()
-                                        val queue =
-                                            if (pageSongs.any { it.uri == uri }) {
-                                                pageSongs
-                                            } else {
-                                                listOf(
-                                                    SoloistTrackItem(
-                                                        uri = uri,
-                                                        title = song.name,
-                                                        artist = song.artists.ifBlank { "Spotify" }
-                                                    )
-                                                )
-                                            }
-                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
-                                        onPlaySoloist(queue, index)
-                                    }
-                                },
-                                transformationSpec = spec
-                            )
+                    if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
+                        item(key = "account") {
+                            MenuTile(title = "账号与授权", icon = Icons.Filled.AccountCircle,
+                                onClick = { leave(onAccount) }, transformationSpec = spec)
                         }
-                        item(key = "native") {
-                            MenuTile(
-                                title = "手表独立播放",
-                                subtitle = "实验功能 · 兼容性未确认",
-                                icon = Icons.Filled.Headphones,
-                                tone = TileTone.DEFAULT,
-                                onClick = {
-                                    if (current()) {
-                                        val pageSongs =
-                                            window.page
-                                                ?.entries
-                                                ?.filterIsInstance<SpotifyLibrarySong>()
-                                                ?.mapNotNull { entry ->
-                                                    entry.remoteUri?.let { entryUri ->
-                                                        NativeTrackItem(
-                                                            uri = entryUri,
-                                                            title = entry.name,
-                                                            artist = entry.artists.ifBlank { "Spotify" }
-                                                        )
-                                                    }
-                                                }
-                                                .orEmpty()
-                                        val queue =
-                                            if (pageSongs.any { it.uri == uri }) {
-                                                pageSongs
-                                            } else {
-                                                listOf(
-                                                    NativeTrackItem(
-                                                        uri = uri,
-                                                        title = song.name,
-                                                        artist = song.artists.ifBlank { "Spotify" }
-                                                    )
-                                                )
-                                            }
-                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
-                                        onPlayNative(queue, index)
-                                    }
-                                },
-                                transformationSpec = spec
-                            )
-                        }
-                        item(key = "widevine") {
-                            MenuTile(
-                                title = "Widevine 播放",
-                                subtitle = "实验功能 · 需设备支持",
-                                icon = Icons.Filled.Security,
-                                tone = TileTone.INFO,
-                                onClick = {
-                                    if (current()) {
-                                        val pageSongs =
-                                            window.page
-                                                ?.entries
-                                                ?.filterIsInstance<SpotifyLibrarySong>()
-                                                ?.mapNotNull { entry ->
-                                                    entry.remoteUri?.let { entryUri ->
-                                                        WidevineTrackItem(
-                                                            uri = entryUri,
-                                                            title = entry.name,
-                                                            artist = entry.artists.ifBlank { "Spotify" }
-                                                        )
-                                                    }
-                                                }
-                                                .orEmpty()
-                                        val queue =
-                                            if (pageSongs.any { it.uri == uri }) {
-                                                pageSongs
-                                            } else {
-                                                listOf(
-                                                    WidevineTrackItem(
-                                                        uri = uri,
-                                                        title = song.name,
-                                                        artist = song.artists.ifBlank { "Spotify" }
-                                                    )
-                                                )
-                                            }
-                                        val index = queue.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
-                                        onPlayWidevine(queue, index)
-                                    }
-                                },
-                                transformationSpec = spec
-                            )
+                    } else if (status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
+                        item(key = "refresh-device") {
+                            MenuTile(title = "重新检查设备", icon = Icons.Filled.Refresh,
+                                onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
                         }
                     }
                 } else {

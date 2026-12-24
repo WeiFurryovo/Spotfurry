@@ -1,5 +1,8 @@
 package com.weifurry.spotfurry.data.spotify
 
+import com.weifurry.spotfurry.playback.DeviceCheck
+import com.weifurry.spotfurry.playback.RemoteDevice
+import java.net.URLEncoder
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -42,39 +45,71 @@ internal class SpotifyPlaybackClient(
             requestSpotifyApi(accessToken, "GET", pathAndQuery).body
         }.mapFailure("无法读取音乐库")
 
-    suspend fun playTrack(accessToken: String, uri: String): Result<Unit> = runCatching {
+    suspend fun checkDevice(accessToken: String): Result<DeviceCheck> = runCatching {
+        val response = requestSpotifyApi(accessToken, "GET", "/me/player/devices")
+        if (response.statusCode == HTTP_NO_CONTENT) DeviceCheck.Inactive else decodeDevices(response.body)
+    }.mapFailure("无法检查播放设备")
+
+    internal fun decodeDevices(body: String): DeviceCheck {
+        val devices = json.decodeFromString<AvailableDevices>(body).devices
+        val active = devices.filter { it.active == true }
+        if (active.isEmpty()) return DeviceCheck.Inactive
+        val device = active.singleOrNull() ?: return DeviceCheck.Unconfirmed
+        if (device.restricted == true) return DeviceCheck.Restricted
+        val target = device.remoteTarget() ?: return DeviceCheck.Unconfirmed
+        return DeviceCheck.Active(target)
+    }
+
+    private fun SpotifyPlaybackDevice.remoteTarget(): RemoteDevice? {
+        if (active != true || restricted != false) return null
+        val key = id?.takeIf { it.length in 1..256 && it.none(Char::isWhitespace) && it.none(Char::isISOControl) }
+            ?: return null
+        return RemoteDevice(key, name?.trim()?.take(80)?.ifEmpty { null } ?: "Spotify 设备")
+    }
+
+    suspend fun playTrack(accessToken: String, uri: String, target: RemoteDevice): Result<Unit> = runCatching {
         require(TRACK_URI.matches(uri))
-        requestSpotifyApi(accessToken, "PUT", "/me/player/play", """{"uris":["$uri"]}""")
+        requestSpotifyApi(accessToken, "PUT", devicePath("/me/player/play", target), """{"uris":["$uri"]}""")
         Unit
     }.mapFailure("无法点播")
 
-    suspend fun resume(accessToken: String): Result<Unit> =
+    internal fun devicePath(path: String, device: RemoteDevice): String {
+        require(device.id.isNotBlank())
+        val separator = if ('?' in path) '&' else '?'
+        return "$path${separator}device_id=${URLEncoder.encode(device.id, "UTF-8")}"
+    }
+
+    suspend fun resume(accessToken: String, target: RemoteDevice): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "PUT",
             pathAndQuery = "/me/player/play",
             errorPrefix = "无法继续 Spotify 播放"
         )
 
-    suspend fun pause(accessToken: String): Result<Unit> =
+    suspend fun pause(accessToken: String, target: RemoteDevice): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "PUT",
             pathAndQuery = "/me/player/pause",
             errorPrefix = "无法暂停 Spotify 播放"
         )
 
-    suspend fun skipNext(accessToken: String): Result<Unit> =
+    suspend fun skipNext(accessToken: String, target: RemoteDevice): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "POST",
             pathAndQuery = "/me/player/next",
             errorPrefix = "无法切到 Spotify 下一首"
         )
 
-    suspend fun skipPrevious(accessToken: String): Result<Unit> =
+    suspend fun skipPrevious(accessToken: String, target: RemoteDevice): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "POST",
             pathAndQuery = "/me/player/previous",
             errorPrefix = "无法回到 Spotify 上一首"
@@ -82,10 +117,12 @@ internal class SpotifyPlaybackClient(
 
     suspend fun setVolume(
         accessToken: String,
+        target: RemoteDevice,
         volumePercent: Int
     ): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "PUT",
             pathAndQuery = "/me/player/volume?volume_percent=${volumePercent.coerceIn(0, 100)}",
             errorPrefix = "无法调整 Spotify 音量"
@@ -93,10 +130,12 @@ internal class SpotifyPlaybackClient(
 
     suspend fun setShuffle(
         accessToken: String,
+        target: RemoteDevice,
         enabled: Boolean
     ): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "PUT",
             pathAndQuery = "/me/player/shuffle?state=$enabled",
             errorPrefix = "无法切换 Spotify 随机播放"
@@ -104,10 +143,12 @@ internal class SpotifyPlaybackClient(
 
     suspend fun setRepeatMode(
         accessToken: String,
+        target: RemoteDevice,
         repeatMode: SpotifyRepeatMode
     ): Result<Unit> =
         sendPlaybackCommand(
             accessToken = accessToken,
+            target = target,
             method = "PUT",
             pathAndQuery = "/me/player/repeat?state=${repeatMode.apiValue}",
             errorPrefix = "无法切换 Spotify 重复播放"
@@ -138,8 +179,9 @@ internal class SpotifyPlaybackClient(
             shuffleEnabled = shuffleState,
             repeatMode = repeatState.toSpotifyRepeatMode(),
             restricted = device?.restricted == true,
+            target = device?.remoteTarget(),
             disallowed = actions?.disallows.orEmpty().filterValues { it == true }.keys,
-            volumePercent = device?.takeIf { it.supportsVolume && !it.restricted }
+            volumePercent = device?.takeIf { it.supportsVolume && it.restricted != true }
                 ?.volumePercent?.takeIf { it in 0..100 },
             deviceName = device?.name?.trim().orEmpty().ifBlank { null },
             coverUrl = page?.let { spotifyAlbumCover(currentItem.album) },
@@ -155,6 +197,7 @@ internal class SpotifyPlaybackClient(
 
     private suspend fun sendPlaybackCommand(
         accessToken: String,
+        target: RemoteDevice,
         method: String,
         pathAndQuery: String,
         errorPrefix: String
@@ -164,7 +207,7 @@ internal class SpotifyPlaybackClient(
             requestSpotifyApi(
                 accessToken = accessToken,
                 method = method,
-                pathAndQuery = pathAndQuery
+                pathAndQuery = devicePath(pathAndQuery, target)
             )
             Unit
         }.mapFailure(errorPrefix)
@@ -263,7 +306,8 @@ internal data class SpotifyPlaybackSnapshot(
     val deviceName: String?,
     val disallowed: Set<String> = emptySet(),
     val coverUrl: String? = null,
-    val webUrl: String? = null
+    val webUrl: String? = null,
+    val target: RemoteDevice? = null
 )
 
 internal enum class SpotifyRepeatMode(val apiValue: String) {
@@ -320,11 +364,16 @@ private data class SpotifyNamedEntity(
 )
 
 @Serializable
+private data class AvailableDevices(val devices: List<SpotifyPlaybackDevice>)
+
+@Serializable
 private data class SpotifyPlaybackDevice(
+    val id: String? = null,
+    @SerialName("is_active") val active: Boolean? = null,
     val name: String? = null,
     @SerialName("volume_percent") val volumePercent: Int? = null,
     @SerialName("supports_volume") val supportsVolume: Boolean = false,
-    @SerialName("is_restricted") val restricted: Boolean = false
+    @SerialName("is_restricted") val restricted: Boolean? = null
 )
 
 private fun String.toSpotifyRepeatMode(): SpotifyRepeatMode =

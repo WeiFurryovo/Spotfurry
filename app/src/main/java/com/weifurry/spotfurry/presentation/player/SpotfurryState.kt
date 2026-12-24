@@ -1,5 +1,6 @@
 package com.weifurry.spotfurry.presentation.player
 
+import com.weifurry.spotfurry.playback.RemoteDevice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,6 +83,10 @@ internal class SpotfurryState internal constructor(
     private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifySuspended }
 
     private var origin by mutableStateOf(Origin.Preview)
+    var remoteTarget: RemoteDevice? = null
+        private set
+    var controlAllowed by mutableStateOf(true)
+        private set
     var disallowed by mutableStateOf(emptySet<String>())
         private set
     private var remoteDeviceName by mutableStateOf<String?>(null)
@@ -133,7 +138,7 @@ internal class SpotfurryState internal constructor(
                 isPlaying -> "演示播放"
                 else -> "演示暂停"
             }
-            Origin.SpotifyRemote -> if (isPlaying) "遥控 · 播放中" else "遥控 · 已暂停"
+            Origin.SpotifyRemote -> (if (controlAllowed) "遥控" else "只读") + if (isPlaying) " · 播放中" else " · 已暂停"
             Origin.SpotifyNotice, Origin.SpotifySuspended -> "Spotify 提示"
         }
 
@@ -216,8 +221,10 @@ internal class SpotfurryState internal constructor(
             volumePercent = 72
         }
         origin = Origin.Preview
+        controlAllowed = true
         disallowed = emptySet()
         remoteDeviceName = null
+        remoteTarget = null
         queue = playlist.tracks
         currentTrackId = playlist.tracks.firstOrNull()?.id ?: EmptyTrack.id
         elapsedSeconds = 0
@@ -235,7 +242,9 @@ internal class SpotfurryState internal constructor(
         volumePercent: Int?,
         deviceName: String?,
         positionMs: Long? = null,
-        disallowed: Set<String> = emptySet()
+        disallowed: Set<String> = emptySet(),
+        controlAllowed: Boolean = true,
+        target: RemoteDevice? = null
     ) {
         queue = listOf(track)
         currentTrackId = track.id
@@ -253,6 +262,8 @@ internal class SpotfurryState internal constructor(
         // Do not fall back to the demo volume when the current device reports none.
         this.volumePercent = volumePercent?.takeIf { it in 0..100 }
         this.disallowed = disallowed
+        this.controlAllowed = controlAllowed
+        remoteTarget = target.takeIf { controlAllowed }
         origin = Origin.SpotifyRemote
         remoteDeviceName = deviceName?.takeIf { it.isNotBlank() }
         rebuildShuffleOrderIfNeeded()
@@ -275,9 +286,11 @@ internal class SpotfurryState internal constructor(
         remoteProgress = 0f
         isPlaying = false
         origin = Origin.SpotifyNotice
+        controlAllowed = false
         hasProgress = false
         disallowed = emptySet()
         remoteDeviceName = null
+        remoteTarget = null
         volumePercent = null
         shuffleOrder = emptyList()
         shufflePosition = 0

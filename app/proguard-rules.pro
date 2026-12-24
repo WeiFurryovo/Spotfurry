@@ -5,8 +5,3 @@
 -keep class com.apple.android.** { *; }
 -keep interface com.apple.android.** { *; }
 -dontwarn com.apple.android.**
-
-# Preserve JNI methods and callbacks invoked by libspotfurry_librespot.so
--keep class com.weifurry.spotfurry.spotifynative.LibrespotBridge { *; }
--keep interface com.weifurry.spotfurry.spotifynative.LibrespotCallbacks { *; }
--keep class * implements com.weifurry.spotfurry.spotifynative.LibrespotCallbacks { *; }

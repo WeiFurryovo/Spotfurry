@@ -45,7 +45,7 @@ class PlaybackCoordinatorTest {
         var pauses = 0
         lateinit var a: PlaybackCoordinator.Publisher
         a = hub.Publisher(WatchSource.SAMPLE, { stops++; a.update(null) }, {})
-        val b = hub.Publisher(WatchSource.NATIVE, {}, { pauses++ })
+        val b = hub.Publisher(WatchSource.DOCUMENT, {}, { pauses++ })
         a.update(track)
         val oldId = hub.active.value!!.id
         a.update(track.copy(phase = WatchPhase.PAUSED))
@@ -53,7 +53,7 @@ class PlaybackCoordinatorTest {
         b.update(track)
         val fresh = hub.active.value!!
         assertEquals(1, stops)
-        assertEquals(WatchSource.NATIVE, fresh.source)
+        assertEquals(WatchSource.DOCUMENT, fresh.source)
         assertNotEquals(oldId, fresh.id)
         hub.pause(oldId)
         hub.stop(oldId)
@@ -69,7 +69,7 @@ class PlaybackCoordinatorTest {
 
     @Test fun lateProgressDoesNotStealFocusAndIdleDoesNotStartAnEngine() {
         val a = hub.Publisher(WatchSource.SAMPLE, {}, {})
-        val b = hub.Publisher(WatchSource.SOLOIST, {}, {})
+        val b = hub.Publisher(WatchSource.DOCUMENT, {}, {})
         a.update(null)
         b.update(null)
         assertNull(hub.active.value)
@@ -77,14 +77,14 @@ class PlaybackCoordinatorTest {
         b.update(track)
         a.update(track.copy(positionMs = 3300))
         a.update(null)
-        assertEquals(WatchSource.SOLOIST, hub.active.value!!.source)
+        assertEquals(WatchSource.DOCUMENT, hub.active.value!!.source)
         b.update(null)
         assertNull(hub.active.value)
     }
 
     @Test fun newSessionNeverAcceptsAnOldButtonOrAnInvalidPosition() {
         var stops = 0
-        val a = hub.Publisher(WatchSource.WIDEVINE, { stops++ }, { fail("not playing") })
+        val a = hub.Publisher(WatchSource.DOCUMENT, { stops++ }, { fail("not playing") })
         a.update(track.copy(positionMs = 30_000))
         val old = hub.active.value!!
         assertEquals(24_000L, old.track.positionMs)

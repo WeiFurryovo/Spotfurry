@@ -40,7 +40,7 @@ internal fun NowPlayingRoute(
         return
     }
     val remote = state.isSpotifyPlayback
-    val source = if (remote) "遥控" else "演示"
+    val source = if (!remote) "演示" else if (state.controlAllowed) "遥控" else "只读"
     var showMore by remember(remote) { mutableStateOf(false) }
     var showVolume by remember(remote) { mutableStateOf(false) }
     val playing = state.isPlaying
@@ -64,6 +64,11 @@ internal fun NowPlayingRoute(
     VolumePanel(showVolume, if (state.volumePercent == null) "音量不可调" else "${source}音量",
         state.volumePercent, { showVolume = false }) { onVolumeChange(it * 5) }
     PlayerMenu(showMore, "播放选项", { showMore = false }) { spec ->
+        if (remote && !state.controlAllowed) {
+            item(key = "read-only") {
+                InfoBanner("仅显示播放状态", "请确认遥控权限，并在 Spotify 中选择可控设备。", BannerTone.WARNING)
+            }
+        }
         if (remote && track.webUrl != null) {
             item(key = "cover") { SpotifyCover(track.coverUrl, track.webUrl) }
         }
@@ -113,6 +118,11 @@ internal fun NowPlayingRoute(
             }
         }
     }
+}
+
+@Composable
+internal fun RetiredSourceRoute(onOpenLibrary: () -> Unit) {
+    PlayerNotice("播放源已停用", "原有点播已取消，返回音乐库重新选择。", onOpenLibrary)
 }
 
 @Composable

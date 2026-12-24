@@ -45,7 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Single-owner foreground playback service for offline watch audio samples.
+ * Single-owner foreground playback service for user-selected local files and audio samples.
  * Holds one [ExoPlayer] and one [MediaSession]; UI routes bind via MediaController
  * and never construct or restart players on lifecycle changes.
  */
@@ -62,12 +62,14 @@ class LocalAudioService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var engine: LocalTrialEngine? = null
-    private val publisher = watchPlayback.Publisher(
-        WatchSource.SAMPLE,
+    private var document: LocalDocument? = null
+    private fun newPublisher(source: WatchSource) = watchPlayback.Publisher(
+        source,
         stop = { engine?.dispatch(TrialCommand.STOP) },
         pause = { engine?.dispatch(TrialCommand.PAUSE) }
     )
 
+    private var publisher = newPublisher(WatchSource.SAMPLE)
     private var internalMutation = false
     private var pendingTimeout: Runnable? = null
     private var playbackReceiverRegistered = false
@@ -139,7 +141,7 @@ class LocalAudioService : MediaSessionService() {
                     mutatePlayer {
                         player.stop()
                         player.clearMediaItems()
-                        player.setMediaItem(buildSampleMediaItem(index))
+                        player.setMediaItem(buildLocalMediaItem(index))
                         player.prepare()
                         player.playWhenReady = true
                     }
@@ -156,7 +158,7 @@ class LocalAudioService : MediaSessionService() {
                     mutatePlayer {
                         if (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
                             val idx = engine?.snapshot?.index ?: 0
-                            player.setMediaItem(buildSampleMediaItem(idx))
+                            player.setMediaItem(buildLocalMediaItem(idx))
                             player.prepare()
                             rePreparing = true
                         }
@@ -232,7 +234,11 @@ class LocalAudioService : MediaSessionService() {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (internalMutation) return
-                    if (isPlaying) {
+                    if (isPlaying && player.isPlaying) {
+                        if (!coordinator.snapshot.active) {
+                            mutatePlayer { player.playWhenReady = false }
+                            return
+                        }
                         coordinator.onPlaybackReady(isPlaying = true)
                     }
                 }
@@ -286,7 +292,7 @@ class LocalAudioService : MediaSessionService() {
             }
         )
 
-        val controlledPlayer = TrialForwardingPlayer(player, coordinator)
+        val controlledPlayer = TrialForwardingPlayer(player, coordinator) { document == null }
         val stopButton =
             CommandButton.Builder(CommandButton.ICON_STOP)
                 .setDisplayName("停止")
@@ -323,6 +329,7 @@ class LocalAudioService : MediaSessionService() {
                             if (controller.packageName == packageName) {
                                 builder
                                     .add(SessionCommand(ACTION_TRIAL_START, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_DOCUMENT_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_PAUSE, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_RESUME, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_OTHER, Bundle.EMPTY))
@@ -340,17 +347,30 @@ class LocalAudioService : MediaSessionService() {
                             args: Bundle
                         ): ListenableFuture<SessionResult> {
                             val action = customCommand.customAction
-                            if (action != ACTION_TRIAL_STOP && controller.packageName != packageName) {
+                            if (action != ACTION_TRIAL_STOP &&
+                                (controller.packageName != packageName || controller.uid != applicationInfo.uid)
+                            ) {
                                 return Futures.immediateFuture(
                                     SessionResult(SessionError.ERROR_PERMISSION_DENIED)
                                 )
                             }
+                            if (action == ACTION_DOCUMENT_START || action == ACTION_TRIAL_START) {
+                                if (!coordinator.snapshot.allows(TrialCommand.START)) {
+                                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                                }
+                                document = if (action == ACTION_DOCUMENT_START) {
+                                    LocalDocument.selected(args.getString(EXTRA_DOCUMENT), args.getString(EXTRA_TITLE))
+                                        ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                                } else null
+                                publisher.close()
+                                publisher = newPublisher(if (document == null) WatchSource.SAMPLE else WatchSource.DOCUMENT)
+                            }
                             val updated =
                                 when (action) {
-                                    ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
+                                    ACTION_DOCUMENT_START, ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
                                     ACTION_TRIAL_PAUSE -> coordinator.dispatch(TrialCommand.PAUSE)
                                     ACTION_TRIAL_RESUME -> coordinator.dispatch(TrialCommand.RESUME)
-                                    ACTION_TRIAL_OTHER -> coordinator.dispatch(TrialCommand.OTHER)
+                                    ACTION_TRIAL_OTHER -> if (document == null) coordinator.dispatch(TrialCommand.OTHER) else coordinator.snapshot
                                     ACTION_TRIAL_STOP -> coordinator.dispatch(TrialCommand.STOP)
                                     ACTION_TRIAL_SYNC -> coordinator.syncPosition()
                                     else -> return Futures.immediateFuture(
@@ -425,7 +445,12 @@ class LocalAudioService : MediaSessionService() {
     private fun hasAllowedMediaOutput(): Boolean =
         AudioOutputPolicy.hasAllowedOutput(this, audioManager)
 
-    private fun buildSampleMediaItem(index: Int): MediaItem {
+    private fun buildLocalMediaItem(index: Int): MediaItem {
+        document?.let { file ->
+            val metadata = MediaMetadata.Builder().setTitle(file.title).setArtist("本地文件").setIsPlayable(true).build()
+            return MediaItem.Builder().setMediaId("user-document").setUri(Uri.parse(file.location))
+                .setMediaMetadata(metadata).build()
+        }
         val safeIndex = index.coerceIn(SAMPLE_RAW_RESOURCES.indices)
         val rawResId = SAMPLE_RAW_RESOURCES[safeIndex]
         val uri =
@@ -467,13 +492,14 @@ class LocalAudioService : MediaSessionService() {
                     TrialPhase.PAUSED -> WatchPhase.PAUSED
                     else -> WatchPhase.WAITING
                 },
-                title = snapshot.title,
-                artist = "内置离线样音",
+                title = document?.title ?: snapshot.title,
+                artist = if (document == null) "内置离线样音" else "本地文件",
                 positionMs = snapshot.positionMs,
                 durationMs = snapshot.durationMs
             )
         )
         mediaSession?.setSessionExtras(snapshot.toBundle())
+        if (!snapshot.active) document = null
     }
 
     private inline fun mutatePlayer(block: () -> Unit) {
@@ -488,18 +514,21 @@ class LocalAudioService : MediaSessionService() {
 
     private class TrialForwardingPlayer(
         player: Player,
-        private val engine: LocalTrialEngine
+        private val engine: LocalTrialEngine,
+        private val isSample: () -> Boolean
     ) : ForwardingPlayer(player) {
         override fun getAvailableCommands(): Player.Commands {
             val builder =
                 super.getAvailableCommands()
                     .buildUpon()
+                    .remove(Player.COMMAND_SET_MEDIA_ITEM)
+                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
                     .add(Player.COMMAND_PLAY_PAUSE)
                     .add(Player.COMMAND_STOP)
                     .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .add(Player.COMMAND_GET_METADATA)
                     .add(Player.COMMAND_GET_TIMELINE)
-            if (engine.snapshot.allows(TrialCommand.OTHER)) {
+            if (isSample() && engine.snapshot.allows(TrialCommand.OTHER)) {
                 builder
                     .add(Player.COMMAND_SEEK_TO_NEXT)
                     .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -518,9 +547,9 @@ class LocalAudioService : MediaSessionService() {
         override fun isCommandAvailable(command: Int): Boolean =
             availableCommands.contains(command)
 
-        override fun hasNextMediaItem(): Boolean = engine.snapshot.allows(TrialCommand.OTHER)
+        override fun hasNextMediaItem(): Boolean = isSample() && engine.snapshot.allows(TrialCommand.OTHER)
 
-        override fun hasPreviousMediaItem(): Boolean = engine.snapshot.allows(TrialCommand.OTHER)
+        override fun hasPreviousMediaItem(): Boolean = isSample() && engine.snapshot.allows(TrialCommand.OTHER)
 
         override fun play() {
             // Only allow external media controls to resume an active paused session;
@@ -531,7 +560,8 @@ class LocalAudioService : MediaSessionService() {
         }
 
         override fun pause() {
-            engine.dispatch(TrialCommand.PAUSE)
+            if (engine.snapshot.phase == TrialPhase.PREPARING) engine.onExternalPause()
+            else engine.dispatch(TrialCommand.PAUSE)
         }
 
         override fun setPlayWhenReady(playWhenReady: Boolean) {
@@ -543,19 +573,19 @@ class LocalAudioService : MediaSessionService() {
         }
 
         override fun seekToNext() {
-            engine.dispatch(TrialCommand.OTHER)
+            if (isSample()) engine.dispatch(TrialCommand.OTHER)
         }
 
         override fun seekToNextMediaItem() {
-            engine.dispatch(TrialCommand.OTHER)
+            if (isSample()) engine.dispatch(TrialCommand.OTHER)
         }
 
         override fun seekToPrevious() {
-            engine.dispatch(TrialCommand.OTHER)
+            if (isSample()) engine.dispatch(TrialCommand.OTHER)
         }
 
         override fun seekToPreviousMediaItem() {
-            engine.dispatch(TrialCommand.OTHER)
+            if (isSample()) engine.dispatch(TrialCommand.OTHER)
         }
     }
 
@@ -565,6 +595,9 @@ class LocalAudioService : MediaSessionService() {
         private const val SESSION_ID = "spotfurry_local_audio_trial"
         private val SAMPLE_RAW_RESOURCES = listOf(R.raw.local_morning, R.raw.local_night)
 
+        const val ACTION_DOCUMENT_START = "com.weifurry.spotfurry.audio.DOCUMENT_START"
+        const val EXTRA_DOCUMENT = "document"
+        const val EXTRA_TITLE = "title"
         const val ACTION_TRIAL_START = "com.weifurry.spotfurry.audio.TRIAL_START"
         const val ACTION_TRIAL_PAUSE = "com.weifurry.spotfurry.audio.TRIAL_PAUSE"
         const val ACTION_TRIAL_RESUME = "com.weifurry.spotfurry.audio.TRIAL_RESUME"

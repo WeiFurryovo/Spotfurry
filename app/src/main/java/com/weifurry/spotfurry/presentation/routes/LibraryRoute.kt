@@ -2,6 +2,9 @@ package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
+import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.playback.playbackAccess
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Tune
@@ -27,8 +30,11 @@ internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenLocalFile: () -> Unit,
+    session: SpotifySession,
     onOpenLabTools: () -> Unit
 ) {
+    val access = session.playbackAccess()
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
 
@@ -77,7 +83,7 @@ internal fun LibraryRoute(
             item(key = "spotify-account") {
                 MenuTile(
                     title = "遥控与账号",
-                    subtitle = "扫码登录 · 遥控手机/电脑",
+                    subtitle = access.label,
                     icon = Icons.Filled.Cast,
                     tone = TileTone.DEFAULT,
                     onClick = onOpenSpotifyAccount,
@@ -85,12 +91,21 @@ internal fun LibraryRoute(
                 )
             }
             item(key = "library-section-more") {
-                SectionLabel("更多")
+                SectionLabel("本机")
+            }
+            item(key = "local-document") {
+                MenuTile(
+                    title = "本地文件",
+                    subtitle = "选择本机音频 · 由手表播放",
+                    icon = Icons.Filled.FolderOpen,
+                    onClick = onOpenLocalFile,
+                    transformationSpec = transformationSpec
+                )
             }
             item(key = "lab-tools") {
                 MenuTile(
                     title = "开发者选项",
-                    subtitle = "离线试听 · 演示 · 实验功能",
+                    subtitle = "试听 · 耗电观察 · 演示",
                     icon = Icons.Filled.Tune,
                     tone = TileTone.SUBTLE,
                     onClick = onOpenLabTools,

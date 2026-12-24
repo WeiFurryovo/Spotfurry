@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** The activity never constructs an engine just to discover a session. All operations run on main. */
 internal enum class WatchSource(val label: String) {
-    SAMPLE("本地试听"), NATIVE("本机实验"), WIDEVINE("媒体实验"), SOLOIST("云端实验")
+    SAMPLE("本地试听"), DOCUMENT("本地文件")
 }
 
 internal enum class WatchPhase(val label: String) {

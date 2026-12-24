@@ -5,8 +5,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
@@ -36,16 +34,11 @@ import com.weifurry.spotfurry.presentation.components.SectionLabel
 import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.model.Playlist
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
-import com.weifurry.spotfurry.spotifynative.WatchDrmProbe
+import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 
 @Composable
 internal fun LabToolsRoute(
     state: SpotfurryState,
-    onOpenSpotifySoloist: () -> Unit,
-    onOpenSpotifyNative: () -> Unit,
-    onOpenSpotifyWidevine: () -> Unit,
-    developerMode: Boolean,
-    onDeveloperMode: (Boolean) -> Unit,
     onOpenLocalAudio: () -> Unit,
     onOpenAppleMusic: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit,
@@ -126,48 +119,6 @@ internal fun LabToolsRoute(
                 )
             }
             item(key = "power-observation") { BatteryObservationCard(transformationSpec) }
-            item(key = "lab-section-experiments") { SectionLabel("实验功能") }
-            item(key = "lab-options") {
-                MenuTile(
-                    title = if (developerMode) "隐藏实验入口" else "显示实验入口",
-                    subtitle = "仅本次使用，含歌曲详情页",
-                    icon = Icons.Filled.Security,
-                    onClick = { onDeveloperMode(!developerMode) },
-                    transformationSpec = transformationSpec
-                )
-            }
-            if (developerMode) {
-                item(key = "spotify-soloist") {
-                    MenuTile(
-                        title = "云端 Soloist 播放",
-                        subtitle = "需独立服务器 · 未验收",
-                        icon = Icons.Filled.CloudQueue,
-                        tone = TileTone.INFO,
-                        onClick = onOpenSpotifySoloist,
-                        transformationSpec = transformationSpec
-                    )
-                }
-                item(key = "spotify-native") {
-                    MenuTile(
-                        title = "原生播放实验",
-                        subtitle = "设备兼容性待确认",
-                        icon = Icons.Filled.Headphones,
-                        tone = TileTone.DEFAULT,
-                        onClick = onOpenSpotifyNative,
-                        transformationSpec = transformationSpec
-                    )
-                }
-                item(key = "spotify-widevine") {
-                    MenuTile(
-                        title = "Widevine 播放",
-                        subtitle = "需设备支持 · 未验收",
-                        icon = Icons.Filled.Security,
-                        tone = TileTone.DEFAULT,
-                        onClick = onOpenSpotifyWidevine,
-                        transformationSpec = transformationSpec
-                    )
-                }
-            }
             item(key = "lab-apple-music") {
                 MenuTile(
                     title = "Apple Music 实验",
