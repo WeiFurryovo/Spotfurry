@@ -6,6 +6,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,21 +27,19 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.weifurry.spotfurry.audio.AudioOutputPolicy
-import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.BatteryObservationCard
-import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.SectionLabel
 import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.model.Playlist
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
-import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 
 @Composable
 internal fun LabToolsRoute(
     state: SpotfurryState,
     onOpenLocalAudio: () -> Unit,
     onOpenAppleMusic: () -> Unit,
+    onOpenWidevine: () -> Unit,
     onQueueLoaded: (Playlist) -> Unit,
     onBack: () -> Unit
 ) {
@@ -48,7 +47,6 @@ internal fun LabToolsRoute(
     val appContext = remember(context) { context.applicationContext }
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
-    val drmReport = remember { WatchDrmProbe.inspect() }
     var headphonesOnly by remember(appContext) {
         mutableStateOf(AudioOutputPolicy.isHeadphonesOnly(appContext))
     }
@@ -131,11 +129,13 @@ internal fun LabToolsRoute(
             item(key = "lab-section-drm") {
                 SectionLabel("硬件与 DRM 检测")
             }
-            item(key = "lab-drm-report") {
-                InfoBanner(
-                    title = "Widevine / ABI 检测",
-                    body = drmReport.summary(),
-                    tone = if (drmReport.widevineSupported) BannerTone.SUCCESS else BannerTone.NEUTRAL
+            item(key = "lab-widevine") {
+                MenuTile(
+                    title = "Widevine 播放实验",
+                    subtitle = "离线会话与本机文件",
+                    icon = Icons.Filled.Lock,
+                    onClick = onOpenWidevine,
+                    transformationSpec = transformationSpec
                 )
             }
             item(key = "lab-section-demo-playlists") {

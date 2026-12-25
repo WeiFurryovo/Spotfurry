@@ -1,6 +1,6 @@
-# Spotfurry 0.3.0 · Wear OS 测试版
+# Spotfurry 0.3.1 · Wear OS 测试版
 
-`review/wear-0.3.0` 是从 #74（`ccc5b62`）分出的日常使用版。本版保留 Spotify 音乐库与遥控，增加系统选取的本机单曲播放。**没有接入 Spotify 独立全曲播放。**
+`review/wear-0.3.1-widevine` 基于 #75（`ef0c619`）。本版恢复 Widevine 实验入口，将系统能力、设备会话、内容许可和实际播放分别显示。**尚未接入 Spotify 原生音源和许可证，无法在手表独立播放 Spotify 全曲。**
 
 ## 选择来源
 
@@ -9,13 +9,17 @@
 | 音乐库 → 本地文件 | 本机音频输出 | 系统文件选择器、可读且可解码的音频，点播放后才开始 |
 | 音乐库 → Spotify 音乐库 → 歌曲详情 | Spotify 当前活跃设备 | 登录、遥控权限和可控设备，点击点播时再次确认设备 |
 | 音乐库 → 开发者选项 → 手表本地试听 | 本机音频输出 | 内置两段离线样音，无需账号 |
+| 开发者选项 → Widevine 播放实验 → 测试系统会话 | 无声 | 在本机打开并关闭一次系统会话，无需 Spotify 登录、文件或服务器 |
+| Widevine 播放实验 → 选择加密 fMP4 | 本机音频输出，实验功能 | 已预配的设备、系统选择器、获授权的单音轨文件及内容方的 HTTPS 许可服务 |
 | 开发者选项中的演示歌单 | 无声 | 用于查看界面，可从更多菜单退出 |
 
 本机文件每次打开一首，不扫描曲库，不索取全盘读取权限，不保存长期文件访问权。部分手表没有系统文件选择器。若无法选择文件，可用内置样音检查耳机和后台播放。
 
 首次扫码与账号管理在「音乐库 → 遥控与账号」。歌曲详情和遥控的更多菜单支持原比例封面及原始页面链接，缓存只在内存中保留，最多 6 项、1 MiB。若旧登录未记录遥控权限，控制保持只读，可以在账号页重新授权。
 
-旧实验源码和测试保留在 `review/wear-0.2.0` 的 `ccc5b62`。本分支不包含 Soloist 音频桥、网页凭据导入、局域网配对服务及 librespot 内核。系统 DRM 能力检测只用于诊断。升级、验证与限制见 [HANDOFF.md](HANDOFF.md)。
+旧实验源码和测试保留在 `review/wear-0.2.0` 的 `ccc5b62`。本分支不包含 Soloist 音频桥、网页凭据导入、局域网配对服务及 librespot 内核。在 Spotify 歌曲详情展开「本机 Widevine 授权」可查看当前版本的授权限制与设备报告。该操作不会请求歌曲许可证。
+
+加密文件实验只适合有权使用的独立测试文件。选中后输入内容方提供的 HTTPS 许可地址，核对域名，再进入播放器手动点击播放。此时设备会向该域名提交系统生成的许可请求。请勿输入凭据、Spotify 链接或签名参数。此入口没有内置音源或默认服务器，单文件 fMP4 兼容性仍待真机验证。升级、验证与限制见 [HANDOFF.md](HANDOFF.md)。
 
 ## 项目结构
 
@@ -29,6 +33,8 @@
 │       ├── AndroidManifest.xml
 │       ├── java/com/weifurry/spotfurry/audio
 │       ├── java/com/weifurry/spotfurry/playback
+│       ├── java/com/weifurry/spotfurry/widevine
+│       ├── java/com/weifurry/spotfurry/diagnostics
 │       ├── java/com/weifurry/spotfurry/data/applemusic
 │       ├── java/com/weifurry/spotfurry/data/auth
 │       ├── java/com/weifurry/spotfurry/data/spotify

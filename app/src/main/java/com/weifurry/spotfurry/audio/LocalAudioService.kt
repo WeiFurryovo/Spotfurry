@@ -28,6 +28,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import com.weifurry.spotfurry.widevine.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -45,7 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Single-owner foreground playback service for user-selected local files and audio samples.
+ * Single-owner foreground playback service for local audio samples, documents and Widevine test files.
  * Holds one [ExoPlayer] and one [MediaSession]; UI routes bind via MediaController
  * and never construct or restart players on lifecycle changes.
  */
@@ -63,6 +65,9 @@ class LocalAudioService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var engine: LocalTrialEngine? = null
     private var document: LocalDocument? = null
+    private var protectedSource: WidevineMediaSource? = null
+    private var sourceSerial = 0L
+    private var drmFailure: WidevineStep? = null
     private fun newPublisher(source: WatchSource) = watchPlayback.Publisher(
         source,
         stop = { engine?.dispatch(TrialCommand.STOP) },
@@ -126,6 +131,8 @@ class LocalAudioService : MediaSessionService() {
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         exoPlayer = player
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
@@ -137,13 +144,28 @@ class LocalAudioService : MediaSessionService() {
             object : LocalTrialBackend {
                 override fun hasSafeOutput(): Boolean = hasAllowedMediaOutput()
 
+                override fun preparationTimeout(defaultMs: Long) = if (protectedSource != null) 30_000L else defaultMs
+
                 override fun prepareAndPlay(index: Int) {
                     mutatePlayer {
+                        player.playWhenReady = false
                         player.stop()
                         player.clearMediaItems()
-                        player.setMediaItem(buildLocalMediaItem(index))
-                        player.prepare()
-                        player.playWhenReady = true
+                        val source = protectedSource
+                        if (source != null) {
+                            val media = source.create(this@LocalAudioService, mainHandler) {
+                                if (protectedSource === source && player.currentMediaItem?.mediaId == source.mediaId) {
+                                    source.gate.onLicense()
+                                    startIfLicensed(source)
+                                }
+                            }
+                            player.setMediaSource(media)
+                            player.prepare()
+                        } else {
+                            player.setMediaItem(buildLocalMediaItem(index))
+                            player.prepare()
+                            player.playWhenReady = true
+                        }
                     }
                 }
 
@@ -154,9 +176,17 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun resume(): ResumeOutcome {
+                    val source = protectedSource
+                    if (source != null) {
+                        if (player.currentMediaItem?.mediaId != source.mediaId || player.playbackState == Player.STATE_IDLE) {
+                            engine?.onPlayerError()
+                            return ResumeOutcome.STAY_PAUSED
+                        }
+                        if (!source.gate.requestResume()) return ResumeOutcome.PREPARING
+                    }
                     var rePreparing = false
                     mutatePlayer {
-                        if (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
+                        if (source == null && (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0)) {
                             val idx = engine?.snapshot?.index ?: 0
                             player.setMediaItem(buildLocalMediaItem(idx))
                             player.prepare()
@@ -170,7 +200,7 @@ class LocalAudioService : MediaSessionService() {
                         mutatePlayer { player.playWhenReady = false }
                         return ResumeOutcome.STAY_PAUSED
                     }
-                    return if (rePreparing || player.playbackState != Player.STATE_READY) {
+                    return if (rePreparing || !player.isPlaying) {
                         ResumeOutcome.PREPARING
                     } else {
                         ResumeOutcome.PLAYING
@@ -178,6 +208,7 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun stopAndReleaseSession() {
+                    protectedSource?.close()
                     diagnostics.discontinuity(currentPositionMs())
                     mainHandler.removeCallbacks(checkRoute)
                     renderers.detach()
@@ -232,6 +263,20 @@ class LocalAudioService : MediaSessionService() {
                     }
                 }
 
+                override fun onTracksChanged(tracks: Tracks) {
+                    val source = protectedSource ?: return
+                    if (tracks.isEmpty || internalMutation || player.currentMediaItem?.mediaId != source.mediaId ||
+                        tracks != player.currentTracks || !coordinator.snapshot.active
+                    ) return
+                    if (!tracks.hasWidevineAudio()) {
+                        drmFailure = WidevineStep.FORMAT
+                        coordinator.onPlayerError()
+                        return
+                    }
+                    source.gate.onProtectedAudio()
+                    startIfLicensed(source)
+                }
+
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (internalMutation) return
                     if (isPlaying && player.isPlaying) {
@@ -244,6 +289,7 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (player.playbackState != playbackState) return
                     when (playbackState) {
                         Player.STATE_READY -> {
                             if (!internalMutation && player.isPlaying) {
@@ -251,11 +297,15 @@ class LocalAudioService : MediaSessionService() {
                             }
                         }
                         Player.STATE_ENDED -> {
-                            coordinator.onTrackEnded()
+                            if (!internalMutation) coordinator.onTrackEnded()
                         }
                         Player.STATE_IDLE -> {
                             if (!internalMutation && coordinator.snapshot.active) {
-                                coordinator.onExternalStop()
+                                val error = player.playerError
+                                if (error != null) {
+                                    if (protectedSource != null) drmFailure = widevineFailure(error.errorCode)
+                                    coordinator.onPlayerError()
+                                } else coordinator.onExternalStop()
                             }
                         }
                         else -> Unit
@@ -263,6 +313,7 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (player.playWhenReady != playWhenReady) return
                     if (!playWhenReady) {
                         when (reason) {
                             Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ->
@@ -287,6 +338,8 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (internalMutation || player.playerError !== error) return
+                    if (protectedSource != null) drmFailure = widevineFailure(error.errorCode)
                     coordinator.onPlayerError()
                 }
             }
@@ -330,6 +383,7 @@ class LocalAudioService : MediaSessionService() {
                                 builder
                                     .add(SessionCommand(ACTION_TRIAL_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_DOCUMENT_START, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_WIDEVINE_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_PAUSE, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_RESUME, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_OTHER, Bundle.EMPTY))
@@ -354,20 +408,32 @@ class LocalAudioService : MediaSessionService() {
                                     SessionResult(SessionError.ERROR_PERMISSION_DENIED)
                                 )
                             }
-                            if (action == ACTION_DOCUMENT_START || action == ACTION_TRIAL_START) {
+                            if (action == ACTION_DOCUMENT_START || action == ACTION_TRIAL_START || action == ACTION_WIDEVINE_START) {
                                 if (!coordinator.snapshot.allows(TrialCommand.START)) {
                                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
                                 }
-                                document = if (action == ACTION_DOCUMENT_START) {
+                                val file = if (action != ACTION_TRIAL_START) {
                                     LocalDocument.selected(args.getString(EXTRA_DOCUMENT), args.getString(EXTRA_TITLE))
                                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                                 } else null
+                                val input = if (action == ACTION_WIDEVINE_START) {
+                                    WidevineInput.selected(file, args.getString(EXTRA_LICENSE_SERVER))
+                                        ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                                } else null
+                                document = file
+                                protectedSource = input?.let { WidevineMediaSource(it, "widevine-${++sourceSerial}") }
+                                drmFailure = null
+                                if (input != null) lastWidevineStep.value = WidevineStep.READING
                                 publisher.close()
-                                publisher = newPublisher(if (document == null) WatchSource.SAMPLE else WatchSource.DOCUMENT)
+                                publisher = newPublisher(when {
+                                    input != null -> WatchSource.WIDEVINE
+                                    file != null -> WatchSource.DOCUMENT
+                                    else -> WatchSource.SAMPLE
+                                })
                             }
                             val updated =
                                 when (action) {
-                                    ACTION_DOCUMENT_START, ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
+                                    ACTION_WIDEVINE_START, ACTION_DOCUMENT_START, ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
                                     ACTION_TRIAL_PAUSE -> coordinator.dispatch(TrialCommand.PAUSE)
                                     ACTION_TRIAL_RESUME -> coordinator.dispatch(TrialCommand.RESUME)
                                     ACTION_TRIAL_OTHER -> if (document == null) coordinator.dispatch(TrialCommand.OTHER) else coordinator.snapshot
@@ -442,6 +508,27 @@ class LocalAudioService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun startIfLicensed(source: WidevineMediaSource) {
+        val player = exoPlayer ?: return
+        val owner = engine ?: return
+        if (protectedSource !== source || player.currentMediaItem?.mediaId != source.mediaId ||
+            owner.snapshot.phase != TrialPhase.PREPARING
+        ) return
+        if (!hasAllowedMediaOutput()) {
+            owner.onOutputDisconnected()
+            return
+        }
+        lastWidevineStep.value = source.gate.pendingStep
+        if (source.gate.takeStart(owner.snapshot.phase, safeOutput = true)) {
+            try {
+                player.play()
+                if (!player.playWhenReady) owner.onAudioFocusLost()
+            } catch (_: Exception) {
+                owner.onPlayerError()
+            }
+        }
+    }
+
     private fun hasAllowedMediaOutput(): Boolean =
         AudioOutputPolicy.hasAllowedOutput(this, audioManager)
 
@@ -479,6 +566,18 @@ class LocalAudioService : MediaSessionService() {
             diagnostics.discontinuity(exoPlayer?.currentPosition ?: 0L)
             renderers.detach()
         }
+        protectedSource?.let { source ->
+            lastWidevineStep.value = when (snapshot.phase) {
+                TrialPhase.PREPARING -> source.gate.pendingStep
+                TrialPhase.PLAYING -> WidevineStep.PLAYING
+                TrialPhase.PAUSED -> WidevineStep.PAUSED
+                TrialPhase.HEADPHONES -> WidevineStep.OUTPUT
+                TrialPhase.ENDED -> WidevineStep.ENDED
+                TrialPhase.FAILED -> drmFailure ?: WidevineStep.FAILED
+                TrialPhase.TIMEOUT -> WidevineStep.TIMEOUT
+                else -> WidevineStep.STOPPED
+            }
+        }
         diagnostics.onSnapshot(snapshot, power.isInteractive)
         mainHandler.removeCallbacks(checkRoute)
         if (snapshot.phase == TrialPhase.PLAYING) {
@@ -493,13 +592,20 @@ class LocalAudioService : MediaSessionService() {
                     else -> WatchPhase.WAITING
                 },
                 title = document?.title ?: snapshot.title,
-                artist = if (document == null) "内置离线样音" else "本地文件",
+                artist = when {
+                    protectedSource != null -> WatchSource.WIDEVINE.label
+                    document != null -> WatchSource.DOCUMENT.label
+                    else -> "内置离线样音"
+                },
                 positionMs = snapshot.positionMs,
                 durationMs = snapshot.durationMs
             )
         )
         mediaSession?.setSessionExtras(snapshot.toBundle())
-        if (!snapshot.active) document = null
+        if (!snapshot.active) {
+            protectedSource = null
+            document = null
+        }
     }
 
     private inline fun mutatePlayer(block: () -> Unit) {
@@ -560,8 +666,7 @@ class LocalAudioService : MediaSessionService() {
         }
 
         override fun pause() {
-            if (engine.snapshot.phase == TrialPhase.PREPARING) engine.onExternalPause()
-            else engine.dispatch(TrialCommand.PAUSE)
+            engine.dispatch(TrialCommand.PAUSE)
         }
 
         override fun setPlayWhenReady(playWhenReady: Boolean) {
@@ -595,6 +700,10 @@ class LocalAudioService : MediaSessionService() {
         private const val SESSION_ID = "spotfurry_local_audio_trial"
         private val SAMPLE_RAW_RESOURCES = listOf(R.raw.local_morning, R.raw.local_night)
 
+        private val lastWidevineStep = MutableStateFlow<WidevineStep?>(null)
+        val widevineStep = lastWidevineStep.asStateFlow()
+        const val ACTION_WIDEVINE_START = "com.weifurry.spotfurry.audio.WIDEVINE_START"
+        const val EXTRA_LICENSE_SERVER = "license_server"
         const val ACTION_DOCUMENT_START = "com.weifurry.spotfurry.audio.DOCUMENT_START"
         const val EXTRA_DOCUMENT = "document"
         const val EXTRA_TITLE = "title"

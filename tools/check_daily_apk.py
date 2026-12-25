@@ -7,7 +7,9 @@ PACKAGE = b'Lcom/weifurry/spotfurry/'
 REMOVED = [b'spotifywidevine/', b'spotifysoloist/', b'spotifynative/']
 REQUIRED = [b'audio/LocalAudioService;', b'playback/SourceReadinessKt;', b'data/spotify/SpotifySession;',
             b'presentation/routes/SpotifyLibraryRouteKt;', b'presentation/routes/LocalDocumentRouteKt;',
-            b'presentation/routes/SpotifyAccountRouteKt;', b'diagnostics/WatchDrmProbe;']
+            b'presentation/routes/SpotifyAccountRouteKt;', b'diagnostics/WatchDrmProbe;',
+            b'presentation/routes/SpotifyWidevineRouteKt;', b'widevine/WidevineMediaSource;',
+            b'widevine/WidevineLicense;', b'widevine/WidevineStartGate;', b'widevine/ConfirmedLicenseCallback;']
 
 
 def check(path):
@@ -23,6 +25,9 @@ def check(path):
                 for prefix in REMOVED:
                     if PACKAGE + prefix in dex:
                         raise ValueError('Found retired engine ' + prefix.decode())
+                if any(marker in dex for marker in (b'WidevineLanPairingServer;', b'WidevineCredentialStore;',
+                                                     b'SpotifyWebSessionClient;', b'SpotifyWidevineAudioService;')):
+                    raise ValueError('Found a legacy credential or service class')
                 needed = {name for name in needed if PACKAGE + name not in dex}
         if needed:
             raise ValueError('Missing daily components: ' + str(sorted(needed)))

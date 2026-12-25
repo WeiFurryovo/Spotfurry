@@ -14,6 +14,7 @@ internal enum class ResumeOutcome {
 
 internal interface LocalTrialBackend {
     fun hasSafeOutput(): Boolean
+    fun preparationTimeout(defaultMs: Long): Long = defaultMs
     fun prepareAndPlay(index: Int)
     fun pause()
     fun resume(): ResumeOutcome
@@ -179,8 +180,13 @@ internal class LocalTrialEngine(
 
         val token = nextGeneration()
         update(TrialSnapshot.sample(TrialPhase.PREPARING, safeIndex, 0L, 0L))
-        timer.schedule(prepareTimeoutMs, token)
-        backend.prepareAndPlay(safeIndex)
+        if (token != generation || snapshot.phase != TrialPhase.PREPARING) return snapshot
+        timer.schedule(backend.preparationTimeout(prepareTimeoutMs), token)
+        try {
+            backend.prepareAndPlay(safeIndex)
+        } catch (_: Exception) {
+            if (token == generation) onPlayerError()
+        }
         return snapshot
     }
 
@@ -208,7 +214,11 @@ internal class LocalTrialEngine(
         val token = nextGeneration()
         val position = backend.currentPositionMs()
         val duration = maxOf(backend.durationMs(), snapshot.durationMs)
-        val outcome = backend.resume()
+        val outcome = try {
+            backend.resume()
+        } catch (_: Exception) {
+            return if (token == generation) onPlayerError() else snapshot
+        }
         // A synchronous disconnect or player failure has already ended this session.
         if (token != generation || snapshot.phase != TrialPhase.PAUSED) return snapshot
         return when (outcome) {
@@ -224,7 +234,7 @@ internal class LocalTrialEngine(
                 )
             }
             ResumeOutcome.PREPARING -> {
-                timer.schedule(prepareTimeoutMs, token)
+                timer.schedule(backend.preparationTimeout(prepareTimeoutMs), token)
                 update(
                     TrialSnapshot.sample(
                         phase = TrialPhase.PREPARING,

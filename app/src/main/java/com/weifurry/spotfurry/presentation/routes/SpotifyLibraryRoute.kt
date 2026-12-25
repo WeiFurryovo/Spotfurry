@@ -10,6 +10,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.collectAsState
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.playback.Access
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.Readiness
@@ -68,6 +69,12 @@ import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.widevine.spotifyWidevineAccess
+import com.weifurry.spotfurry.widevine.SpotifyTrackCheck
+import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
+import com.weifurry.spotfurry.diagnostics.WatchDrmReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -84,6 +91,8 @@ private class LibraryWindow(val query: SpotifyLibraryQuery) {
 // Each opening gets a new identity, even when the user reselects the same row.
 private class SongSelection(val song: SpotifyLibrarySong) {
     var sending by mutableStateOf(false)
+    var showWidevine by mutableStateOf(false)
+    var drmReport by mutableStateOf<WatchDrmReport?>(null)
     var check by mutableStateOf<DeviceCheck>(DeviceCheck.Checking)
     var refresh by mutableStateOf(0)
 }
@@ -151,7 +160,8 @@ internal fun SpotifyLibraryRoute(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val live by watchPlayback.active.collectAsStateWithLifecycle()
     val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    val access = remember(session, selection, selection?.refresh, visible) { session.playbackAccess() }
+    val account = session.accountGeneration()
+    val access = remember(session, account, selection, selection?.refresh, visible) { session.playbackAccess() }
     val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
     LaunchedEffect(selection, selection?.refresh, visible, eligible) {
         if (selection == null) return@LaunchedEffect
@@ -160,6 +170,18 @@ internal fun SpotifyLibraryRoute(
         val result = session.authorized(com.weifurry.spotfurry.data.spotify.READ_PLAYBACK, playbackClient::checkDevice)
         currentCoroutineContext().ensureActive()
         if (current()) selection.check = result.getOrElse { DeviceCheck.Failed(it.spotifyHint()) }
+    }
+    LaunchedEffect(selection, selection?.showWidevine, visible, live?.id, access, account) {
+        if (selection == null) return@LaunchedEffect
+        selection.drmReport = null
+        if (!visible || !selection.showWidevine || live != null) return@LaunchedEffect
+        val ticket = SpotifyTrackCheck(selection.song.id, account, watchPlayback.remoteEpoch)
+        val report = withContext(Dispatchers.IO) { WatchDrmProbe.inspect() }
+        currentCoroutineContext().ensureActive()
+        if (current() && selection.showWidevine && ticket.current(selected?.song?.id,
+                session.accountGeneration(), watchPlayback.remoteEpoch)) {
+            selection.drmReport = report
+        }
     }
     val spec = rememberTransformationSpec()
     val scroll = if (song == null) window.scroll else remember(song) { TransformingLazyColumnState() }
@@ -240,6 +262,28 @@ internal fun SpotifyLibraryRoute(
                         item(key = "refresh-device") {
                             MenuTile(title = "重新检查设备", icon = Icons.Filled.Refresh,
                                 onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
+                        }
+                    }
+                    val localAccess = spotifyWidevineAccess(access != Access.SIGN_IN, song.playable)
+                    item(key = "widevine-access") {
+                        MenuTile(
+                            title = "本机 Widevine 授权",
+                            subtitle = "${localAccess.label} · ${if (selection.showWidevine) "收起" else "展开"}",
+                            tone = TileTone.SUBTLE,
+                            onClick = {
+                                if (current() && visible) selection.showWidevine = !selection.showWidevine
+                            },
+                            transformationSpec = spec
+                        )
+                    }
+                    if (selection.showWidevine) {
+                        item(key = "widevine-detail") {
+                            InfoBanner(song.name, localAccess.detail)
+                        }
+                        item(key = "widevine-device") {
+                            val hardware = if (live != null) "本机正在播放，暂不检查" else
+                                selection.drmReport?.summary() ?: "正在读取系统能力…"
+                            InfoBanner("本机系统能力", hardware)
                         }
                     }
                 } else {

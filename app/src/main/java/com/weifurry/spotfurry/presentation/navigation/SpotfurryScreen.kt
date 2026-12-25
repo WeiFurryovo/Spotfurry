@@ -36,12 +36,13 @@ internal data object LocalAudioScreen : SpotfurryScreen
 @Serializable
 internal data object LocalDocumentScreen : SpotfurryScreen
 
+// Restoring this key opens diagnostics only. Never serialize a file or a license address.
+@Serializable
+internal data object SpotifyWidevineScreen : SpotfurryScreen
+
 // Deserialize #74 back stacks to an inert migration screen. No route can start these engines.
 @Serializable
 internal data object SpotifyNativeScreen : SpotfurryScreen
-
-@Serializable
-internal data object SpotifyWidevineScreen : SpotfurryScreen
 
 @Serializable
 internal data object SpotifySoloistScreen : SpotfurryScreen

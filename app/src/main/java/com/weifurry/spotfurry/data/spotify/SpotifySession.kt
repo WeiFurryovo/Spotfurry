@@ -59,6 +59,9 @@ internal class SpotifySession(
 
     fun hasSession(): Boolean = snapshot()?.let { it.renewable() || it.expiresAtMillis > nowMillis() } == true
 
+    /** Changes on sign-in, sign-out or expiry. Never identifies a Spotify user. */
+    fun accountGeneration(): Long = synchronized(state) { state.account }
+
     fun canRefresh(): Boolean = snapshot()?.renewable() == true
 
     // Treat unreadable storage as unknown, not as permission to overwrite it.

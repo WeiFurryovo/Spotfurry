@@ -34,6 +34,7 @@ import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
 import com.weifurry.spotfurry.presentation.routes.SpotifyLibraryRoute
+import com.weifurry.spotfurry.presentation.routes.SpotifyWidevineRoute
 import com.weifurry.spotfurry.presentation.navigation.SpotifyLibraryScreen
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackSnapshot
@@ -319,6 +320,7 @@ internal fun SpotfurryApp() {
                                 state = appState,
                                 onOpenLocalAudio = { navigateTo(if (live == null) LocalAudioScreen else HomeScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
+                                onOpenWidevine = { navigateTo(SpotifyWidevineScreen) },
                                 onQueueLoaded = { playlist ->
                                     if (canLeaveWatch()) {
                                         appState.loadPlaylist(playlist)
@@ -334,9 +336,16 @@ internal fun SpotfurryApp() {
                         entry<LocalAudioScreen> {
                             LocalAudioRoute(onBack = { backStack.backFrom(LocalAudioScreen) }, interactive = interactive)
                         }
+                        entry<SpotifyWidevineScreen> {
+                            SpotifyWidevineRoute(
+                                session = spotifySession,
+                                interactive = interactive,
+                                onBack = { backStack.backFrom(SpotifyWidevineScreen) },
+                                onPlayer = { navigateTo(HomeScreen) }
+                            )
+                        }
                         // Restored destinations from #74 must never launch a retired source.
                         entry<SpotifySoloistScreen> { RetiredSourceRoute { navigateTo(LibraryScreen) } }
-                        entry<SpotifyWidevineScreen> { RetiredSourceRoute { navigateTo(LibraryScreen) } }
                         entry<SpotifyNativeScreen> { RetiredSourceRoute { navigateTo(LibraryScreen) } }
                         entry<QueueScreen> {
                             QueueRoute(

@@ -28,6 +28,7 @@ internal data class TrialSnapshot(
     fun allows(action: TrialCommand): Boolean = when (action) {
         TrialCommand.OTHER -> phase == TrialPhase.PLAYING || phase == TrialPhase.PAUSED
         TrialCommand.STOP -> active
+        TrialCommand.PAUSE -> phase == TrialPhase.PLAYING || phase == TrialPhase.PREPARING
         else -> action == primary
     }
 

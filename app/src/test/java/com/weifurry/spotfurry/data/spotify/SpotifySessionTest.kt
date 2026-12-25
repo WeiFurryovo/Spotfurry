@@ -290,6 +290,18 @@ class SpotifySessionTest {
         assertEquals("new", session.read().getOrThrow())
     }
 
+    @Test fun accountGenerationSurvivesRefreshAndChangesOnLoginAndExit() = runBlocking {
+        renewable(ttl = 1_000L)
+        val initial = session().accountGeneration()
+        session().read().getOrThrow()
+        assertEquals(initial, session().accountGeneration())
+        session().login().getOrThrow()
+        val signedIn = session().accountGeneration()
+        assertNotEquals(initial, signedIn)
+        session().clear()
+        assertNotEquals(signedIn, session().accountGeneration())
+    }
+
     private class MemoryStore : SpotifySessionStore {
         override val state = SpotifySessionState()
         var saved: SpotifyTokens? = null
