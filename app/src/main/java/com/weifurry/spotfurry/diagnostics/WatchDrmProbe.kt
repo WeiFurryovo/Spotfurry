@@ -138,7 +138,16 @@ internal interface WidevineDrm : Closeable {
     fun closeSession(id: ByteArray)
 }
 
-private object AndroidWidevine : WidevineBackend {
+/** Only the explicit provisioning action receives the additional certificate methods. */
+internal interface ProvisionDevice : Closeable {
+    fun checkSession(): WidevineSessionStatus
+    fun request(): SystemProvisionRequest
+    fun applyResponse(response: ByteArray)
+}
+
+internal interface AndroidWidevineDevice : WidevineDrm, ProvisionDevice
+
+internal object AndroidWidevine : WidevineBackend {
     private val uuid = UUID.fromString("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
 
     override fun supports(mimeType: String?): Boolean = if (mimeType == null) {
@@ -147,8 +156,25 @@ private object AndroidWidevine : WidevineBackend {
         MediaDrm.isCryptoSchemeSupported(uuid, mimeType)
     }
 
-    override fun create(): WidevineDrm = object : WidevineDrm {
+    override fun create(): AndroidWidevineDevice = object : AndroidWidevineDevice {
         private val drm = MediaDrm(uuid)
+
+        override fun checkSession(): WidevineSessionStatus {
+            val session = try {
+                openSession()
+            } catch (error: Exception) {
+                return WatchDrmProbe.sessionFailure(error.javaClass)
+            }
+            closeSession(session)
+            return WidevineSessionStatus.READY
+        }
+
+        override fun request(): SystemProvisionRequest {
+            val request = drm.provisionRequest
+            return SystemProvisionRequest(request.defaultUrl, request.data)
+        }
+
+        override fun applyResponse(response: ByteArray) = drm.provideProvisionResponse(response)
 
         override fun property(name: String): String? = drm.getPropertyString(name)
         override fun openSession(): ByteArray = drm.openSession()

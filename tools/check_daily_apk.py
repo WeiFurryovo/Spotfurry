@@ -8,6 +8,8 @@ REMOVED = [b'spotifywidevine/', b'spotifysoloist/', b'spotifynative/']
 REQUIRED = [b'audio/LocalAudioService;', b'playback/SourceReadinessKt;', b'data/spotify/SpotifySession;',
             b'presentation/routes/SpotifyLibraryRouteKt;', b'presentation/routes/LocalDocumentRouteKt;',
             b'presentation/routes/SpotifyAccountRouteKt;', b'diagnostics/WatchDrmProbe;',
+            b'diagnostics/WidevineProvisioner;', b'diagnostics/ProvisionTransport;',
+            b'diagnostics/AndroidWidevine;', b'diagnostics/SystemProvisionRequest;',
             b'presentation/routes/SpotifyWidevineRouteKt;', b'widevine/WidevineMediaSource;',
             b'widevine/WidevineLicense;', b'widevine/WidevineStartGate;', b'widevine/ConfirmedLicenseCallback;']
 

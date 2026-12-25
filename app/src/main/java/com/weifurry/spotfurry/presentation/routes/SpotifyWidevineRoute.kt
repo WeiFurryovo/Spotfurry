@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -30,10 +31,18 @@ import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 import com.weifurry.spotfurry.diagnostics.WatchDrmReport
 import com.weifurry.spotfurry.diagnostics.WidevineSessionStatus
+import com.weifurry.spotfurry.diagnostics.ProvisionOutcome
+import com.weifurry.spotfurry.diagnostics.canProvision
+import com.weifurry.spotfurry.diagnostics.deviceProvisioner
 import com.weifurry.spotfurry.playback.*
 import com.weifurry.spotfurry.presentation.components.*
 import com.weifurry.spotfurry.widevine.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -50,6 +59,12 @@ internal fun SpotifyWidevineRoute(
     var report by remember { mutableStateOf<WatchDrmReport?>(null) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<WidevineSessionStatus?>(null) }
+    var online by remember { mutableStateOf<ProvisionOutcome?>(null) }
+    var provisioning by remember { mutableStateOf<Job?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provisioning?.cancel() }
+    LaunchedEffect(active?.id) {
+        if (active != null) provisioning?.cancel()
+    }
     var file by remember { mutableStateOf<LocalDocument?>(null) }
     var endpoint by remember { mutableStateOf("") }
     var confirmed by remember { mutableStateOf<WidevineInput?>(null) }
@@ -60,7 +75,35 @@ internal fun SpotifyWidevineRoute(
         endpoint = ""
     }
     fun available() = visible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-        watchPlayback.active.value == null && !testing && !picker.busy
+        watchPlayback.active.value == null && !testing && provisioning == null && !picker.busy
+
+    fun provision() {
+        val epoch = watchPlayback.remoteEpoch ?: return
+        if (!canProvision(result, !available())) return
+        online = null
+        result = null
+        // Register the active job before a second tap or an immediate ON_STOP can arrive.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            provisioning = currentCoroutineContext()[Job]
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    val context = currentCoroutineContext()
+                    deviceProvisioner.run {
+                        context.ensureActive()
+                        if (watchPlayback.active.value != null) throw CancellationException("Playback started")
+                    }
+                }
+                if (watchPlayback.remoteEpoch != epoch || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    return@launch
+                }
+                online = outcome
+                result = (outcome as? ProvisionOutcome.Checked)?.status
+            } finally {
+                provisioning = null
+            }
+        }
+    }
+
     val input = confirmed
     if (input != null && (active == null || active?.source == WatchSource.WIDEVINE)) {
         LocalAudioRoute(onBack = onBack, interactive = interactive, widevine = input, onReselect = ::reset)
@@ -122,15 +165,18 @@ internal fun SpotifyWidevineRoute(
             } else {
                 item { InfoBanner("Spotify · ${spotify.label}", "${access.label}\n${spotify.detail}") }
                 item { InfoBanner("系统能力与 ABI", report?.summary() ?: "正在读取设备能力…") }
-                if (testing) {
+                if (provisioning != null) {
+                    item { InfoBanner("正在预配 Widevine", "完成后会重新测试会话。请保持此页面打开。") }
+                } else if (testing) {
                     item { InfoBanner("正在测试", "仅打开并关闭本机 DRM 会话") }
                 } else if (report != null && !picker.busy) {
                     item {
-                        MenuTile(if (result == null) "测试系统会话" else "重新测试会话", "离线 · 不请求许可证",
+                        MenuTile(if (result == null && online == null) "测试系统会话" else "重新测试会话", "离线 · 不请求许可证",
                             tone = TileTone.PRIMARY, onClick = {
                                 val epoch = watchPlayback.remoteEpoch
                                 if (available() && epoch != null) {
                                     testing = true
+                                    online = null
                                     result = null
                                     scope.launch {
                                         try {
@@ -144,8 +190,37 @@ internal fun SpotifyWidevineRoute(
                             }, transformationSpec = spec)
                     }
                 }
-                result?.let { status ->
-                    item { InfoBanner(status.label, status.detail, if (status == WidevineSessionStatus.READY) BannerTone.SUCCESS else BannerTone.WARNING) }
+                when (val outcome = online) {
+                    is ProvisionOutcome.Failed -> item {
+                        val code = outcome.code?.let { "HTTP $it\n" }.orEmpty()
+                        InfoBanner("预配未完成", code + outcome.issue.message + "\n请先重新测试会话。", BannerTone.WARNING)
+                    }
+                    is ProvisionOutcome.Checked -> item {
+                        val ready = outcome.status == WidevineSessionStatus.READY
+                        val title = when {
+                            ready && outcome.applied -> "预配成功"
+                            ready -> "设备已就绪"
+                            outcome.applied -> "会话复测未通过"
+                            else -> outcome.status.label
+                        }
+                        val detail = when {
+                            ready && outcome.applied -> "会话测试通过。Spotify 本机播放仍需单独授权。"
+                            ready -> "本机会话已可用，未发送预配请求。"
+                            outcome.applied -> "系统已接收响应，复测结果为「${outcome.status.label}」。"
+                            else -> outcome.status.detail
+                        }
+                        InfoBanner(title, detail, if (ready) BannerTone.SUCCESS else BannerTone.WARNING)
+                    }
+                    null -> result?.let { status ->
+                        item { InfoBanner(status.label, status.detail, if (status == WidevineSessionStatus.READY) BannerTone.SUCCESS else BannerTone.WARNING) }
+                    }
+                }
+                if (canProvision(result, testing || provisioning != null || picker.busy)) {
+                    item { InfoBanner("设备证书预配", "点击下方按钮后，系统生成的设备请求将直接发往 Widevine 预配服务。无需 Spotify 登录，不会播放音乐。") }
+                    item {
+                        MenuTile("联网预配 Widevine", "完成后自动复测会话", tone = TileTone.PRIMARY,
+                            onClick = ::provision, transformationSpec = spec)
+                    }
                 }
                 if (canOpenProtectedFile(result, active != null)) {
                     item { SectionLabel("本机文件 · 独立测试") }

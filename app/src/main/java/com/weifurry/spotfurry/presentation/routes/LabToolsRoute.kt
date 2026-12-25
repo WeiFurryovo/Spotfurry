@@ -132,7 +132,7 @@ internal fun LabToolsRoute(
             item(key = "lab-widevine") {
                 MenuTile(
                     title = "Widevine 播放实验",
-                    subtitle = "离线会话与本机文件",
+                    subtitle = "会话检测与联网预配",
                     icon = Icons.Filled.Lock,
                     onClick = onOpenWidevine,
                     transformationSpec = transformationSpec
