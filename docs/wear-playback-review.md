@@ -1,5 +1,7 @@
 # Spotfurry：Wear OS 播放迁移评估
 
+> 本文记录早期迁移。0.4.0 的实际点歌链路、公开接口核对结果、授权缺口和待确认问题见 [Spotify 原生全曲播放接入决策](spotify-native-playback.md)。
+
 ## 决策
 
 保留 Kotlin 与 Wear Compose，先区分界面演示、Spotify 设备遥控和异常提示。不把 Flutify 整个 Rust 库塞进 APK，不引入 Flutter 和音频代理。这次移除表端 Spotify WebView 实验，保留手机扫码与已有设备遥控。**本分支没有实现 Spotify 本机全曲播放。** 现有扫码仍使用 SpotfurryAuth，不等于完全没有服务端。
