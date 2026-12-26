@@ -12,7 +12,9 @@ import com.weifurry.spotfurry.playback.watchPlayback
 import com.weifurry.spotfurry.playback.Access
 import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.playbackAccess
-import com.weifurry.spotfurry.playback.sameDestination
+import com.weifurry.spotfurry.playback.AuthorizedSpotifyPlayer
+import com.weifurry.spotfurry.playback.SpotifySelection
+import com.weifurry.spotfurry.playback.SpotifyTrackRouter
 import com.weifurry.spotfurry.playback.playbackPlan
 import com.weifurry.spotfurry.presentation.components.clearSpotifyCovers
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
@@ -84,10 +86,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun SpotfurryApp() {
+internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val context = LocalContext.current
     val spotifySession = remember(context) { SpotifySession(SpotifyTokenStore(context)) }
     val libraryClient = remember { SpotifyLibraryClient() }
+    val trackRouter = remember(spotifySession, authorizedPlayer) {
+        SpotifyTrackRouter(spotifySession::accountGeneration, spotifySession::playbackAccess, watchPlayback, authorizedPlayer)
+    }
     val stateSaver = remember(spotifySession) {
         Saver<SpotfurryState, String>(
             save = { it.saveSelection() },
@@ -213,24 +218,33 @@ internal fun SpotfurryApp() {
         return false
     }
 
-    suspend fun playFromLibrary(uri: String, target: RemoteDevice, stillSelected: () -> Boolean) {
+    fun playOnWatch(selection: SpotifySelection, stillSelected: () -> Boolean) {
+        if (commands.isBusy(appState.spotifyGeneration)) return inform("上一操作尚未完成，请稍后重试")
+        val accepted = trackRouter.requestOnWatch(selection) {
+            interactive && stillSelected() && backStack.lastOrNull() == SpotifyLibraryScreen
+        }
+        // Only actual playback events may switch the now-playing view to a watch source.
+        if (!accepted) inform("无法开始本机播放，未向其他设备发送指令")
+    }
+
+    suspend fun playFromLibrary(selection: SpotifySelection, target: RemoteDevice, stillSelected: () -> Boolean) {
         if (!canLeaveWatch()) return
         val ticket = watchPlayback.remoteEpoch ?: return
         fun current() = interactive && watchPlayback.remoteEpoch == ticket && stillSelected() &&
+            selection.account == spotifySession.accountGeneration() &&
             backStack.lastOrNull() == SpotifyLibraryScreen && spotifySession.playbackAccess() == Access.GRANTED
         commands.startTrack(
             state = appState,
             isCurrent = ::current,
             busy = { inform("上一操作尚未完成，请稍后重试") },
             send = {
-                val check = spotifySession.authorized(READ_PLAYBACK, spotifyPlaybackClient::checkDevice)
-                val fresh = check.getOrElse { return@startTrack Result.failure(it) }
-                if (!current() || !sameDestination(target, fresh)) {
-                    return@startTrack Result.failure(SpotifySessionException("DEVICE_CHANGED"))
-                }
-                spotifySession.authorized(CONTROL_PLAYBACK) { token ->
-                    if (!current()) Result.failure(SpotifySessionException("CHANGED"))
-                    else spotifyPlaybackClient.playTrack(token, uri, target)
+                trackRouter.requestRemote(selection, target, ::current, checkDevice = {
+                    spotifySession.authorized(READ_PLAYBACK, spotifyPlaybackClient::checkDevice)
+                }) { uri, confirmed, valid ->
+                    spotifySession.authorized(CONTROL_PLAYBACK) { token ->
+                        if (!valid()) Result.failure(SpotifySessionException("CHANGED"))
+                        else spotifyPlaybackClient.playTrack(token, uri, confirmed)
+                    }
                 }
             },
             complete = { result ->
@@ -282,7 +296,7 @@ internal fun SpotfurryApp() {
     SpotfurryTheme {
         AppScaffold {
             val entryProvider =
-                remember(appState, backStack) {
+                remember(appState, backStack, trackRouter) {
                     val sharedPlayer: @Composable () -> Unit = {
                         val session = live
                         if (session != null) {
@@ -390,6 +404,8 @@ internal fun SpotfurryApp() {
                                 },
                                 playbackClient = spotifyPlaybackClient,
                                 interactive = interactive,
+                                router = trackRouter,
+                                onPlayOnWatch = ::playOnWatch,
                                 onPlayRemote = ::playFromLibrary
                             )
                         }

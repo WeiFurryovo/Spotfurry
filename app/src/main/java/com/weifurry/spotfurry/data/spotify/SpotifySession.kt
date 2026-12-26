@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
@@ -44,7 +46,7 @@ internal class SpotifySessionState {
     var loaded = false
     var tokens: SpotifyTokens? = null
     var pendingSave = false
-    var account = 0L
+    val account = MutableStateFlow(0L)
     var loginAttempt = 0L
     var refreshing: CompletableDeferred<Unit>? = null
 }
@@ -60,7 +62,8 @@ internal class SpotifySession(
     fun hasSession(): Boolean = snapshot()?.let { it.renewable() || it.expiresAtMillis > nowMillis() } == true
 
     /** Changes on sign-in, sign-out or expiry. Never identifies a Spotify user. */
-    fun accountGeneration(): Long = synchronized(state) { state.account }
+    val accountChanges = state.account.asStateFlow()
+    fun accountGeneration(): Long = accountChanges.value
 
     fun canRefresh(): Boolean = snapshot()?.renewable() == true
 
@@ -118,7 +121,7 @@ internal class SpotifySession(
     suspend fun <T> authorized(requiredScope: String, request: suspend (String) -> Result<T>): Result<T> =
         sessionResult {
             // Capture before any suspension, including the initial dispatch to IO.
-            val account = synchronized(state) { state.account }
+            val account = accountGeneration()
             val first = access(account, requiredScope, rejected = null)
             try {
                 send(account, first, request)
@@ -243,7 +246,7 @@ internal class SpotifySession(
     }
 
     private fun checkAccountLocked(account: Long) {
-        if (state.account != account) throw SpotifySessionException("CHANGED")
+        if (accountGeneration() != account) throw SpotifySessionException("CHANGED")
     }
 
     private fun replaceAccountLocked(tokens: SpotifyTokens?) {
@@ -251,8 +254,8 @@ internal class SpotifySession(
         state.loaded = true
         state.tokens = tokens
         state.pendingSave = false
-        state.account++
         state.refreshing = null
+        state.account.value++
     }
 
     private fun loadLocked(): SpotifyTokens? {

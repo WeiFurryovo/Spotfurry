@@ -10,7 +10,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.collectAsState
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.spotifyHint
-import com.weifurry.spotfurry.playback.Access
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.Readiness
@@ -69,7 +68,9 @@ import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.TileTone
-import com.weifurry.spotfurry.widevine.spotifyWidevineAccess
+import com.weifurry.spotfurry.playback.SpotifySelection
+import com.weifurry.spotfurry.playback.SpotifyTrackRouter
+import com.weifurry.spotfurry.playback.SpotifyWatchAccess
 import com.weifurry.spotfurry.widevine.SpotifyTrackCheck
 import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 import com.weifurry.spotfurry.diagnostics.WatchDrmReport
@@ -89,7 +90,8 @@ private class LibraryWindow(val query: SpotifyLibraryQuery) {
 }
 
 // Each opening gets a new identity, even when the user reselects the same row.
-private class SongSelection(val song: SpotifyLibrarySong) {
+private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
+    val request = SpotifySelection(song, account)
     var sending by mutableStateOf(false)
     var showWidevine by mutableStateOf(false)
     var drmReport by mutableStateOf<WatchDrmReport?>(null)
@@ -105,20 +107,25 @@ internal fun SpotifyLibraryRoute(
     onAccount: () -> Unit,
     playbackClient: SpotifyPlaybackClient,
     interactive: Boolean,
-    onPlayRemote: suspend (String, RemoteDevice, () -> Boolean) -> Unit
+    router: SpotifyTrackRouter,
+    onPlayOnWatch: (SpotifySelection, () -> Boolean) -> Unit,
+    onPlayRemote: suspend (SpotifySelection, RemoteDevice, () -> Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var root by remember(session, client) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
-    var detail by remember(session, client) { mutableStateOf<LibraryWindow?>(null) }
-    var selected by remember(session, client) { mutableStateOf<SongSelection?>(null) }
+    // Capture this composition's value; old callbacks must not follow a replacement account.
+    val account = session.accountChanges.collectAsStateWithLifecycle().value
+    var root by remember(session, client, account) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
+    var detail by remember(session, client, account) { mutableStateOf<LibraryWindow?>(null) }
+    var selected by remember(session, client, account) { mutableStateOf<SongSelection?>(null) }
     var leaving by remember(session, client) { mutableStateOf(false) }
     val window = detail ?: root
     val selection = selected
     val song = selection?.song
     val source = window.query.source
 
-    fun current() = !leaving && window === (detail ?: root) && selection === selected &&
+    fun current() = !leaving && account == session.accountGeneration() &&
+        window === (detail ?: root) && selection === selected &&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
     fun show(query: SpotifyLibraryQuery) {
@@ -160,10 +167,9 @@ internal fun SpotifyLibraryRoute(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val live by watchPlayback.active.collectAsStateWithLifecycle()
     val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    val account = session.accountGeneration()
     val access = remember(session, account, selection, selection?.refresh, visible) { session.playbackAccess() }
     val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
-    LaunchedEffect(selection, selection?.refresh, visible, eligible) {
+    LaunchedEffect(selection, selection?.refresh, visible, eligible, account) {
         if (selection == null) return@LaunchedEffect
         selection.check = DeviceCheck.Checking
         if (!visible || eligible != Readiness.CHECKING) return@LaunchedEffect
@@ -239,7 +245,7 @@ internal fun SpotifyLibraryRoute(
                                         selection.sending = true
                                         detailScope.launch {
                                             try {
-                                                onPlayRemote(uri, device, ::current)
+                                                onPlayRemote(selection.request, device, ::current)
                                             } finally {
                                                 selection.sending = false
                                                 if (current()) selection.refresh++
@@ -264,10 +270,22 @@ internal fun SpotifyLibraryRoute(
                                 onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
                         }
                     }
-                    val localAccess = spotifyWidevineAccess(access != Access.SIGN_IN, song.playable)
+                    val localAccess = router.watchAccess(selection.request)
+                    if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
+                        item(key = "spotify-watch") {
+                            MenuTile(
+                                title = localAccess.label, subtitle = "Spotify · 本机", icon = Icons.Filled.MusicNote,
+                                tone = TileTone.PRIMARY, onClick = {
+                                    if (current() && visible && !selection.sending) {
+                                        onPlayOnWatch(selection.request, ::current)
+                                    }
+                                }, transformationSpec = spec
+                            )
+                        }
+                    }
                     item(key = "widevine-access") {
                         MenuTile(
-                            title = "本机 Widevine 授权",
+                            title = "本机播放与 DRM",
                             subtitle = "${localAccess.label} · ${if (selection.showWidevine) "收起" else "展开"}",
                             tone = TileTone.SUBTLE,
                             onClick = {
@@ -287,7 +305,7 @@ internal fun SpotifyLibraryRoute(
                         }
                     }
                 } else {
-                    libraryItems(window, spec, ::show, { if (current()) selected = SongSelection(it) }, { leave(onAccount) })
+                    libraryItems(window, spec, ::show, { if (current()) selected = SongSelection(it, account) }, { leave(onAccount) })
                 }
                 item(key = "spotify-link") {
                     MenuTile(

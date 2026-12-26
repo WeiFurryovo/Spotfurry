@@ -5,19 +5,6 @@ import com.weifurry.spotfurry.audio.TrialPhase
 import com.weifurry.spotfurry.diagnostics.WidevineSessionStatus
 import java.net.URI
 
-/** A catalog item and a Web API login do not supply a licensed Media3 source. */
-internal enum class SpotifyWidevineAccess(val label: String, val detail: String) {
-    SIGNED_OUT("未登录 Spotify", "登录后可浏览曲库。本版未接入本机播放授权。"),
-    UNAVAILABLE("曲目不可用", "这首歌在当前音乐库中不可播放。"),
-    NO_PROVIDER("未接入本机授权", "现有 Spotify 登录可用于音乐库和遥控，无法提供这首歌的原生音源和许可证。")
-}
-
-internal fun spotifyWidevineAccess(signedIn: Boolean, available: Boolean = true) = when {
-    !signedIn -> SpotifyWidevineAccess.SIGNED_OUT
-    !available -> SpotifyWidevineAccess.UNAVAILABLE
-    else -> SpotifyWidevineAccess.NO_PROVIDER
-}
-
 /** Scoped to a single in-memory library selection. Never cache the track or device check. */
 internal class SpotifyTrackCheck(private val song: String, private val account: Long, private val epoch: Long?) {
     fun current(track: String?, generation: Long, watchEpoch: Long?) =

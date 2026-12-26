@@ -12,12 +12,13 @@ class WidevinePlaybackTest {
     private val endpoint = "https://license.example.invalid/wv/v1"
 
     @Test fun systemProbeAndSpotifyEntitlementAreIndependent() {
-        assertEquals(SpotifyWidevineAccess.SIGNED_OUT, spotifyWidevineAccess(false))
-        assertEquals(SpotifyWidevineAccess.UNAVAILABLE, spotifyWidevineAccess(true, false))
+        val router = SpotifyTrackRouter({ 1L }, { Access.GRANTED }, PlaybackCoordinator())
+        val song = com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong("A".repeat(22), "Test", "", true)
+        val selected = SpotifySelection(song, 1L)
         for (status in WidevineSessionStatus.entries) {
             assertFalse(canOpenProtectedFile(status, true))
             assertEquals(status == WidevineSessionStatus.READY, canOpenProtectedFile(status, false))
-            assertEquals(SpotifyWidevineAccess.NO_PROVIDER, spotifyWidevineAccess(true, true))
+            assertEquals(SpotifyWatchAccess.NO_PROVIDER, router.watchAccess(selected))
         }
         assertFalse(canOpenProtectedFile(null, false))
     }

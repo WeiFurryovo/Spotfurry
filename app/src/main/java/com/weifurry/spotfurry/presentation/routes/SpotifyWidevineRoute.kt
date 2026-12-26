@@ -113,7 +113,6 @@ internal fun SpotifyWidevineRoute(
         if (visible && active == null && report == null) report = withContext(Dispatchers.IO) { WatchDrmProbe.inspect() }
     }
     val access = remember(session, visible) { session.playbackAccess() }
-    val spotify = spotifyWidevineAccess(access != Access.SIGN_IN)
     val chosen = file
     BackHandler(enabled = chosen != null) { reset() }
     val spec = rememberTransformationSpec()
@@ -163,7 +162,7 @@ internal fun SpotifyWidevineRoute(
                 }
                 item { MenuTile("重新选择", onClick = ::reset, transformationSpec = spec) }
             } else {
-                item { InfoBanner("Spotify · ${spotify.label}", "${access.label}\n${spotify.detail}") }
+                item { InfoBanner("Spotify 账号", "${access.label}\n本页只测试系统 DRM，不能确认 Spotify 曲目授权。") }
                 item { InfoBanner("系统能力与 ABI", report?.summary() ?: "正在读取设备能力…") }
                 if (provisioning != null) {
                     item { InfoBanner("正在预配 Widevine", "完成后会重新测试会话。请保持此页面打开。") }
