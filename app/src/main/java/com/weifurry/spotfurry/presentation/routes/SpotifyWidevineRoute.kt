@@ -204,7 +204,7 @@ internal fun SpotifyWidevineRoute(
                             else -> outcome.status.label
                         }
                         val detail = when {
-                            ready && outcome.applied -> "会话测试通过。Spotify 本机播放仍需单独授权。"
+                            ready && outcome.applied -> "会话测试通过。Spotify 网页播放仍需账号授权和兼容的内核。"
                             ready -> "本机会话已可用，未发送预配请求。"
                             outcome.applied -> "系统已接收响应，复测结果为「${outcome.status.label}」。"
                             else -> outcome.status.detail

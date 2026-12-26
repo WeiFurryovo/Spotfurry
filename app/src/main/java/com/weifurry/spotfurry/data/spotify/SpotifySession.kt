@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
@@ -45,6 +47,7 @@ internal class SpotifySessionState {
     var tokens: SpotifyTokens? = null
     var pendingSave = false
     var account = 0L
+    val accountChanges = MutableStateFlow(0L)
     var loginAttempt = 0L
     var refreshing: CompletableDeferred<Unit>? = null
 }
@@ -56,6 +59,7 @@ internal class SpotifySession(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val state = store.state
+    val accountChanges = state.accountChanges.asStateFlow()
 
     fun hasSession(): Boolean = snapshot()?.let { it.renewable() || it.expiresAtMillis > nowMillis() } == true
 
@@ -253,6 +257,7 @@ internal class SpotifySession(
         state.pendingSave = false
         state.account++
         state.refreshing = null
+        state.accountChanges.value = state.account
     }
 
     private fun loadLocked(): SpotifyTokens? {

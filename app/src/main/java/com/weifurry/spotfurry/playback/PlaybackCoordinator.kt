@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** The activity never constructs an engine just to discover a session. All operations run on main. */
 internal enum class WatchSource(val label: String) {
-    SAMPLE("本地试听"), DOCUMENT("本地文件"), WIDEVINE("Widevine 文件测试")
+    SAMPLE("本地试听"), DOCUMENT("本地文件"), WIDEVINE("Widevine 文件测试"), SPOTIFY("Spotify · 手表")
 }
 
 internal enum class WatchPhase(val label: String) {
@@ -78,7 +78,8 @@ internal class PlaybackCoordinator {
         val current = state.value ?: return
         if (current.id != id) return
         if (current.track.phase == WatchPhase.PLAYING ||
-            (current.source == WatchSource.WIDEVINE && current.track.phase == WatchPhase.WAITING)
+            (current.track.phase == WatchPhase.WAITING &&
+                (current.source == WatchSource.WIDEVINE || current.source == WatchSource.SPOTIFY))
         ) owner?.pause?.invoke()
     }
 }

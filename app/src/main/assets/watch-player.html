@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotfurry</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: white; background: black; font: 13px system-ui, sans-serif; }
+  main { height: 100vh; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 7px; text-align: center; background: radial-gradient(#0d3725, #000 70%); }
+  small { color: #b9d9c6; font-size: 11px; }
+  button { border: none; min-height: 46px; padding: 0 19px; color: #001e0a; border-radius: 28px;
+    background: #31df82; font: 600 15px system-ui, sans-serif; }
+  button:disabled { background: #193928; color: #e3fbe9; }
+  button:active { background: #a7f8cd; }
+  #cancel { background: transparent; min-height: 36px; font-size: 12px; color: #ddd; }
+</style>
+<main>
+  <small>Spotify · 手表播放</small>
+  <button id="start" disabled>正在准备…</button>
+  <small>使用系统受保护媒体</small>
+  <button id="cancel">取消</button>
+</main>
+<script nonce="__PAGE_NONCE__">
+(() => {
+  "use strict";
+  const emit = (type, fields = {}) => document.dispatchEvent(new CustomEvent("spotfurry:watch", {
+    detail: JSON.stringify({ type, ...fields })
+  }));
+  const start = document.getElementById("start");
+  let player;
+  let activated = false;
+  let closed = false;
+  let pendingTokens = [];
+  let revision = 0;
+  let linked = false;
+  const fail = reason => { if (!closed) emit("error", { reason }); };
+  function close() {
+    if (closed) return;
+    closed = true;
+    pendingTokens = [];
+    player?.disconnect();
+  }
+  function report(state) {
+    if (!activated || closed) return;
+    const track = state?.track_window?.current_track;
+    if (!track) { emit("inactive"); return; }
+    const limits = state.disallows || {};
+    emit("state", {
+      uri: track.uri, linked: track.linked_from?.uri || "", position: Math.floor(state.position),
+      duration: Math.floor(state.duration), paused: state.paused, loading: state.loading === true,
+      previous: !limits.skipping_prev && state.track_window.previous_tracks?.length > 0,
+      next: !limits.skipping_next && state.track_window.next_tracks?.length > 0,
+      seek: !limits.seeking, pause: !limits.pausing, resume: !limits.resuming
+    });
+  }
+  async function snapshot() {
+    const whenRequested = revision;
+    try {
+      const state = await player.getCurrentState();
+      if (revision === whenRequested) report(state);
+    } catch { fail("state"); }
+  }
+  document.addEventListener("spotfurry:page", async event => {
+    if (event.target !== document || typeof event.detail !== "string" || closed) return;
+    let message;
+    try { message = JSON.parse(event.detail); } catch { return; }
+    if (message.type === "close") { close(); return; }
+    if (message.type === "hello" && !linked) {
+      linked = true;
+      clearInterval(handshake);
+      emit("linked");
+      loadSdk();
+      return;
+    }
+    if (!player || !activated) return;
+    if (message.type === "starting") { start.textContent = "正在点歌…"; return; }
+    if (message.type === "buffering") { start.textContent = "正在缓冲…"; return; }
+    if (message.type === "token") {
+      const callbacks = pendingTokens;
+      pendingTokens = [];
+      callbacks.forEach(callback => callback(message.value));
+      return;
+    }
+    try {
+      switch (message.type) {
+        case "snapshot": return snapshot();
+        case "pause": await player.pause(); break;
+        case "resume": await player.resume(); break;
+        case "next": await player.nextTrack(); break;
+        case "previous": await player.previousTrack(); break;
+        case "seek": await player.seek(message.position); break;
+        default: return;
+      }
+      await snapshot();
+    } catch { fail("command"); }
+  });
+  window.addEventListener("pagehide", close, { once: true });
+  document.getElementById("cancel").onclick = () => emit("cancel");
+  start.onclick = async event => {
+    if (!event.isTrusted || !player || activated || closed) return;
+    start.disabled = true;
+    start.textContent = "连接中…";
+    activated = true;
+    emit("activate");
+    try {
+      await player.activateElement();
+      if (!closed && !await player.connect()) fail("connect");
+    } catch { fail("connect"); }
+  };
+  window.onSpotifyWebPlaybackSDKReady = () => {
+    if (closed) return;
+    try {
+      player = new Spotify.Player({
+        name: "Spotfurry · Watch",
+        getOAuthToken(callback) {
+          if (!activated || closed) return;
+          if (pendingTokens.push(callback) === 1) emit("token");
+        },
+        volume: 0.6
+      });
+      player.addListener("ready", ({ device_id }) => emit("ready", { device: device_id }));
+      player.addListener("not_ready", () => fail("offline"));
+      player.addListener("player_state_changed", state => { revision++; report(state); });
+      for (const kind of ["initialization_error", "authentication_error", "account_error", "playback_error", "autoplay_failed"]) {
+        player.addListener(kind, () => fail(kind));
+      }
+      start.disabled = false;
+      start.textContent = "轻点开始播放";
+      emit("available");
+    } catch { fail("initialization_error"); }
+  };
+  function loadSdk() {
+    if (!window.isSecureContext || !navigator.requestMediaKeySystemAccess) return fail("eme");
+    const script = document.createElement("script");
+    script.src = "https://sdk.scdn.co/spotify-player.js";
+    script.onerror = () => fail("script");
+    document.head.appendChild(script);
+  }
+  const handshake = setInterval(() => { if (!closed && !linked) emit("hello"); }, 500);
+  emit("hello");
+})();
+</script>
+</html>

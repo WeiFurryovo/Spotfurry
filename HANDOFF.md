@@ -1,4 +1,8 @@
-# Spotfurry 0.3.2 · Widevine 预配交接
+# Spotfurry 0.4.0 · 手表播放交接
+
+本地改动基于 `fdb06173e15d338e562b023aa5a2a8e9793c7917`，versionCode 6，沿用包名与公开 debug 签名。详见 [手表播放说明](docs/watch-player.md)。播放器使用 Spotify 官方 Web Playback SDK，而非 Flutify 的原生内容接口。以下 0.3.2 记录仅描述原有版本；当前新增 `SpotifyWatchService`，通过 `PlaybackCoordinator` 互斥使用本机音频，系统预配和文件实验仍分离。
+
+## 0.3.2 · Widevine 预配交接（历史）
 
 ## 升级范围
 

@@ -6,16 +6,23 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val watchAbi = providers.gradleProperty("spotfurry.watchAbi").orNull
+val watchArchitectures = setOf("armeabi-v7a", "arm64-v8a", "x86_64")
+require(watchAbi == null || watchAbi in watchArchitectures)
+
 android {
     namespace = "com.weifurry.spotfurry"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.weifurry.spotfurry"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 6
+        versionName = "0.4.0"
+        ndk.abiFilters += watchAbi?.let { setOf(it) } ?: watchArchitectures
 
         resValue(
             "string",
@@ -87,6 +94,7 @@ android {
     }
 
     packaging {
+        jniLibs.useLegacyPackaging = true
         // Do not package a stale binary left by switching from an experiment branch.
         jniLibs.excludes += "**/libspotfurry_librespot.so"
         resources {
@@ -103,6 +111,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
+    val browser = if (watchAbi == null) "geckoview" else "geckoview-$watchAbi"
+    implementation("org.mozilla.geckoview:$browser:${libs.versions.geckoview.get()}")
     implementation(libs.wear.compose.material)
     implementation(libs.wear.compose.foundation)
     implementation(libs.wear.compose.navigation3)

@@ -64,6 +64,8 @@ import com.weifurry.spotfurry.presentation.components.QrCodeImage
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import com.weifurry.spotfurry.presentation.components.StatusPill
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
+import com.weifurry.spotfurry.watch.WatchAccess
+import com.weifurry.spotfurry.watch.watchAccess
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -72,6 +74,7 @@ import kotlinx.coroutines.flow.first
 @Composable
 internal fun SpotifyAccountRoute(
     account: SpotifySession,
+    onSignedIn: () -> Unit,
     onUseRemote: () -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit
@@ -112,7 +115,7 @@ internal fun SpotifyAccountRoute(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Caption("Spotify 遥控", emphasis = true, color = SpotfurryColors.TextPrimary)
+                Caption("Spotify 账号", emphasis = true, color = SpotfurryColors.TextPrimary)
                 StatusPill(
                     text = if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期",
                     active = account.canRefresh()
@@ -130,6 +133,9 @@ internal fun SpotifyAccountRoute(
                     color = if (scopesIncomplete) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
                 )
                 val access = account.playbackAccess()
+                val watch = account.watchAccess()
+                Caption(watch.label, color = if (watch == WatchAccess.GRANTED) SpotfurryColors.EmeraldSoft else SpotfurryColors.Amber)
+                if (watch != WatchAccess.GRANTED) Caption(watch.detail)
                 Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
                 AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {
                     signedIn = account.hasSession()
@@ -140,7 +146,7 @@ internal fun SpotifyAccountRoute(
                 AccountButton("返回", tone = AccountButtonTone.SECONDARY, onClick = onBack)
             }
         } else {
-            SpotifyPairingRoute(config, account, onUseRemote, {
+            SpotifyPairingRoute(config, account, onSignedIn, {
                 if (reauthorize && signedIn) reauthorize = false else onBack()
             }, screen.value.toInt())
         }

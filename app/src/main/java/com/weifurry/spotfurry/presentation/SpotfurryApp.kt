@@ -9,6 +9,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.weifurry.spotfurry.playback.watchPlayback
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.watch.SpotifyWatchService
+import com.weifurry.spotfurry.watch.WatchAction
+import com.weifurry.spotfurry.watch.WatchStage
+import com.weifurry.spotfurry.presentation.navigation.SpotifyWatchScreen
+import com.weifurry.spotfurry.presentation.routes.SpotifyWatchRoute
 import com.weifurry.spotfurry.playback.Access
 import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.playbackAccess
@@ -30,6 +36,7 @@ import com.weifurry.spotfurry.presentation.player.applySpotifyPlaybackFailure
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
@@ -103,6 +110,15 @@ internal fun SpotfurryApp() {
     val currentScreen = backStack.lastOrNull()
     val interactive by androidx.compose.runtime.rememberUpdatedState(rememberInteractive())
     val live by watchPlayback.active.collectAsStateWithLifecycle()
+    val watch by SpotifyWatchService.status.collectAsStateWithLifecycle()
+    val account by spotifySession.accountChanges.collectAsStateWithLifecycle()
+    LaunchedEffect(account) { SpotifyWatchService.accountChanged(spotifySession.accountGeneration()) }
+
+    fun dismissWatchError() {
+        val failed = SpotifyWatchService.status.value?.takeIf { it.stage == WatchStage.FAILED } ?: return
+        SpotifyWatchService.control(failed.request.number, WatchAction.STOP)
+    }
+
     fun navigateTo(screen: SpotfurryScreen) {
         backStack.openOnce(screen)
     }
@@ -123,8 +139,8 @@ internal fun SpotfurryApp() {
             .onSuccess { playback ->
                 if (playback == null) {
                     appState.showSpotifyPlaybackNotice(
-                        title = "未检测到 Spotify 播放",
-                        detail = "请先在 Spotify 里播放一首歌"
+                        title = "没有活跃的遥控设备",
+                        detail = "打开音乐库选歌，尝试在手表播放"
                     )
                     return@onSuccess
                 }
@@ -206,9 +222,24 @@ internal fun SpotfurryApp() {
     }
 
     fun canLeaveWatch(): Boolean {
-        if (watchPlayback.active.value == null) return true
+        if (watchPlayback.active.value == null && SpotifyWatchService.status.value?.stage != WatchStage.LOADING) {
+            dismissWatchError()
+            return true
+        }
         inform("请先在播放器停止当前本机会话")
         return false
+    }
+
+    fun playOnWatch(songs: List<SpotifyLibrarySong>) {
+        if (!interactive || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (commands.isBusy(appState.spotifyGeneration)) {
+            inform("上一条遥控指令尚未完成")
+            return
+        }
+        if (!SpotifyWatchService.play(context, spotifySession, songs)) {
+            inform("请检查播放授权或先停止当前播放")
+        }
+        navigateTo(SpotifyWatchScreen)
     }
 
     suspend fun playFromLibrary(uri: String, target: RemoteDevice, stillSelected: () -> Boolean) {
@@ -249,7 +280,7 @@ internal fun SpotfurryApp() {
     fun cycleRepeat() = dispatch(Tap.Repeat, appState::cycleRepeat)
 
     val showTransport = currentScreen == HomeScreen || currentScreen == NowPlayingScreen || currentScreen == QueueScreen
-    val plan = playbackPlan(live != null, appState.isSpotifyPlayback, appState.queue.isNotEmpty(), showTransport, interactive)
+    val plan = playbackPlan(live != null || watch != null, appState.isSpotifyPlayback, appState.queue.isNotEmpty(), showTransport, interactive)
     val shouldAdvancePreview = plan.tickDemo
     LaunchedEffect(lifecycle, appState.isPlaying, appState.currentTrack.id, shouldAdvancePreview) {
         if (!shouldAdvancePreview || !appState.isPlaying) return@LaunchedEffect
@@ -281,9 +312,26 @@ internal fun SpotfurryApp() {
         AppScaffold {
             val entryProvider =
                 remember(appState, backStack) {
+                    val watchPlayer: @Composable () -> Unit = {
+                        SpotifyWatchRoute(
+                            session = spotifySession,
+                            interactive = interactive,
+                            onBack = {
+                                if (backStack.lastOrNull() == SpotifyWatchScreen) backStack.backFrom(SpotifyWatchScreen)
+                                else navigateTo(LibraryScreen)
+                            },
+                            onLibrary = { navigateTo(LibraryScreen) },
+                            onSongs = { navigateTo(SpotifyLibraryScreen) },
+                            onAccount = { navigateTo(SpotifyAccountScreen) },
+                            onDrm = { navigateTo(SpotifyWidevineScreen) },
+                            onPlay = ::playOnWatch
+                        )
+                    }
                     val sharedPlayer: @Composable () -> Unit = {
                         val session = live
-                        if (session != null) {
+                        if (session?.source == WatchSource.SPOTIFY || (session == null && watch != null)) {
+                            watchPlayer()
+                        } else if (session != null) {
                             LocalAudioRoute(
                                 onBack = { navigateTo(LibraryScreen) },
                                 interactive = interactive,
@@ -305,10 +353,12 @@ internal fun SpotfurryApp() {
                     entryProvider<NavKey> {
                         entry<HomeScreen> { sharedPlayer() }
                         entry<NowPlayingScreen> { sharedPlayer() }
+                        entry<SpotifyWatchScreen> { watchPlayer() }
                         entry<LibraryScreen> {
                             LibraryRoute(
                                 onOpenNowPlaying = { navigateTo(HomeScreen) },
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
+                                onOpenWatch = { navigateTo(SpotifyWatchScreen) },
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
                                 session = spotifySession,
@@ -379,14 +429,25 @@ internal fun SpotfurryApp() {
                                 },
                                 playbackClient = spotifyPlaybackClient,
                                 interactive = interactive,
+                                onPlayWatch = ::playOnWatch,
+                                onOpenWatch = { navigateTo(SpotifyWatchScreen) },
                                 onPlayRemote = ::playFromLibrary
                             )
                         }
                         entry<SpotifyAccountScreen> {
                             SpotifyAccountRoute(
                                 account = spotifySession,
+                                onSignedIn = {
+                                    if (backStack.lastOrNull() == SpotifyAccountScreen) {
+                                        clearSpotifyCovers()
+                                        appState.suspendSpotify("Spotify 已登录", "请选择手表播放或遥控")
+                                        backStack.backFrom(SpotifyAccountScreen)
+                                        navigateTo(SpotifyWatchScreen)
+                                    }
+                                },
                                 onUseRemote = {
                                     if (backStack.lastOrNull() == SpotifyAccountScreen) {
+                                        dismissWatchError()
                                         clearSpotifyCovers()
                                         appState.openSpotifyRemote()
                                         if (live != null) inform("遥控已就绪，停止本机播放后显示")

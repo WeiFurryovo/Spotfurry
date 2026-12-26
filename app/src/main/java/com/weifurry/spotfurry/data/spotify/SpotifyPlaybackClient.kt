@@ -41,7 +41,7 @@ internal class SpotifyPlaybackClient(
 
     internal suspend fun libraryGet(accessToken: String, pathAndQuery: String): Result<String> =
         runCatching {
-            require(LIBRARY_PATH.matches(pathAndQuery))
+            require(LIBRARY_PATH.matches(pathAndQuery) || SEARCH_PATH.matches(pathAndQuery))
             requestSpotifyApi(accessToken, "GET", pathAndQuery).body
         }.mapFailure("无法读取音乐库")
 
@@ -67,11 +67,18 @@ internal class SpotifyPlaybackClient(
         return RemoteDevice(key, name?.trim()?.take(80)?.ifEmpty { null } ?: "Spotify 设备")
     }
 
-    suspend fun playTrack(accessToken: String, uri: String, target: RemoteDevice): Result<Unit> = runCatching {
-        require(TRACK_URI.matches(uri))
-        requestSpotifyApi(accessToken, "PUT", devicePath("/me/player/play", target), """{"uris":["$uri"]}""")
+    suspend fun playTrack(accessToken: String, uri: String, target: RemoteDevice): Result<Unit> =
+        playTracks(accessToken, listOf(uri), target)
+
+    suspend fun playTracks(accessToken: String, uris: List<String>, target: RemoteDevice): Result<Unit> = runCatching {
+        requestSpotifyApi(accessToken, "PUT", devicePath("/me/player/play", target), trackPayload(uris))
         Unit
     }.mapFailure("无法点播")
+
+    internal fun trackPayload(uris: List<String>): String {
+        require(uris.size in 1..10 && uris.all(TRACK_URI::matches))
+        return uris.joinToString(",", """{"uris":[""", "]}") { "\"$it\"" }
+    }
 
     internal fun devicePath(path: String, device: RemoteDevice): String {
         require(device.id.isNotBlank())
@@ -278,6 +285,7 @@ internal class SpotifyPlaybackClient(
 
     private companion object {
         val LIBRARY_PATH = Regex("/(me/(tracks|playlists)|playlists/[a-zA-Z0-9]{22}/items)[?]limit=10&offset=[0-9]{1,10}")
+        val SEARCH_PATH = Regex("/search[?]type=track&q=[a-zA-Z0-9._*%+-]{1,720}&limit=10&offset=[0-9]{1,3}")
         val TRACK_URI = Regex("spotify:track:[a-zA-Z0-9]{22}")
         val cooldown = PlaybackCooldown()
         const val SPOTIFY_API_BASE = "https://api.spotify.com/v1"

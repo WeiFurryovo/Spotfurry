@@ -38,12 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
-import com.weifurry.spotfurry.data.spotify.SpotifyCoverCache
-import com.weifurry.spotfurry.data.spotify.downloadSpotifyCover
+import com.weifurry.spotfurry.data.spotify.spotifyCovers as covers
 import com.weifurry.spotfurry.data.spotify.isSpotifyCoverUrl
 import com.weifurry.spotfurry.data.spotify.isSpotifyTrackPage
-
-private val covers = SpotifyCoverCache<Bitmap>({ it.allocationByteCount }, ::downloadSpotifyCover)
 
 internal fun clearSpotifyCovers() = covers.clear()
 

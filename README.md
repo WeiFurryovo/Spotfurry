@@ -1,6 +1,14 @@
-# Spotfurry 0.3.2 · Wear OS 测试版
+# Spotfurry 0.4.0 · Wear OS 手表播放实验
 
-`review/wear-0.3.2-provision` 基于 #76（`8bcd75e`）。本版新增手动联网预配和会话复测。**预配只处理本机 Widevine 设备证书。Spotify 原生音源与许可证尚未接入。**
+基于 `review/wear-0.3.2-provision`（`fdb0617`）。通过内置 GeckoView 运行 Spotify 官方 Web Playback SDK，让手表自己成为 Spotify Connect 设备。播放时不依赖手机、官方 Spotify 应用或系统 WebView。**这是实验性网页播放端，不是原生歌曲解密或离线下载。** 需要兼容的手表、Spotify Premium、联网和相应权限，尚未确认目标表能否实际出声。
+
+## 在手表上播放
+
+1. 打开「音乐库 → 手表独立播放」。扫码登录只用于授权。若提示缺少 `streaming`，见[安装与配对说明](docs/watch-player.md#授权配置)，只重新扫码不一定能解决。
+2. 从「Spotify 音乐库」搜索，或打开歌单或已喜欢的歌曲。选歌 →「在手表播放」→ 在内置播放页轻点开始。初次加载内核需要时间。另一个入口「遥控其他设备」不在手表出声。
+3. 播放器可暂停、继续、切歌、调节系统媒体音量。「更多」里可查看封面、当前页队列、前后跳转或停止。曲目切换等操作取决于 SDK 许可。
+
+安装包架构、授权范围、错误码、数据边界及手表操作见 [0.4.0 说明](docs/watch-player.md)。保留旧版的本地文件、离线样音及独立 Widevine 诊断。
 
 ## 手动预配 Widevine
 
@@ -14,7 +22,8 @@
 | 入口 | 声音从哪里来 | 需要什么 |
 |---|---|---|
 | 音乐库 → 本地文件 | 本机音频输出 | 系统文件选择器、可读且可解码的音频，点播放后才开始 |
-| 音乐库 → Spotify 音乐库 → 歌曲详情 | Spotify 当前活跃设备 | 登录、遥控权限和可控设备，点击点播时再次确认设备 |
+| 歌曲详情 → 在手表播放 | 此手表上的 Spotify 网页播放端 | Premium、streaming、点播权限、兼容的受保护媒体能力 |
+| 歌曲详情 → 遥控其他设备 | Spotify 当前活跃设备 | 登录、遥控权限和可控设备，点击点播时再次确认设备 |
 | 音乐库 → 开发者选项 → 手表本地试听 | 本机音频输出 | 内置两段离线样音，无需账号 |
 | 开发者选项 → Widevine 播放实验 → 测试系统会话 | 无声 | 在本机打开并关闭一次系统会话，无需 Spotify 登录、文件或服务器 |
 | Widevine 播放实验 → 选择加密 fMP4 | 本机音频输出，实验功能 | 已预配的设备、系统选择器、获授权的单音轨文件及内容方的 HTTPS 许可服务 |
@@ -24,7 +33,7 @@
 
 首次扫码与账号管理在「音乐库 → 遥控与账号」。歌曲详情和遥控的更多菜单支持原比例封面及原始页面链接，缓存只在内存中保留，最多 6 项、1 MiB。若旧登录未记录遥控权限，控制保持只读，可以在账号页重新授权。
 
-旧实验源码和测试保留在 `review/wear-0.2.0` 的 `ccc5b62`。本分支不包含 Soloist 音频桥、网页凭据导入、局域网配对服务及 librespot 内核。在 Spotify 歌曲详情展开「本机 Widevine 授权」可查看当前版本的授权限制与设备报告。该操作不会请求歌曲许可证。
+旧实验源码和测试保留在 `review/wear-0.2.0` 的 `ccc5b62`。本分支不包含 Soloist 音频桥、网页凭据导入、局域网配对服务及 librespot 内核。在歌曲详情展开「原生 Widevine 说明」可查看原生文件路径与网页播放的差异。该操作不会请求歌曲许可证。
 
 加密文件实验只适合有权使用的独立测试文件。选中后输入内容方提供的 HTTPS 许可地址，核对域名，再进入播放器手动点击播放。此时设备会向该域名提交系统生成的许可请求。请勿输入凭据、Spotify 链接或签名参数。此入口没有内置音源或默认服务器，单文件 fMP4 兼容性仍待真机验证。升级、验证与限制见 [HANDOFF.md](HANDOFF.md)。
 
@@ -38,6 +47,8 @@
 │   │   └── README.md
 │   └── src/main
 │       ├── AndroidManifest.xml
+│       ├── assets
+│       ├── java/com/weifurry/spotfurry/watch
 │       ├── java/com/weifurry/spotfurry/audio
 │       ├── java/com/weifurry/spotfurry/playback
 │       ├── java/com/weifurry/spotfurry/widevine
@@ -62,7 +73,14 @@
 
 ## 构建与验证
 
-使用 JDK 17、Android SDK 36 和 Build Tools 36.0.0。日常构建无需 Rust、NDK 或额外音频服务器。
+使用 JDK 17、Android SDK Platform 37.2 和 Build Tools 37.0.0，运行要求仍为 API 26 及以上、targetSdk 36。内核取自 Mozilla Maven 仓库，构建无需 Rust、NDK 或额外音频服务器。省空间的单架构构建：
+
+```sh
+./gradlew :app:assembleDebug -Pspotfurry.watchAbi=armeabi-v7a
+./gradlew :app:assembleDebug -Pspotfurry.watchAbi=arm64-v8a
+```
+
+每次输出同一路径，构建下一架构前请先复制 APK。不指定属性时包含 ARM32、ARM64 和 x86_64。CI 也可执行：
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
@@ -121,9 +139,9 @@ spotfurry.appleMusicAuthBaseUrl=https://你的 SpotfurryAuth Worker
 
 ## Spotify 扫码与遥控
 
-入口为 **音乐库 → 遥控与账号**。手机浏览器只负责扫码授权，手表不打开 WebView。账号页显示登录能否续期和已知的音乐库授权状态，可以直接重新授权，无须先清除旧登录。
+入口为 **音乐库 → 遥控与账号**。手机浏览器只负责扫码授权。账号页分别显示续期、音乐库、手表播放和遥控权限，可以直接重新授权，无须先清除旧登录。手表网页播放只在手动点播后启动内置浏览器。
 
-- **音乐库**：在「音乐库 → Spotify 音乐库」浏览歌单、歌单曲目和已喜欢的歌曲，每页 10 项。点开歌曲后确认点播，命令发往已有的 Spotify 播放设备。没有可用设备时请先在 Spotify 中开始播放。分享或关注的歌单可能没有曲目访问权限。
+- **音乐库**：支持搜索歌曲、浏览歌单、歌单曲目和已喜欢的歌曲，每页 10 项。手表点播不需要先开启其他播放设备。仅在展开「遥控其他设备」后检查远端目标。分享或关注的歌单可能没有曲目访问权限。
 - **遥控**：展示 Web API 返回的当前曲目和设备，而非完整的远端队列。单条命令收到 403 时只提示该操作失败；读取播放状态被拒绝、登录失效或限流时才停止轮询。即使设备名叫 Watch，也不说明 Spotfurry 在手表上输出了音频。
 - **演示**：预置歌单、模拟进度和本地喜欢状态，不输出音乐、不写入 Spotify 收藏。选择演示歌单会退出遥控视图，不会暂停其他设备。
 - **新版授权**：配对服务支持 PKCE 时，手表直接向 Spotify 换取令牌，用 Android Keystore 保护本地存储。需要发请求且令牌临近过期时按需续期；收到 401 最多刷新后重试一次。授权失效仍需扫码。
@@ -165,6 +183,7 @@ https://你的 Worker 域名/spotify/callback
 SPOTIFY_CLIENT_ID=你的 Spotify Client ID
 SPOTIFY_CLIENT_SECRET=你的 Spotify Client Secret
 SPOTIFY_REDIRECT_URI=https://你的 Worker 域名/spotify/callback
+SPOTIFY_SCOPES=user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative streaming
 ```
 
 本地不要提交 Spotify Client Secret、access token、refresh token 或任何真实账号配置。

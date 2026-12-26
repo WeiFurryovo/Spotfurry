@@ -7,9 +7,9 @@ import java.net.URI
 
 /** A catalog item and a Web API login do not supply a licensed Media3 source. */
 internal enum class SpotifyWidevineAccess(val label: String, val detail: String) {
-    SIGNED_OUT("未登录 Spotify", "登录后可浏览曲库。本版未接入本机播放授权。"),
+    SIGNED_OUT("未登录 Spotify", "登录后可浏览曲库。原生文件授权与手表网页播放是不同路径。"),
     UNAVAILABLE("曲目不可用", "这首歌在当前音乐库中不可播放。"),
-    NO_PROVIDER("未接入本机授权", "现有 Spotify 登录可用于音乐库和遥控，无法提供这首歌的原生音源和许可证。")
+    NO_PROVIDER("无原生音源接口", "手表播放通过 Spotify 网页 SDK 完成，不向原生文件播放器提供歌曲或许可证。")
 }
 
 internal fun spotifyWidevineAccess(signedIn: Boolean, available: Boolean = true) = when {

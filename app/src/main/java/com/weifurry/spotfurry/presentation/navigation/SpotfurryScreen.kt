@@ -31,6 +31,9 @@ internal data object SpotifyAccountScreen : SpotfurryScreen
 internal data object SpotifyLibraryScreen : SpotfurryScreen
 
 @Serializable
+internal data object SpotifyWatchScreen : SpotfurryScreen
+
+@Serializable
 internal data object LocalAudioScreen : SpotfurryScreen
 
 @Serializable

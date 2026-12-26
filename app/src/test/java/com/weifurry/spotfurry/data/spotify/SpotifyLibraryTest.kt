@@ -16,6 +16,18 @@ class SpotifyLibraryTest {
     private val track = """{"id":"$id","name":"Song","type":"track","uri":"spotify:track:$id",
         "artists":[{"name":"A"},null,{}, {"name":"B"}],"unknown":true}"""
 
+    @Test fun searchUsesOneEncodedQueryAndParsesCatalogItems() {
+        val query = SpotifyLibraryQuery(SpotifyLibrarySource.Search("A&B + 你"))
+        assertEquals("/search?type=track&q=A%26B+%2B+%E4%BD%A0&limit=10&offset=0", query.pathAndQuery)
+        val page = client.decodePage(query, """{"tracks":{"items":[$track,{"track":$track}],"total":11,"next":"https://example.invalid"}}""")
+        assertEquals(id, (page.entries.first() as SpotifyLibrarySong).id)
+        assertNull(page.entries[1])
+        assertEquals(10, page.next?.offset)
+        assertNull(query.copy(offset = 990).next())
+        assertThrows(IllegalArgumentException::class.java) { SpotifyLibrarySource.Search(" ") }
+        assertThrows(IllegalArgumentException::class.java) { SpotifyLibrarySource.Search("test\n") }
+    }
+
     @Test fun scopesAndRelativePathsMatchTheRequestedCollection() {
         val root = SpotifyLibraryQuery()
         val liked = SpotifyLibraryQuery(LikedSongs, 10)

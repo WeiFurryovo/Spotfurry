@@ -1,5 +1,6 @@
 package com.weifurry.spotfurry.data.spotify
 
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,6 +26,11 @@ internal sealed interface SpotifyLibrarySource {
 
     data object LikedSongs : SpotifyLibrarySource {
         override val webUrl = "$OPEN_SPOTIFY/collection/tracks"
+    }
+
+    class Search(val term: String) : SpotifyLibrarySource {
+        init { require(term.isNotBlank() && term.length <= 80 && term.none(Char::isISOControl)) }
+        override val webUrl = "$OPEN_SPOTIFY/search"
     }
 }
 
@@ -57,18 +63,25 @@ internal data class SpotifyLibraryQuery(
     val source: SpotifyLibrarySource = SpotifyLibrarySource.Playlists,
     val offset: Int = 0
 ) {
-    private val maxOffset = if (source == SpotifyLibrarySource.Playlists) MAX_PLAYLIST_OFFSET
-        else Int.MAX_VALUE - PAGE_SIZE
+    private val maxOffset = when (source) {
+        SpotifyLibrarySource.Playlists -> MAX_PLAYLIST_OFFSET
+        is SpotifyLibrarySource.Search -> 990
+        else -> Int.MAX_VALUE - PAGE_SIZE
+    }
 
     init { require(offset in 0..maxOffset && offset % PAGE_SIZE == 0) }
 
-    val requiredScope = if (source == SpotifyLibrarySource.LikedSongs) "user-library-read"
-        else "playlist-read-private"
+    val requiredScope = when (source) {
+        SpotifyLibrarySource.LikedSongs -> "user-library-read"
+        is SpotifyLibrarySource.Search -> ""
+        else -> "playlist-read-private"
+    }
     val pathAndQuery = when (source) {
-        SpotifyLibrarySource.Playlists -> "/me/playlists"
-        SpotifyLibrarySource.LikedSongs -> "/me/tracks"
-        is SpotifyLibraryPlaylist -> "/playlists/${source.id}/items"
-    } + "?limit=$PAGE_SIZE&offset=$offset"
+        SpotifyLibrarySource.Playlists -> "/me/playlists?"
+        SpotifyLibrarySource.LikedSongs -> "/me/tracks?"
+        is SpotifyLibraryPlaylist -> "/playlists/${source.id}/items?"
+        is SpotifyLibrarySource.Search -> "/search?type=track&q=${URLEncoder.encode(source.term, "UTF-8")}&"
+    } + "limit=$PAGE_SIZE&offset=$offset"
 
     val pageNumber: Int get() = offset / PAGE_SIZE + 1
     fun previous() = if (offset == 0) null else copy(offset = offset - PAGE_SIZE)
@@ -101,13 +114,18 @@ internal class SpotifyLibraryClient {
         }
 
     internal fun decodePage(query: SpotifyLibraryQuery, body: String): SpotifyLibraryPage {
-        val page = Json.parseToJsonElement(body).jsonObject
+        val response = Json.parseToJsonElement(body).jsonObject
+        val page = if (query.source is SpotifyLibrarySource.Search) requireNotNull(response["tracks"] as? JsonObject) else response
         val items = requireNotNull(page["items"] as? JsonArray)
         require(items.size <= PAGE_SIZE)
         require("offset" !in page || page.count("offset") == query.offset)
         val entries = items.map { element ->
             val row = element as? JsonObject ?: return@map null
-            if (query.source == SpotifyLibrarySource.Playlists) row.playlist() else row.song()
+            when (query.source) {
+                SpotifyLibrarySource.Playlists -> row.playlist()
+                is SpotifyLibrarySource.Search -> row.catalogSong()
+                else -> row.song()
+            }
         }
         val total = page.count("total")
         // Never request a response-supplied URL. Page by the requested window, not
@@ -132,7 +150,12 @@ private fun JsonObject.playlist(): SpotifyLibraryPlaylist? {
 private fun JsonObject.song(): SpotifyLibrarySong? {
     // Current playlist items use item; saved songs and older playlists use track.
     val song = (get("item")?.takeUnless { it is JsonNull } ?: get("track")) as? JsonObject ?: return null
-    if (flag("is_local") || song.flag("is_local")) return null
+    return if (flag("is_local")) null else song.catalogSong()
+}
+
+private fun JsonObject.catalogSong(): SpotifyLibrarySong? {
+    val song = this
+    if (song.flag("is_local")) return null
     val id = song.string("id")?.takeIf(catalogId::matches) ?: return null
     val expectedUri = "spotify:track:$id"
     if ("uri" in song && song.string("uri") != expectedUri) return null

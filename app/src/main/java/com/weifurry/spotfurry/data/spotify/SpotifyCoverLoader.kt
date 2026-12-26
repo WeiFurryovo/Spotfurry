@@ -17,6 +17,8 @@ private const val MAX_BITMAP_EDGE = 320
 private const val TIMEOUT_MS = 5_000
 private val supportedTypes = setOf("image/jpeg", "image/png", "image/webp")
 
+internal val spotifyCovers = SpotifyCoverCache<Bitmap>({ it.allocationByteCount }, ::downloadSpotifyCover)
+
 /** Use a separate, anonymous HTTPS request even when the metadata came from an authorized call. */
 internal suspend fun downloadSpotifyCover(url: String): Bitmap? = withContext(Dispatchers.IO) {
     try {

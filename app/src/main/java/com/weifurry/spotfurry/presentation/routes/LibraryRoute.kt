@@ -8,6 +8,7 @@ import com.weifurry.spotfurry.playback.playbackAccess
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -24,12 +25,14 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.SectionLabel
 import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.watch.watchAccess
 
 @Composable
 internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenWatch: () -> Unit,
     onOpenLocalFile: () -> Unit,
     session: SpotifySession,
     onOpenLabTools: () -> Unit
@@ -73,10 +76,20 @@ internal fun LibraryRoute(
             item(key = "spotify-library") {
                 MenuTile(
                     title = "Spotify 音乐库",
-                    subtitle = "我的歌单 · 已喜欢的歌曲",
+                    subtitle = "搜索 · 歌单 · 已喜欢",
                     icon = Icons.Filled.LibraryMusic,
                     tone = TileTone.PRIMARY,
                     onClick = onOpenSpotifyLibrary,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "spotify-watch") {
+                MenuTile(
+                    title = "手表独立播放",
+                    subtitle = session.watchAccess().label,
+                    icon = Icons.Filled.Watch,
+                    tone = TileTone.INFO,
+                    onClick = onOpenWatch,
                     transformationSpec = transformationSpec
                 )
             }

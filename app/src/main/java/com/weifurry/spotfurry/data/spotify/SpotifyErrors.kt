@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal const val READ_PLAYBACK = "user-read-playback-state"
 internal const val CONTROL_PLAYBACK = "user-modify-playback-state"
+internal const val WEB_STREAMING = "streaming"
 internal enum class Denial { SCOPE, DEVICE, PREMIUM, CONTEXT, UNKNOWN }
 
 // Only return an allowlisted category. Never keep the raw endpoint error text.
