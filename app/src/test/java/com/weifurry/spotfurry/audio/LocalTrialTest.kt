@@ -63,6 +63,48 @@ class LocalTrialTest {
         }
     }
 
+    @Test fun repeatedBufferCallbacksCannotPostponeTimeoutOrRevivePausedOutput() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        engine.dispatch(TrialCommand.START)
+        engine.onPlaybackReady(true)
+        backend.positionMs = 3_200L
+        engine.onRebuffering()
+        assertEquals(TrialPhase.PREPARING, engine.snapshot.phase)
+        val token = requireNotNull(timer.scheduledToken)
+        engine.onRebuffering()
+        assertEquals(token, timer.scheduledToken)
+        engine.onAudioFocusLost()
+        assertEquals(3_200L, engine.snapshot.positionMs)
+        engine.onTimeout(token)
+        engine.onPlaybackReady(true)
+        assertEquals(TrialPhase.PAUSED, engine.snapshot.phase)
+        engine.dispatch(TrialCommand.RESUME)
+        engine.onRebuffering()
+        engine.onTimeout(requireNotNull(timer.scheduledToken))
+        assertEquals(TrialPhase.TIMEOUT, engine.snapshot.phase)
+        assertEquals(1, backend.releaseCount)
+    }
+
+    @Test fun rebufferRecoveryCancelsTimeoutAndDisconnectEndsOwnership() {
+        val backend = FakeBackend()
+        val timer = FakeTimer()
+        val engine = LocalTrialEngine(backend, timer)
+        engine.dispatch(TrialCommand.START)
+        engine.onPlaybackReady(true)
+        engine.onRebuffering()
+        val token = requireNotNull(timer.scheduledToken)
+        engine.onPlaybackReady(true)
+        assertNull(timer.scheduledToken)
+        engine.onTimeout(token)
+        assertEquals(TrialPhase.PLAYING, engine.snapshot.phase)
+        engine.onRebuffering()
+        engine.onOutputDisconnected()
+        engine.onPlaybackReady(true)
+        assertEquals(TrialPhase.HEADPHONES, engine.snapshot.phase)
+    }
+
     @Test
     fun sampleClampsProgressAndIndexBounds() {
         val negative = TrialSnapshot.sample(TrialPhase.PLAYING, -5, -100L, -50L)

@@ -1,6 +1,7 @@
 package com.weifurry.spotfurry.widevine
 
 import android.content.Context
+import com.weifurry.spotfurry.stream.SessionMediaSource
 import android.net.Uri
 import android.os.Handler
 import androidx.annotation.OptIn
@@ -25,11 +26,11 @@ import java.util.UUID
 
 /** Owned by one local MediaSession playback. Media3 and the system CDM own all key material. */
 @OptIn(UnstableApi::class)
-internal class WidevineMediaSource(val input: WidevineInput, val mediaId: String) {
-    val gate = WidevineStartGate()
+internal class WidevineMediaSource(private val input: WidevineInput, override val mediaId: String) : SessionMediaSource {
+    override val gate = WidevineStartGate()
     private val license = WidevineLicense(input)
 
-    fun create(context: Context, handler: Handler, onLicensed: () -> Unit): MediaSource {
+    override fun create(context: Context, handler: Handler, onLicensed: () -> Unit): MediaSource {
         val item = MediaItem.Builder()
             .setMediaId(mediaId)
             .setUri(Uri.parse(input.file.location))
@@ -41,16 +42,10 @@ internal class WidevineMediaSource(val input: WidevineInput, val mediaId: String
                 .setPlayClearContentWithoutKey(false)
                 .build())
             .build()
-        val manager = DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
-            .setSessionKeepaliveMs(C.TIME_UNSET)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
-            .setPlayClearSamplesWithoutKeys(false)
-            .build(ConfirmedLicenseCallback(license))
         val media = ProgressiveMediaSource.Factory(
             DataSource.Factory { ContentDataSource(context.applicationContext) },
             FragmentedMp4Extractor.newFactory(SubtitleParser.Factory.UNSUPPORTED)
-        ).setDrmSessionManagerProvider { manager }.createMediaSource(item)
+        ).setDrmSessionManagerProvider { license.drmManager() }.createMediaSource(item)
         media.addDrmEventListener(handler, object : DrmSessionEventListener {
             override fun onDrmKeysLoaded(windowIndex: Int, mediaPeriodId: MediaSource.MediaPeriodId?, keyRequestInfo: KeyRequestInfo) {
                 onLicensed()
@@ -59,11 +54,19 @@ internal class WidevineMediaSource(val input: WidevineInput, val mediaId: String
         return media
     }
 
-    fun close() {
+    override fun close() {
         gate.close()
         license.close()
     }
 }
+
+@OptIn(UnstableApi::class)
+internal fun WidevineLicense.drmManager() = DefaultDrmSessionManager.Builder()
+    .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+    .setSessionKeepaliveMs(C.TIME_UNSET)
+    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+    .setPlayClearSamplesWithoutKeys(false)
+    .build(ConfirmedLicenseCallback(this))
 
 @OptIn(UnstableApi::class)
 private class ConfirmedLicenseCallback(private val license: WidevineLicense) : MediaDrmCallback {
@@ -87,10 +90,10 @@ private class ConfirmedLicenseCallback(private val license: WidevineLicense) : M
 }
 
 @OptIn(UnstableApi::class)
-internal fun Tracks.hasWidevineAudio(): Boolean {
+internal fun Tracks.hasWidevineAudio(allowUnselectedVideo: Boolean = false): Boolean {
     var found = false
     for (group in groups) {
-        if (group.type == C.TRACK_TYPE_VIDEO) return false
+        if (group.type == C.TRACK_TYPE_VIDEO && (!allowUnselectedVideo || group.isSelected)) return false
         if (group.type != C.TRACK_TYPE_AUDIO) continue
         for (i in 0 until group.length) {
             if (!group.isTrackSelected(i)) continue

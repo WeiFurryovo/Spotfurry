@@ -36,6 +36,14 @@ internal class TrialRenderers(
             }
             .build()
 
+    fun playbackHead(): Long? {
+        val track = latest?.get() ?: return null
+        return runCatching {
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) null
+            else track.playbackHeadPosition.toLong() and 0xffffffffL
+        }.getOrNull()
+    }
+
     fun sampleOutput() {
         val track = latest?.get() ?: return
         // The playback thread may already be releasing the track while we're switching items.

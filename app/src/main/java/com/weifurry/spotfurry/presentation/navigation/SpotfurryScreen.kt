@@ -36,6 +36,10 @@ internal data object LocalAudioScreen : SpotfurryScreen
 @Serializable
 internal data object LocalDocumentScreen : SpotfurryScreen
 
+// Restore the picker only. URLs and playback consent belong to the current composition.
+@Serializable
+internal data object OnlineAudioScreen : SpotfurryScreen
+
 // Restoring this key opens diagnostics only. Never serialize a file or a license address.
 @Serializable
 internal data object SpotifyWidevineScreen : SpotfurryScreen

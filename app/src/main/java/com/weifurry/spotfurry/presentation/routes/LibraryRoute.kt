@@ -3,6 +3,7 @@ package com.weifurry.spotfurry.presentation.routes
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Public
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playback.playbackAccess
 import androidx.compose.material.icons.filled.Cast
@@ -31,6 +32,7 @@ internal fun LibraryRoute(
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
     onOpenLocalFile: () -> Unit,
+    onOpenOnlineAudio: () -> Unit,
     session: SpotifySession,
     onOpenLabTools: () -> Unit
 ) {
@@ -99,6 +101,15 @@ internal fun LibraryRoute(
                     subtitle = "选择本机音频 · 由手表播放",
                     icon = Icons.Filled.FolderOpen,
                     onClick = onOpenLocalFile,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "online-audio") {
+                MenuTile(
+                    title = "在线音频",
+                    subtitle = "HLS · DASH · Widevine",
+                    icon = Icons.Filled.Public,
+                    onClick = onOpenOnlineAudio,
                     transformationSpec = transformationSpec
                 )
             }

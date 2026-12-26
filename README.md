@@ -1,6 +1,20 @@
-# Spotfurry 0.3.2 · Wear OS 测试版
+# Spotfurry 0.4.0 · Wear OS 测试版
 
-`review/wear-0.3.2-provision` 基于 #76（`8bcd75e`）。本版新增手动联网预配和会话复测。**预配只处理本机 Widevine 设备证书。Spotify 原生音源与许可证尚未接入。**
+`review/wear-0.4.0` 基于 #77（`fdb0617`）。新增 HLS、DASH 及内容方授权的 Widevine 在线音频，复用本机播放器。**Spotify 原生音源与许可证尚未接入。Spotify 歌曲仍由已激活的远端设备播放。**
+
+## 在线音频
+
+进入「音乐库 → 在线音频」。先调低音量，选择来源、核对媒体及许可域名，点「确认并进入播放器」后再手动播放。切换来源前先停止。播放详情和最近一次在线播放记录会列出重缓冲次数、许可加载和音频输出推进情况。输出推进不能证明耳机中实际可闻。
+
+| 推荐测试顺序 | 来源 | 观察重点 |
+|---|---|---|
+| 1. HLS | [Apple BipBop](https://developer.apple.com/streaming/examples/) 立体声测试信号 | HTTPS 和字节范围读取、耳机输出、暂停及继续 |
+| 2. DASH | [DASH-IF TestPic](https://livesim2.dashif.org/vod/testpic_2s/audio.mpd) 音频点播 | 分段加载、熄屏后能否继续 |
+| 3. DASH · Widevine | [DASH-IF livesim2](https://github.com/Dash-Industry-Forum/livesim2/wiki/URL-Parameters) TestPic 加密直播，使用 EZDRM 测试许可 | 核对系统时间，分别记录许可是否加载、音频是否推进及实际听感 |
+
+这些公开测试信号依赖外部服务的可用性，不需要 Spotify 登录、手动提供文件或搭建音频服务器。已预配的同一台设备无需重复预配。加密测试播放时将系统生成的许可请求发给确认过的 EZDRM 测试服务，不携带 Spotify 账号信息。
+
+「自有媒体」支持有权使用的匿名 HTTPS `.m3u8` 和 `.mpd` 地址。使用同域、无需跳转的媒体分段和音频轨。可选填独立 HTTPS Widevine 许可服务，须支持直接的二进制请求及响应。不能输入凭据、带查询参数或签名的地址、Spotify 链接。自定义地址只在当前操作中保留，无磁盘音频缓存。暂未验证多密钥轮换、含明文开头的加密节目、跨域 CDN 和所有直播变体。
 
 ## 手动预配 Widevine
 
@@ -13,6 +27,7 @@
 
 | 入口 | 声音从哪里来 | 需要什么 |
 |---|---|---|
+| 音乐库 → 在线音频 | 本机音频输出 | 网络、可访问的清单与分段，受保护音轨需要设备会话和内容许可 |
 | 音乐库 → 本地文件 | 本机音频输出 | 系统文件选择器、可读且可解码的音频，点播放后才开始 |
 | 音乐库 → Spotify 音乐库 → 歌曲详情 | Spotify 当前活跃设备 | 登录、遥控权限和可控设备，点击点播时再次确认设备 |
 | 音乐库 → 开发者选项 → 手表本地试听 | 本机音频输出 | 内置两段离线样音，无需账号 |
@@ -40,6 +55,7 @@
 │       ├── AndroidManifest.xml
 │       ├── java/com/weifurry/spotfurry/audio
 │       ├── java/com/weifurry/spotfurry/playback
+│       ├── java/com/weifurry/spotfurry/stream
 │       ├── java/com/weifurry/spotfurry/widevine
 │       ├── java/com/weifurry/spotfurry/diagnostics
 │       ├── java/com/weifurry/spotfurry/data/applemusic

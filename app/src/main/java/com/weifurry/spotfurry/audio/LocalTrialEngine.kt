@@ -75,6 +75,15 @@ internal class LocalTrialEngine(
         )
     }
 
+    /** Reuse the prepare timer once per stall. Duplicate callbacks cannot extend it. */
+    fun onRebuffering(): TrialSnapshot {
+        if (snapshot.phase != TrialPhase.PLAYING) return snapshot
+        val token = nextGeneration()
+        timer.schedule(backend.preparationTimeout(prepareTimeoutMs), token)
+        return update(TrialSnapshot.sample(TrialPhase.PREPARING, snapshot.index,
+            backend.currentPositionMs(), backend.durationMs()))
+    }
+
     fun onTrackEnded(): TrialSnapshot {
         if (!snapshot.active) return snapshot
         val duration = maxOf(backend.durationMs(), snapshot.durationMs).coerceAtLeast(0L)
@@ -90,10 +99,8 @@ internal class LocalTrialEngine(
         if (snapshot.phase != TrialPhase.PLAYING && snapshot.phase != TrialPhase.PREPARING) {
             return snapshot
         }
-        val position =
-            if (snapshot.phase == TrialPhase.PLAYING) backend.currentPositionMs() else 0L
-        val duration =
-            if (snapshot.phase == TrialPhase.PLAYING) backend.durationMs() else 0L
+        val position = if (snapshot.phase == TrialPhase.PLAYING) backend.currentPositionMs() else snapshot.positionMs
+        val duration = if (snapshot.phase == TrialPhase.PLAYING) backend.durationMs() else snapshot.durationMs
         val token = nextGeneration()
         backend.pause()
         if (token != generation) return snapshot

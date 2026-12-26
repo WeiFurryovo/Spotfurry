@@ -30,7 +30,12 @@ internal class WidevineInput private constructor(val file: LocalDocument, val se
 
     companion object {
         fun selected(file: LocalDocument?, address: String?): WidevineInput? {
-            if (file == null || address == null || address.length !in 1..512) return null
+            if (file == null) return null
+            return WidevineInput(file, httpsEndpoint(address) ?: return null)
+        }
+
+        fun httpsEndpoint(address: String?): URI? {
+            if (address == null || address.length !in 1..512) return null
             val uri = runCatching { URI(address) }.getOrNull() ?: return null
             val host = uri.host ?: return null
             if (uri.scheme != "https" || uri.rawAuthority != host || uri.userInfo != null ||
@@ -41,7 +46,7 @@ internal class WidevineInput private constructor(val file: LocalDocument, val se
                 } ||
                 !uri.rawPath.orEmpty().matches(path) || uri.normalize() != uri
             ) return null
-            return WidevineInput(file, uri)
+            return uri
         }
 
         private val domain = Regex("(?:[A-Za-z0-9-]{1,63}\\.)+[A-Za-z]{2,63}")
@@ -58,10 +63,10 @@ internal enum class WidevineStep(val label: String) {
 }
 
 /** One instance per MediaSource. Late callbacks retain their own closed gate, never a new one. */
-internal class WidevineStartGate {
+internal class WidevineStartGate(private val requiresLicense: Boolean = true) {
     private var closed = false
     private var audio = false
-    private var licensed = false
+    private var licensed = !requiresLicense
     private var requested = false
     val prepared get() = !closed && audio && licensed
     val pendingStep get() = when {
@@ -70,7 +75,8 @@ internal class WidevineStartGate {
         else -> WidevineStep.BUFFERING
     }
 
-    fun onProtectedAudio() { if (!closed) audio = true }
+    fun onProtectedAudio() { if (!closed && requiresLicense) audio = true }
+    fun onClearAudio() { if (!closed && !requiresLicense) audio = true }
     fun onLicense() { if (!closed) licensed = true }
     fun requestResume(): Boolean {
         if (!prepared) return false

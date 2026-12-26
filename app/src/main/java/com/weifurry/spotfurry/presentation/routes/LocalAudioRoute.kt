@@ -6,6 +6,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import com.weifurry.spotfurry.audio.LocalDocument
 import com.weifurry.spotfurry.widevine.WidevineInput
+import com.weifurry.spotfurry.stream.OnlineInput
+import com.weifurry.spotfurry.stream.StreamStage
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.watchPlayback
 import androidx.compose.material.icons.filled.Pause
@@ -62,6 +64,7 @@ internal fun LocalAudioRoute(
     fromHome: Boolean = false,
     document: LocalDocument? = null,
     widevine: WidevineInput? = null,
+    online: OnlineInput? = null,
     onReselect: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -74,7 +77,10 @@ internal fun LocalAudioRoute(
     val activeDocument = live?.takeIf { it.source != WatchSource.SAMPLE }
     val drmMode = activeDocument?.source == WatchSource.WIDEVINE || widevine != null
     val drmStep by LocalAudioService.widevineStep.collectAsStateWithLifecycle()
-    val fileMode = activeDocument != null || document != null || drmMode
+    val stream by LocalAudioService.streamReport.collectAsStateWithLifecycle()
+    val streamMode = online != null || activeDocument?.source == WatchSource.ONLINE
+    val fileMode = activeDocument != null || document != null || drmMode || streamMode
+    var streamRequested by remember(online) { mutableStateOf(false) }
     var snapshot by remember { mutableStateOf(TrialSnapshot()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var connectionError by remember { mutableStateOf<String?>(null) }
@@ -86,6 +92,8 @@ internal fun LocalAudioRoute(
         activeController: MediaController
     ) {
         if (controller !== activeController) return
+        // A newly confirmed source must not inherit the previous source's terminal extras.
+        if (online != null && !streamRequested && !extrasSnapshot.active) return
         snapshot =
             if (extrasSnapshot.phase == TrialPhase.PLAYING && activeController.isPlaying) {
                 val duration = activeController.duration
@@ -116,16 +124,22 @@ internal fun LocalAudioRoute(
         if (command == TrialCommand.START && (fromHome || watchPlayback.active.value != null)) return
         if (command == TrialCommand.OTHER && fileMode) return
         val open = (widevine?.file ?: document)?.takeIf { command == TrialCommand.START }
+        val network = online?.takeIf { command == TrialCommand.START }
         val action = when {
+            network != null -> LocalAudioService.ACTION_ONLINE_START
             open == null -> LocalAudioService.commandAction(command)
             widevine != null -> LocalAudioService.ACTION_WIDEVINE_START
             else -> LocalAudioService.ACTION_DOCUMENT_START
         }
-        val args = if (open == null) Bundle.EMPTY else Bundle().apply {
+        val args = if (network != null) Bundle().apply {
+            putString(LocalAudioService.EXTRA_MANIFEST, network.manifest.toString())
+            network.license?.let { putString(LocalAudioService.EXTRA_LICENSE_SERVER, it.toString()) }
+        } else if (open == null) Bundle.EMPTY else Bundle().apply {
             putString(LocalAudioService.EXTRA_DOCUMENT, open.location)
             putString(LocalAudioService.EXTRA_TITLE, open.title)
             if (widevine != null) putString(LocalAudioService.EXTRA_LICENSE_SERVER, widevine.server.toString())
         }
+        if (network != null) streamRequested = true
         commandInFlight = true
         val future =
             activeController.sendCustomCommand(
@@ -144,7 +158,10 @@ internal fun LocalAudioRoute(
                         }
                     } else {
                         syncFromController(activeController)
-                        if (command == TrialCommand.START) connectionError = "启动被拒绝，请重新选择"
+                        if (command == TrialCommand.START) {
+                            streamRequested = false
+                            connectionError = "启动被拒绝，请重新选择"
+                        }
                     }
                 } catch (_: Exception) {
                     syncFromController(activeController)
@@ -304,15 +321,19 @@ internal fun LocalAudioRoute(
     var showMore by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
-    val title = activeDocument?.track?.title ?: widevine?.file?.title ?: document?.title ?: snapshot.title
+    val title = activeDocument?.track?.title ?: online?.title ?: widevine?.file?.title ?: document?.title ?: snapshot.title
     val ready = interactive && controller != null && !commandInFlight && connectionError == null &&
         (snapshot.active || (!fromHome && live == null))
-    val primary = if (drmMode && snapshot.phase == TrialPhase.PREPARING) TrialCommand.PAUSE else snapshot.primary
+    val primary = if ((drmMode || streamMode) && snapshot.phase == TrialPhase.PREPARING) TrialCommand.PAUSE else snapshot.primary
     val other = TrialSnapshot.trackTitles[snapshot.otherIndex]
     val progress = formatTrialProgress(snapshot)
     val detail = when {
         connectionError != null -> "连接失败 · 点按重连"
         controller == null -> "连接中"
+        streamMode && snapshot.phase == TrialPhase.PREPARING -> stream?.stage?.label ?: "加载清单"
+        streamMode && snapshot.phase == TrialPhase.PLAYING && stream?.stage == StreamStage.VERIFYING -> "确认输出"
+        streamMode && snapshot.phase == TrialPhase.FAILED -> "失败 · 查看详情"
+        streamMode && snapshot.phase == TrialPhase.PLAYING && online?.sample == com.weifurry.spotfurry.stream.StreamSample.WIDEVINE -> "直播中"
         snapshot.phase == TrialPhase.PLAYING -> progress
         snapshot.phase == TrialPhase.IDLE -> "未开始"
         drmMode && snapshot.phase == TrialPhase.PREPARING -> drmStep?.label ?: "准备中"
@@ -325,6 +346,7 @@ internal fun LocalAudioRoute(
     PlayerSurface(
         title = title,
         subtitle = when {
+            streamMode -> "${online?.format?.name ?: stream?.format?.name ?: "在线"} · $detail"
             drmMode -> "Widevine · $detail"
             fileMode -> "文件 · $detail"
             else -> "试听 · $detail"
@@ -340,6 +362,8 @@ internal fun LocalAudioRoute(
             PlayerAction(primaryIcon(primary), primaryLabel(primary, title), ready) { sendTrialCommand(primary) }
         },
         next = when {
+            streamMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "在线播放状态") { showMore = true }
+            streamMode && !fromHome -> PlayerAction(Icons.Filled.LibraryMusic, "重新选择来源", onReselect != null && !commandInFlight) { onReselect?.invoke() }
             drmMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "许可状态") { showMore = true }
             fileMode && (snapshot.active || fromHome) -> PlayerAction(Icons.Filled.LibraryMusic, "返回音乐库", click = onBack)
             fileMode -> PlayerAction(Icons.Filled.FolderOpen, "选择其他文件", onReselect != null && !commandInFlight) {
@@ -358,6 +382,7 @@ internal fun LocalAudioRoute(
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
     val menuTitle = when {
         showReport -> "播放记录"
+        streamMode -> "在线音频"
         drmMode -> "Widevine"
         fileMode -> "本地文件"
         else -> "本地试听"
@@ -378,6 +403,8 @@ internal fun LocalAudioRoute(
         item(key = "status") {
             val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
                 connectionError != null -> "本机媒体服务未连接，请重试"
+                streamMode && snapshot.phase != TrialPhase.IDLE -> stream?.summary ?: detail
+                streamMode -> "${online?.label.orEmpty()} · 点播放后联网"
                 drmMode && snapshot.phase != TrialPhase.IDLE -> drmStep?.label ?: detail
                 snapshot.phase == TrialPhase.FAILED -> "无法读取或解码文件，请重新选择"
                 snapshot.phase == TrialPhase.HEADPHONES -> "请检查耳机与音频输出设置"
@@ -397,7 +424,8 @@ internal fun LocalAudioRoute(
                 } })
         }
         item(key = "note") {
-            if (drmMode) InfoBanner("加密文件测试", "由系统 Widevine 处理许可。本次测试与 Spotify 音乐库无关。")
+            if (streamMode) InfoBanner("本机网络播放", "音频推进取自播放器输出。静音和耳机音量仍会影响实际听感。")
+            else if (drmMode) InfoBanner("加密文件测试", "由系统 Widevine 处理许可。本次测试与 Spotify 音乐库无关。")
             else if (fileMode) InfoBanner("本地文件", "单曲播放。停止后可重新选择文件，退出后不保存文件路径。")
             else InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")
         }

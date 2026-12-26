@@ -53,6 +53,8 @@ import com.weifurry.spotfurry.presentation.navigation.SpotifyNativeScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotifySoloistScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotifyWidevineScreen
 import com.weifurry.spotfurry.presentation.routes.LocalAudioRoute
+import com.weifurry.spotfurry.presentation.navigation.OnlineAudioScreen
+import com.weifurry.spotfurry.presentation.routes.OnlineAudioRoute
 import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
 import com.weifurry.spotfurry.presentation.navigation.QueueScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
@@ -311,8 +313,17 @@ internal fun SpotfurryApp() {
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
+                                onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
                                 session = spotifySession,
                                 onOpenLabTools = { navigateTo(LabToolsScreen) }
+                            )
+                        }
+                        entry<OnlineAudioScreen> {
+                            OnlineAudioRoute(
+                                interactive = interactive,
+                                onBack = { backStack.backFrom(OnlineAudioScreen) },
+                                onPlayer = { navigateTo(HomeScreen) },
+                                onWidevine = { navigateTo(SpotifyWidevineScreen) }
                             )
                         }
                         entry<LabToolsScreen> {
