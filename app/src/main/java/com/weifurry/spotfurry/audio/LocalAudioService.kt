@@ -32,6 +32,11 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
+import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
+import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
+import com.weifurry.spotfurry.playplay.PlayPlayMediaSource
+import com.weifurry.spotfurry.playplay.PlayPlayNative
+import com.weifurry.spotfurry.playplay.PlayPlayTrackRequest
 import com.weifurry.spotfurry.stream.*
 import com.weifurry.spotfurry.widevine.*
 import androidx.media3.common.util.UnstableApi
@@ -71,6 +76,8 @@ class LocalAudioService : MediaSessionService() {
     private var document: LocalDocument? = null
     private var sessionSource: SessionMediaSource? = null
     private val online get() = sessionSource as? OnlineMediaSource
+    private val playplay get() = sessionSource as? PlayPlayMediaSource
+    private val playPlayClient by lazy { PlayPlayDesktopClient(AndroidPlayPlayDesktopStore(this)) }
     private var monitor: StreamMonitor? = null
     private var streamFailure: StreamIssue? = null
     private val verifyOutput = object : Runnable {
@@ -190,7 +197,7 @@ class LocalAudioService : MediaSessionService() {
                         player.clearMediaItems()
                         val source = sessionSource
                         player.trackSelectionParameters = if (online != null) networkTracks else localTracks
-                        player.setWakeMode(if (online != null) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+                        player.setWakeMode(if (online != null || playplay != null) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                         if (source != null) {
                             val media = source.create(this@LocalAudioService, mainHandler) {
                                 if (sessionSource === source && player.currentMediaItem?.mediaId == source.mediaId) {
@@ -309,7 +316,8 @@ class LocalAudioService : MediaSessionService() {
                     if (tracks.isEmpty || internalMutation || player.currentMediaItem?.mediaId != source.mediaId ||
                         tracks != player.currentTracks || !coordinator.snapshot.active
                     ) return
-                    val clear = source is OnlineMediaSource && source.input.license == null
+                    val clear = (source is OnlineMediaSource && source.input.license == null) ||
+                        source is PlayPlayMediaSource
                     when {
                         clear && tracks.hasClearAudio() -> source.gate.onClearAudio()
                         !clear && tracks.hasWidevineAudio(allowUnselectedVideo = online != null) -> source.gate.onProtectedAudio()
@@ -442,6 +450,7 @@ class LocalAudioService : MediaSessionService() {
                                     .add(SessionCommand(ACTION_DOCUMENT_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_ONLINE_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_WIDEVINE_START, Bundle.EMPTY))
+                                    .add(SessionCommand(ACTION_PLAYPLAY_START, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_PAUSE, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_RESUME, Bundle.EMPTY))
                                     .add(SessionCommand(ACTION_TRIAL_OTHER, Bundle.EMPTY))
@@ -467,7 +476,8 @@ class LocalAudioService : MediaSessionService() {
                                 )
                             }
                             if (action == ACTION_DOCUMENT_START || action == ACTION_TRIAL_START ||
-                                action == ACTION_WIDEVINE_START || action == ACTION_ONLINE_START
+                                action == ACTION_WIDEVINE_START || action == ACTION_ONLINE_START ||
+                                action == ACTION_PLAYPLAY_START
                             ) {
                                 if (!coordinator.snapshot.allows(TrialCommand.START)) {
                                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
@@ -484,10 +494,28 @@ class LocalAudioService : MediaSessionService() {
                                     WidevineInput.selected(file, args.getString(EXTRA_LICENSE_SERVER))
                                         ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                                 } else null
+                                val playPlayRequest = if (action == ACTION_PLAYPLAY_START) {
+                                    val store = AndroidPlayPlayDesktopStore(this@LocalAudioService)
+                                    val trackId = args.getString(EXTRA_TRACK_ID)?.trim().orEmpty()
+                                    val title = args.getString(EXTRA_TITLE)?.trim().orEmpty().ifBlank { "Spotify 曲目" }
+                                    val artist = args.getString(EXTRA_ARTIST)?.trim().orEmpty().ifBlank { "Spotify" }
+                                    if (!store.isEnabled() || !PlayPlayNative.isAvailable ||
+                                        runCatching { store.loadCredentials() }.getOrNull() == null ||
+                                        !trackId.matches(Regex("[A-Za-z0-9]{22}"))
+                                    ) {
+                                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                                    }
+                                    PlayPlayTrackRequest(trackId, title, artist)
+                                } else null
                                 document = file
                                 sessionSource = when {
                                     stream != null -> OnlineMediaSource(stream, "online-${++sourceSerial}")
                                     input != null -> WidevineMediaSource(input, "widevine-${++sourceSerial}")
+                                    playPlayRequest != null -> PlayPlayMediaSource(
+                                        playPlayRequest,
+                                        playPlayClient,
+                                        "playplay-${++sourceSerial}"
+                                    )
                                     else -> null
                                 }
                                 streamFailure = null
@@ -498,6 +526,7 @@ class LocalAudioService : MediaSessionService() {
                                 publisher = newPublisher(when {
                                     stream != null -> WatchSource.ONLINE
                                     input != null -> WatchSource.WIDEVINE
+                                    playPlayRequest != null -> WatchSource.PLAYPLAY
                                     file != null -> WatchSource.DOCUMENT
                                     else -> WatchSource.SAMPLE
                                 })
@@ -505,7 +534,7 @@ class LocalAudioService : MediaSessionService() {
                             val updated =
                                 when (action) {
                                     ACTION_ONLINE_START, ACTION_WIDEVINE_START, ACTION_DOCUMENT_START,
-                                    ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
+                                    ACTION_PLAYPLAY_START, ACTION_TRIAL_START -> coordinator.dispatch(TrialCommand.START)
                                     ACTION_TRIAL_PAUSE -> coordinator.dispatch(TrialCommand.PAUSE)
                                     ACTION_TRIAL_RESUME -> coordinator.dispatch(TrialCommand.RESUME)
                                     ACTION_TRIAL_OTHER -> if (document == null && sessionSource == null) {
@@ -676,8 +705,8 @@ class LocalAudioService : MediaSessionService() {
                     TrialPhase.PAUSED -> WatchPhase.PAUSED
                     else -> WatchPhase.WAITING
                 },
-                title = online?.input?.title ?: document?.title ?: snapshot.title,
-                artist = online?.input?.label ?: when {
+                title = playplay?.request?.title ?: online?.input?.title ?: document?.title ?: snapshot.title,
+                artist = playplay?.request?.artist ?: online?.input?.label ?: when {
                     sessionSource != null -> WatchSource.WIDEVINE.label
                     document != null -> WatchSource.DOCUMENT.label
                     else -> "内置离线样音"
@@ -794,6 +823,9 @@ class LocalAudioService : MediaSessionService() {
         val widevineStep = lastWidevineStep.asStateFlow()
         const val ACTION_WIDEVINE_START = "com.weifurry.spotfurry.audio.WIDEVINE_START"
         const val EXTRA_LICENSE_SERVER = "license_server"
+        const val ACTION_PLAYPLAY_START = "com.weifurry.spotfurry.audio.PLAYPLAY_START"
+        const val EXTRA_TRACK_ID = "playplay_track_id"
+        const val EXTRA_ARTIST = "playplay_artist"
         const val ACTION_DOCUMENT_START = "com.weifurry.spotfurry.audio.DOCUMENT_START"
         const val EXTRA_DOCUMENT = "document"
         const val EXTRA_TITLE = "title"

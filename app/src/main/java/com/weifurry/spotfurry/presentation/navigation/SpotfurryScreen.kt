@@ -53,3 +53,6 @@ internal data object SpotifySoloistScreen : SpotfurryScreen
 
 @Serializable
 internal data object LabToolsScreen : SpotfurryScreen
+
+@Serializable
+internal data object PlayPlaySettingsScreen : SpotfurryScreen

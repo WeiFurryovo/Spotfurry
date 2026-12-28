@@ -1,0 +1,28 @@
+[package]
+name = "spotfurry_playplay"
+version = "0.1.0"
+edition = "2021"
+description = "JNI bridge for pure-Rust Spotify PlayPlay v5 key extraction, AES-128-CTR decryption and DPoP ES256 signing"
+
+[lib]
+name = "spotfurry_playplay"
+crate-type = ["cdylib"]
+
+[dependencies]
+aes = "0.8"
+ctr = "0.9"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+base64 = "0.22"
+miniz_oxide = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+jni = "0.21"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

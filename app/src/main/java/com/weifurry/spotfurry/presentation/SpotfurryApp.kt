@@ -35,6 +35,11 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
+import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.PlayPlayWatchPlayer
+import com.weifurry.spotfurry.presentation.navigation.PlayPlaySettingsScreen
+import com.weifurry.spotfurry.presentation.routes.PlayPlaySettingsRoute
 import com.weifurry.spotfurry.presentation.routes.SpotifyLibraryRoute
 import com.weifurry.spotfurry.presentation.routes.SpotifyWidevineRoute
 import com.weifurry.spotfurry.presentation.navigation.SpotifyLibraryScreen
@@ -89,9 +94,13 @@ import kotlinx.coroutines.launch
 internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val context = LocalContext.current
     val spotifySession = remember(context) { SpotifySession(SpotifyTokenStore(context)) }
+    val playPlayStore = remember(context) { AndroidPlayPlayDesktopStore(context) }
+    val playPlayPlayer = remember(context, playPlayStore) { PlayPlayWatchPlayer(context, playPlayStore) }
+    LaunchedEffect(playPlayStore) { PlayPlayStateBus.sync(playPlayStore) }
+    val effectivePlayer = authorizedPlayer ?: playPlayPlayer
     val libraryClient = remember { SpotifyLibraryClient() }
-    val trackRouter = remember(spotifySession, authorizedPlayer) {
-        SpotifyTrackRouter(spotifySession::accountGeneration, spotifySession::playbackAccess, watchPlayback, authorizedPlayer)
+    val trackRouter = remember(spotifySession, effectivePlayer) {
+        SpotifyTrackRouter(spotifySession::accountGeneration, spotifySession::playbackAccess, watchPlayback, effectivePlayer)
     }
     val stateSaver = remember(spotifySession) {
         Saver<SpotfurryState, String>(
@@ -220,11 +229,21 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
 
     fun playOnWatch(selection: SpotifySelection, stillSelected: () -> Boolean) {
         if (commands.isBusy(appState.spotifyGeneration)) return inform("上一操作尚未完成，请稍后重试")
+        playPlayPlayer.rememberMetadata(
+            selection.song.id,
+            selection.song.name,
+            selection.song.artists.ifBlank { "Spotify" }
+        )
         val accepted = trackRouter.requestOnWatch(selection) {
             interactive && stillSelected() && backStack.lastOrNull() == SpotifyLibraryScreen
         }
         // Only actual playback events may switch the now-playing view to a watch source.
-        if (!accepted) inform("无法开始本机播放，未向其他设备发送指令")
+        if (accepted) {
+            backStack.backFrom(SpotifyLibraryScreen)
+            navigateTo(HomeScreen)
+        } else {
+            inform("无法开始本机播放，未向其他设备发送指令")
+        }
     }
 
     suspend fun playFromLibrary(selection: SpotifySelection, target: RemoteDevice, stillSelected: () -> Boolean) {
@@ -326,10 +345,17 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 onOpenNowPlaying = { navigateTo(HomeScreen) },
                                 onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
+                                onOpenPlayPlaySettings = { navigateTo(PlayPlaySettingsScreen) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
                                 onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
                                 session = spotifySession,
                                 onOpenLabTools = { navigateTo(LabToolsScreen) }
+                            )
+                        }
+                        entry<PlayPlaySettingsScreen> {
+                            PlayPlaySettingsRoute(
+                                account = spotifySession,
+                                onBack = { backStack.backFrom(PlayPlaySettingsScreen) }
                             )
                         }
                         entry<OnlineAudioScreen> {
@@ -425,6 +451,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                     if (backStack.lastOrNull() == SpotifyAccountScreen) {
                                         try {
                                             spotifySession.clear()
+                                            runCatching { playPlayStore.clearCredentials() }
                                             clearSpotifyCovers()
                                             appState.disconnectSpotify("Spotify 已退出")
                                             backStack.removeLastOrNull()

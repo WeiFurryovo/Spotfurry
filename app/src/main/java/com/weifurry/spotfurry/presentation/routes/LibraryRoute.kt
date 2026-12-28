@@ -8,9 +8,13 @@ import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playback.playbackAccess
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.EdgeButton
@@ -31,12 +35,14 @@ internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyAccount: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
+    onOpenPlayPlaySettings: () -> Unit,
     onOpenLocalFile: () -> Unit,
     onOpenOnlineAudio: () -> Unit,
     session: SpotifySession,
     onOpenLabTools: () -> Unit
 ) {
     val access = session.playbackAccess()
+    val playPlay by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
 
@@ -89,6 +95,20 @@ internal fun LibraryRoute(
                     icon = Icons.Filled.Cast,
                     tone = TileTone.DEFAULT,
                     onClick = onOpenSpotifyAccount,
+                    transformationSpec = transformationSpec
+                )
+            }
+            item(key = "playplay-settings") {
+                MenuTile(
+                    title = "PlayPlay v5 本机播放",
+                    subtitle = when {
+                        !playPlay.enabled -> "已关闭 · 需确认风险开启"
+                        playPlay.authorized -> "已开启 · Desktop 已授权"
+                        else -> "已开启 · 待扫码授权"
+                    },
+                    icon = Icons.Filled.MusicNote,
+                    tone = if (playPlay.enabled && playPlay.authorized) TileTone.PRIMARY else TileTone.DEFAULT,
+                    onClick = onOpenPlayPlaySettings,
                     transformationSpec = transformationSpec
                 )
             }

@@ -166,6 +166,7 @@ internal fun SpotifyLibraryRoute(
     if (leaving) return
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val live by watchPlayback.active.collectAsStateWithLifecycle()
+    val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val access = remember(session, account, selection, selection?.refresh, visible) { session.playbackAccess() }
     val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
@@ -270,11 +271,13 @@ internal fun SpotifyLibraryRoute(
                                 onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
                         }
                     }
-                    val localAccess = router.watchAccess(selection.request)
+                    val localAccess = remember(selection.request, live?.id, playPlayState.revision, access) {
+                        router.watchAccess(selection.request)
+                    }
                     if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
                         item(key = "spotify-watch") {
                             MenuTile(
-                                title = localAccess.label, subtitle = "Spotify · 本机", icon = Icons.Filled.MusicNote,
+                                title = localAccess.label, subtitle = "Spotify · PlayPlay v5 本机", icon = Icons.Filled.MusicNote,
                                 tone = TileTone.PRIMARY, onClick = {
                                     if (current() && visible && !selection.sending) {
                                         onPlayOnWatch(selection.request, ::current)
