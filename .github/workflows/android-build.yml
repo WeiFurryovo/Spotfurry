@@ -27,10 +27,10 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK & NDK packages
+      - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Rust toolchain for Android ABIs
         uses: dtolnay/rust-toolchain@stable
@@ -41,11 +41,9 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Build PlayPlay Rust JNI libraries
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           cd rust/playplay_jni
-          cargo ndk -t armeabi-v7a -t arm64-v8a -p 26 -o ../../app/src/main/jniLibs build --release
+          cargo ndk --platform 26 -t armeabi-v7a -t arm64-v8a -o ../../app/src/main/jniLibs build --release
           ls -lh ../../app/src/main/jniLibs/*/libspotfurry_playplay.so
 
       - name: Run unit tests & build debug APK
