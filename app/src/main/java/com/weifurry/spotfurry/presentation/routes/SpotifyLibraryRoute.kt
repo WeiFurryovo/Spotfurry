@@ -271,9 +271,7 @@ internal fun SpotifyLibraryRoute(
                                 onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
                         }
                     }
-                    val localAccess = remember(selection.request, live?.id, playPlayState.revision, access) {
-                        router.watchAccess(selection.request)
-                    }
+                    val localAccess = router.watchAccess(selection.request)
                     if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
                         item(key = "spotify-watch") {
                             MenuTile(
