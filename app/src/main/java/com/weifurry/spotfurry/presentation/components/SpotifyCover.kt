@@ -1,9 +1,10 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.components
 
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,17 +27,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
+import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
+import com.google.android.horologist.media.ui.material3.components.MediaArtwork
 import com.weifurry.spotfurry.data.spotify.SpotifyCoverCache
 import com.weifurry.spotfurry.data.spotify.downloadSpotifyCover
 import com.weifurry.spotfurry.data.spotify.isSpotifyCoverUrl
@@ -47,6 +48,36 @@ private val covers = SpotifyCoverCache<Bitmap>({ it.allocationByteCount }, ::dow
 
 internal fun clearSpotifyCovers() = covers.clear()
 
+/** The same bounded, anonymous cache serves the background and list artwork. */
+@Composable
+internal fun rememberSpotifyArtwork(coverUrl: String?): Bitmap? {
+    val url = coverUrl?.takeIf(::isSpotifyCoverUrl) ?: return null
+    val current by covers.generation.collectAsStateWithLifecycle()
+    val generation = remember(url) { covers.generation.value }
+    if (current != generation) return null
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(url, generation) { bitmap = covers.load(url, generation) }
+    return bitmap
+}
+
+// A bounded sample of the decoded thumbnail; no network fetch or full-size copy.
+internal fun artworkAccent(bitmap: Bitmap): Color {
+    var best = 0
+    var accent = Color(0xFFBBBBBB)
+    for (y in 1..7) for (x in 1..7) {
+        val pixel = bitmap.getPixel(bitmap.width * x / 8, bitmap.height * y / 8)
+        val r = pixel shr 16 and 255
+        val g = pixel shr 8 and 255
+        val b = pixel and 255
+        val score = (maxOf(r, g, b) - minOf(r, g, b)) * (r + g + b)
+        if (pixel ushr 24 > 220 && score > best) {
+            best = score
+            accent = androidx.compose.ui.graphics.lerp(Color(pixel), Color.White, .51f)
+        }
+    }
+    return accent
+}
+
 @Composable
 internal fun SpotifyCover(coverUrl: String?, webUrl: String?, modifier: Modifier = Modifier) {
     val page = webUrl?.takeIf(::isSpotifyTrackPage)
@@ -55,10 +86,7 @@ internal fun SpotifyCover(coverUrl: String?, webUrl: String?, modifier: Modifier
     val generation = remember(url, page) { covers.generation.value }
     // Discard both remembered art and the click target when this account is cleared.
     if (current != generation) return
-    var bitmap by remember(url, page) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(url, page) {
-        if (url != null) bitmap = covers.load(url, generation)
-    }
+    val bitmap = rememberSpotifyArtwork(url)
     val context = LocalContext.current
     val handler = LocalUriHandler.current
     val link = if (page == null) Modifier else Modifier.clickable(
@@ -86,7 +114,7 @@ internal fun SpotifyCover(coverUrl: String?, webUrl: String?, modifier: Modifier
                 val image = bitmap
                 val area = Modifier.size(if (compact) 56.dp else 76.dp)
                 if (image != null) {
-                    Image(image.asImageBitmap(), "Spotify 专辑封面", area, contentScale = ContentScale.Fit)
+                    androidx.compose.runtime.key(image) { MediaArtwork(image.asPaintable(), "Spotify 专辑封面", area) }
                 } else {
                     Icon(Icons.Filled.Album, "暂无封面", area.padding(12.dp), tint = Color.LightGray)
                 }

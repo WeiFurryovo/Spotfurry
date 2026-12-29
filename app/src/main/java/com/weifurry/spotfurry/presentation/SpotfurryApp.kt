@@ -55,6 +55,12 @@ import com.weifurry.spotfurry.presentation.navigation.HomeScreen
 import com.weifurry.spotfurry.presentation.navigation.LabToolsScreen
 import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
+import com.weifurry.spotfurry.presentation.navigation.SettingsScreen
+import com.weifurry.spotfurry.presentation.routes.SettingsRoute
+import com.weifurry.spotfurry.presentation.routes.HomeRoute
 import com.weifurry.spotfurry.presentation.navigation.LocalDocumentScreen
 import com.weifurry.spotfurry.presentation.routes.LocalDocumentRoute
 import com.weifurry.spotfurry.presentation.navigation.LocalAudioScreen
@@ -125,6 +131,20 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val live by watchPlayback.active.collectAsStateWithLifecycle()
     fun navigateTo(screen: SpotfurryScreen) {
         backStack.openOnce(screen)
+    }
+
+    // Do not put account-specific playlists, names or URLs in saved navigation state.
+    val account by spotifySession.accountChanges.collectAsStateWithLifecycle()
+    var shelf by remember(spotifySession) { mutableStateOf<Pair<Long, SpotifyLibrarySource>?>(null) }
+    var watchSelection by remember(spotifySession) { mutableStateOf<SpotifySelection?>(null) }
+    LaunchedEffect(account) {
+        if (shelf?.first != account) shelf = null
+        if (watchSelection?.account != account) watchSelection = null
+    }
+    fun openShelf(source: SpotifyLibrarySource) {
+        if (backStack.lastOrNull() == SpotifyLibraryScreen) return
+        shelf = spotifySession.accountGeneration() to source
+        navigateTo(SpotifyLibraryScreen)
     }
 
     fun inform(message: String) {
@@ -243,8 +263,9 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
         }
         // Only actual playback events may switch the now-playing view to a watch source.
         if (accepted) {
+            watchSelection = selection
             backStack.backFrom(SpotifyLibraryScreen)
-            navigateTo(HomeScreen)
+            navigateTo(NowPlayingScreen)
         } else {
             inform("无法开始本机播放，未向其他设备发送指令")
         }
@@ -326,7 +347,13 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                             LocalAudioRoute(
                                 onBack = { navigateTo(LibraryScreen) },
                                 interactive = interactive,
-                                fromHome = true
+                                fromHome = true,
+                                coverUrl = watchSelection?.takeIf { it.account == account }?.song
+                                    ?.takeIf { song ->
+                                        session.source == com.weifurry.spotfurry.playback.WatchSource.PLAYPLAY &&
+                                            session.track.title == song.name &&
+                                            session.track.artist == song.artists.ifBlank { "Spotify" }
+                                    }?.coverUrl
                             )
                         } else NowPlayingRoute(
                             state = appState,
@@ -342,17 +369,35 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         )
                     }
                     entryProvider<NavKey> {
-                        entry<HomeScreen> { sharedPlayer() }
+                        entry<HomeScreen> {
+                            HomeRoute(
+                                session = spotifySession, client = libraryClient,
+                                onLibrary = { navigateTo(LibraryScreen) },
+                                onSettings = { navigateTo(SettingsScreen) },
+                                onPlayer = { navigateTo(NowPlayingScreen) },
+                                onOpen = ::openShelf,
+                                playingTitle = live?.track?.title ?: appState.currentTrack.title.takeIf {
+                                    appState.queue.isNotEmpty() && !appState.isSpotifyNotice
+                                }
+                            )
+                        }
                         entry<NowPlayingScreen> { sharedPlayer() }
                         entry<LibraryScreen> {
                             LibraryRoute(
-                                onOpenNowPlaying = { navigateTo(HomeScreen) },
-                                onOpenSpotifyLibrary = { navigateTo(SpotifyLibraryScreen) },
+                                onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
+                                onOpenSpotifyLibrary = { openShelf(SpotifyLibrarySource.Playlists) },
+                                onOpenLiked = { openShelf(SpotifyLibrarySource.LikedSongs) },
+                                onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
+                                onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
+                                onSettings = { navigateTo(SettingsScreen) }
+                            )
+                        }
+                        entry<SettingsScreen> {
+                            SettingsRoute(
+                                session = spotifySession,
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
                                 onOpenPlayPlaySettings = { navigateTo(PlayPlaySettingsScreen) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
-                                onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
-                                session = spotifySession,
                                 onOpenLabTools = { navigateTo(LabToolsScreen) }
                             )
                         }
@@ -366,27 +411,27 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                             OnlineAudioRoute(
                                 interactive = interactive,
                                 onBack = { backStack.backFrom(OnlineAudioScreen) },
-                                onPlayer = { navigateTo(HomeScreen) },
+                                onPlayer = { navigateTo(NowPlayingScreen) },
                                 onWidevine = { navigateTo(SpotifyWidevineScreen) }
                             )
                         }
                         entry<LabToolsScreen> {
                             LabToolsRoute(
                                 state = appState,
-                                onOpenLocalAudio = { navigateTo(if (live == null) LocalAudioScreen else HomeScreen) },
+                                onOpenLocalAudio = { navigateTo(if (live == null) LocalAudioScreen else NowPlayingScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
                                 onOpenWidevine = { navigateTo(SpotifyWidevineScreen) },
                                 onQueueLoaded = { playlist ->
                                     if (canLeaveWatch()) {
                                         appState.loadPlaylist(playlist)
-                                        navigateTo(HomeScreen)
+                                        navigateTo(NowPlayingScreen)
                                     }
                                 },
                                 onBack = { backStack.backFrom(LabToolsScreen) }
                             )
                         }
                         entry<LocalDocumentScreen> {
-                            LocalDocumentRoute(interactive, { backStack.backFrom(LocalDocumentScreen) }, { navigateTo(HomeScreen) })
+                            LocalDocumentRoute(interactive, { backStack.backFrom(LocalDocumentScreen) }, { navigateTo(NowPlayingScreen) })
                         }
                         entry<LocalAudioScreen> {
                             LocalAudioRoute(onBack = { backStack.backFrom(LocalAudioScreen) }, interactive = interactive)
@@ -396,7 +441,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 session = spotifySession,
                                 interactive = interactive,
                                 onBack = { backStack.backFrom(SpotifyWidevineScreen) },
-                                onPlayer = { navigateTo(HomeScreen) }
+                                onPlayer = { navigateTo(NowPlayingScreen) }
                             )
                         }
                         // Restored destinations from #74 must never launch a retired source.
@@ -425,6 +470,8 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         }
                         entry<SpotifyLibraryScreen> {
                             SpotifyLibraryRoute(
+                                initialSource = shelf?.takeIf { it.first == account }?.second ?: SpotifyLibrarySource.Playlists,
+                                playingUrl = appState.currentTrack.webUrl.takeIf { live == null && !appState.isSpotifyNotice },
                                 session = spotifySession,
                                 client = libraryClient,
                                 onBack = { backStack.backFrom(SpotifyLibraryScreen) },

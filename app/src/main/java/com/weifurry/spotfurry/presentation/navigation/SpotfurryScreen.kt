@@ -16,6 +16,9 @@ internal data object NowPlayingScreen : SpotfurryScreen
 internal data object LibraryScreen : SpotfurryScreen
 
 @Serializable
+internal data object SettingsScreen : SpotfurryScreen
+
+@Serializable
 internal data object QueueScreen : SpotfurryScreen
 
 @Serializable

@@ -1,21 +1,16 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.components
 
 import android.content.Context
 import android.media.AudioManager
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -30,9 +25,12 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import com.weifurry.spotfurry.presentation.theme.SpotfurryColors as Colors
-import kotlinx.coroutines.delay
+import com.google.android.horologist.audio.ui.VolumeUiState
+import com.google.android.horologist.audio.ui.material3.VolumeWithAudioOutputAsLabel
+import com.google.android.horologist.audio.ui.material3.components.AudioOutputUi
+import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun PlayerMenu(
@@ -64,27 +62,17 @@ internal fun VolumePanel(
     onStep: (Int) -> Unit
 ) {
     Dialog(visible, onDismiss) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(Colors.OledBlack), contentAlignment = Alignment.Center) {
-            val diameter = minOf(maxWidth, maxHeight, 260.dp)
-            val ring = if (diameter >= 225.dp) 80.dp else 64.dp
-            Column(Modifier.size(diameter), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.weight(1f).fillMaxWidth(.68f).padding(top = 12.dp), contentAlignment = Alignment.Center) {
-                    Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Row(Modifier.fillMaxWidth().height(ring), verticalAlignment = Alignment.CenterVertically) {
-                    PlayerKey(PlayerAction(Icons.Filled.Remove, "降低音量", percent != null && percent > 0) { onStep(-1) },
-                        Modifier.weight(1f).fillMaxHeight(), 42f, 42f, 24f)
-                    Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
-                        if (percent != null) ProgressRing(percent / 100f, Modifier.fillMaxSize())
-                        Text(percent?.let { "$it%" } ?: "—", color = Colors.TextPrimary, maxLines = 1,
-                            fontWeight = FontWeight.SemiBold, fontSize = if (ring > 64.dp) 20.sp else 16.sp)
-                    }
-                    PlayerKey(PlayerAction(Icons.Filled.Add, "提高音量", percent != null && percent < 100) { onStep(1) },
-                        Modifier.weight(1f).fillMaxHeight(), 42f, 42f, 24f)
-                }
-                PlayerKey(PlayerAction(Icons.Filled.Check, "完成", click = onDismiss), Modifier.width(72.dp).weight(1f),
-                    50f, 34f, 21f, main = true)
+        if (percent == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                MessageMediaDisplay(message = title)
             }
+        } else {
+            VolumeWithAudioOutputAsLabel(
+                volume = { VolumeUiState(current = percent.coerceIn(0, 100), max = 100) },
+                audioOutputUi = AudioOutputUi("$percent%", Icons.AutoMirrored.Filled.VolumeUp, true, title),
+                increaseVolume = { if (percent < 100) onStep(1) },
+                decreaseVolume = { if (percent > 0) onStep(-1) }
+            )
         }
     }
 }

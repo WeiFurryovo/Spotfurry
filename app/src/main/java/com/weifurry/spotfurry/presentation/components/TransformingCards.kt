@@ -1,3 +1,5 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.components
 
 import androidx.compose.foundation.background
@@ -7,11 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -27,13 +27,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
-import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TitleCard
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import com.google.android.horologist.compose.material.Chip
+import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 
 internal enum class TileTone {
@@ -68,10 +70,6 @@ internal fun SectionLabel(
     )
 }
 
-/**
- * Pill-shaped Wear OS tappable menu/action row with a clear leading circular icon badge,
- * bold 1-line title, and optional 1-line muted subtitle.
- */
 @Composable
 internal fun TransformingLazyColumnItemScope.MenuTile(
     title: String,
@@ -81,94 +79,22 @@ internal fun TransformingLazyColumnItemScope.MenuTile(
     onClick: () -> Unit,
     transformationSpec: TransformationSpec
 ) {
-    val bgColor =
-        when (tone) {
-            TileTone.PRIMARY -> SpotfurryColors.EmeraldContainer
-            TileTone.INFO -> SpotfurryColors.InfoContainer
-            TileTone.DANGER -> SpotfurryColors.DangerContainer
-            TileTone.SUBTLE -> SpotfurryColors.SurfaceLow
-            TileTone.DEFAULT -> SpotfurryColors.SurfaceCard
-        }
-    val borderColor =
-        when (tone) {
-            TileTone.PRIMARY -> SpotfurryColors.EmeraldBorder
-            TileTone.INFO -> SpotfurryColors.InfoBlue.copy(alpha = 0.35f)
-            TileTone.DANGER -> SpotfurryColors.Danger.copy(alpha = 0.35f)
-            TileTone.SUBTLE -> SpotfurryColors.SurfaceOutline.copy(alpha = 0.6f)
-            TileTone.DEFAULT -> SpotfurryColors.SurfaceOutline
-        }
-    val iconBg =
-        when (tone) {
-            TileTone.PRIMARY -> SpotfurryColors.Emerald
-            TileTone.INFO -> SpotfurryColors.InfoBlue.copy(alpha = 0.2f)
-            TileTone.DANGER -> SpotfurryColors.Danger.copy(alpha = 0.18f)
-            TileTone.SUBTLE -> SpotfurryColors.SurfaceElevated
-            TileTone.DEFAULT -> SpotfurryColors.SurfaceElevated
-        }
-    val iconTint =
-        when (tone) {
-            TileTone.PRIMARY -> Color(0xFF00210C)
-            TileTone.INFO -> SpotfurryColors.InfoBlue
-            TileTone.DANGER -> SpotfurryColors.Danger
-            TileTone.SUBTLE -> SpotfurryColors.TextSecondary
-            TileTone.DEFAULT -> SpotfurryColors.EmeraldSoft
-        }
-    val titleColor =
-        when (tone) {
-            TileTone.DANGER -> Color(0xFFFFB4AE)
-            TileTone.SUBTLE -> SpotfurryColors.TextPrimary.copy(alpha = 0.88f)
-            else -> SpotfurryColors.TextPrimary
-        }
-
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .transformedHeight(this, transformationSpec)
-                .clip(RoundedCornerShape(24.dp))
-                .background(bgColor)
-                .border(1.dp, borderColor, RoundedCornerShape(24.dp))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier.size(30.dp).clip(CircleShape).background(iconBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = titleColor,
-                fontSize = 13.5.sp,
-                lineHeight = 16.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    color = SpotfurryColors.TextSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp)
-                )
-            }
-        }
+    val foreground = when (tone) {
+        TileTone.PRIMARY -> SpotfurryColors.Emerald
+        TileTone.DANGER -> SpotfurryColors.Danger
+        TileTone.INFO -> SpotfurryColors.InfoBlue
+        TileTone.SUBTLE -> SpotfurryColors.TextSecondary
+        TileTone.DEFAULT -> SpotfurryColors.TextPrimary
     }
+    Chip(
+        label = title, secondaryLabel = subtitle?.takeIf(String::isNotBlank),
+        onClick = onClick, icon = icon?.asPaintable(),
+        modifier = Modifier.fillMaxWidth().transformedHeight(this, transformationSpec),
+        colors = ChipDefaults.chipColors(
+            backgroundColor = Color.Transparent, contentColor = foreground,
+            secondaryContentColor = SpotfurryColors.TextSecondary, iconColor = foreground
+        )
+    )
 }
 
 /**

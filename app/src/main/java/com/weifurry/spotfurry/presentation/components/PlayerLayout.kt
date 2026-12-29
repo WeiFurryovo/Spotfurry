@@ -9,9 +9,7 @@ internal class PlayerLayout(width: Float, height: Float) {
     val icon = if (large) 32f else 26f
     val stroke = if (large) 4f else 3f
     val section = (diameter - ring) / 2f
-    val titleTop = diameter * (if (large) .132f else .12f)
-    val titleWidth = diameter * .648f
-    val subtitleWidth = diameter * (if (large) .71f else .75f)
+    val sideIcon = if (large) 40f else 34f
     val actionWidth = diameter * (if (large) .78f else .708f)
     val utilityWidth = if (diameter < 180f) 36f else 44f
     val utilityHeight = 32f
@@ -19,7 +17,6 @@ internal class PlayerLayout(width: Float, height: Float) {
         val center = if (count == 2) .40f else if (index == 1) .56f else .32f
         return (center - .5f) * section
     }
-    val textHeight = (section - titleTop - 2f).coerceAtLeast(22f)
 }
 
 internal fun playbackFraction(positionMs: Long, durationMs: Long): Float? =

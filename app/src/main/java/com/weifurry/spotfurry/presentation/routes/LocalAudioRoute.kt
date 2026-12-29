@@ -62,6 +62,7 @@ internal fun LocalAudioRoute(
     onBack: () -> Unit,
     interactive: Boolean,
     fromHome: Boolean = false,
+    coverUrl: String? = null,
     document: LocalDocument? = null,
     widevine: WidevineInput? = null,
     online: OnlineInput? = null,
@@ -348,6 +349,8 @@ internal fun LocalAudioRoute(
         subtitle = when {
             streamMode -> "${online?.format?.name ?: stream?.format?.name ?: "在线"} · $detail"
             drmMode -> "Widevine · $detail"
+            activeDocument?.source == WatchSource.PLAYPLAY && snapshot.phase in listOf(TrialPhase.PLAYING, TrialPhase.PAUSED) ->
+                activeDocument.track.artist.ifBlank { "本机 · $detail" }
             fileMode -> "文件 · $detail"
             else -> "试听 · $detail"
         },
@@ -375,6 +378,14 @@ internal fun LocalAudioRoute(
         },
         shortcut = history,
         progress = playbackFraction(snapshot.positionMs, snapshot.durationMs),
+        durationMs = snapshot.durationMs,
+        coverUrl = coverUrl,
+        playing = when {
+            connectionError != null -> null
+            primary == TrialCommand.PAUSE -> true
+            primary == TrialCommand.START || primary == TrialCommand.RESUME -> false
+            else -> null
+        },
         timeLabel = if (detail == progress) progress else "$detail · $progress",
         onVolume = { showVolume = true },
         onMore = { showMore = true }

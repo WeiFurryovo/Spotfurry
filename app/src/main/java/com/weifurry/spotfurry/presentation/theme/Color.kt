@@ -10,13 +10,13 @@ internal object SpotfurryColors {
     val EmeraldContainer = Color(0xFF10331D)
     val EmeraldBorder = Color(0xFF1E5631)
 
-    val SurfaceLow = Color(0xFF121614)
-    val SurfaceCard = Color(0xFF181E1B)
-    val SurfaceElevated = Color(0xFF212925)
-    val SurfaceOutline = Color(0xFF2A342E)
+    val SurfaceLow = Color(0xFF101010)
+    val SurfaceCard = Color(0xFF181818)
+    val SurfaceElevated = Color(0xFF212121)
+    val SurfaceOutline = Color(0xFF303030)
 
-    val TextPrimary = Color(0xFFF3F7F4)
-    val TextSecondary = Color(0xFF9AA89F)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFFB3B3B3)
 
     val InfoBlue = Color(0xFF7CCBFF)
     val InfoContainer = Color(0xFF102838)

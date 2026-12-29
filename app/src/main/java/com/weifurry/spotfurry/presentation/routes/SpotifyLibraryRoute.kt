@@ -1,3 +1,5 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.routes
 
 import android.content.ActivityNotFoundException
@@ -6,55 +8,60 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.collectAsState
-import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
-import com.weifurry.spotfurry.data.spotify.spotifyHint
-import com.weifurry.spotfurry.playback.DeviceCheck
-import com.weifurry.spotfurry.playback.RemoteDevice
-import com.weifurry.spotfurry.playback.Readiness
-import com.weifurry.spotfurry.playback.playbackAccess
-import com.weifurry.spotfurry.playback.readiness
-import com.weifurry.spotfurry.playback.watchPlayback
-import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
-import com.weifurry.spotfurry.presentation.components.SpotifyCover
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import com.google.android.horologist.compose.layout.ScalingLazyColumn
+import com.google.android.horologist.compose.layout.ScalingLazyColumnState
+import com.google.android.horologist.compose.layout.rememberResponsiveColumnState
+import com.google.android.horologist.compose.material.Chip
+import com.google.android.horologist.compose.material.Icon
+import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
+import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
+import com.google.android.horologist.media.ui.material3.components.MediaArtwork
+import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
+import com.google.android.horologist.media.ui.material3.components.controls.PlayButton
+import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
@@ -62,29 +69,41 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.Playlists
+import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
-import com.weifurry.spotfurry.presentation.components.BannerTone
-import com.weifurry.spotfurry.presentation.components.InfoBanner
-import com.weifurry.spotfurry.presentation.components.MenuTile
-import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
+import com.weifurry.spotfurry.diagnostics.WatchDrmReport
+import com.weifurry.spotfurry.playback.DeviceCheck
+import com.weifurry.spotfurry.playback.Readiness
+import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.SpotifySelection
 import com.weifurry.spotfurry.playback.SpotifyTrackRouter
 import com.weifurry.spotfurry.playback.SpotifyWatchAccess
+import com.weifurry.spotfurry.playback.playbackAccess
+import com.weifurry.spotfurry.playback.readiness
+import com.weifurry.spotfurry.playback.watchPlayback
+import com.weifurry.spotfurry.presentation.components.BannerTone
+import com.weifurry.spotfurry.presentation.components.InfoBanner
+import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
+import com.weifurry.spotfurry.presentation.components.SpotifyCover
+import com.weifurry.spotfurry.presentation.components.TileTone
+import com.weifurry.spotfurry.presentation.components.artworkAccent
+import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
+import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import com.weifurry.spotfurry.widevine.SpotifyTrackCheck
-import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
-import com.weifurry.spotfurry.diagnostics.WatchDrmReport
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // At most one window per level, held in composition only. Returning from a song
 // or a playlist restores the scroll position without fetching the parent again.
 private class LibraryWindow(val query: SpotifyLibraryQuery) {
-    val scroll = TransformingLazyColumnState()
     var page by mutableStateOf<SpotifyLibraryPage?>(null)
     var error by mutableStateOf<String?>(null)
 }
@@ -101,6 +120,8 @@ private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
 
 @Composable
 internal fun SpotifyLibraryRoute(
+    initialSource: com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource,
+    playingUrl: String?,
     session: SpotifySession,
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
@@ -119,7 +140,9 @@ internal fun SpotifyLibraryRoute(
     val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val playPlayLibraryKey = playPlayState.enabled && playPlayState.authorized
     var root by remember(session, client, account, playPlayLibraryKey) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
-    var detail by remember(session, client, account, playPlayLibraryKey) { mutableStateOf<LibraryWindow?>(null) }
+    var detail by remember(session, client, account, playPlayLibraryKey) {
+        mutableStateOf(initialSource.takeUnless { it == Playlists }?.let { LibraryWindow(SpotifyLibraryQuery(it)) })
+    }
     var selected by remember(session, client, account, playPlayLibraryKey) { mutableStateOf<SongSelection?>(null) }
     var leaving by remember(session, client) { mutableStateOf(false) }
     val window = detail ?: root
@@ -150,7 +173,7 @@ internal fun SpotifyLibraryRoute(
         if (!current()) return
         when {
             song != null -> selected = null
-            detail != null -> detail = null
+            detail != null && initialSource == Playlists -> detail = null
             else -> leave(onBack)
         }
     }
@@ -193,13 +216,28 @@ internal fun SpotifyLibraryRoute(
         }
     }
     val spec = rememberTransformationSpec()
-    val scroll = if (song == null) window.scroll else remember(song) { TransformingLazyColumnState() }
-    val title = when {
-        song != null -> "歌曲详情"
-        source == Playlists -> "我的歌单"
-        source == LikedSongs -> "已喜欢的歌曲"
-        else -> "歌单曲目"
+    // Keep both positions composed while a song is open, without retaining any page data across accounts.
+    val rootScroll = key(root) { rememberResponsiveColumnState(contentPadding = { PaddingValues(8.dp, 24.dp) }) }
+    val detailScroll = detail?.let { list ->
+        key(list) {
+            rememberResponsiveColumnState(
+                contentPadding = { PaddingValues(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 52.dp) },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            )
+        }
     }
+    if (song == null) {
+        CatalogRoute(
+            window = window, column = detailScroll ?: rootScroll, playingUrl = playingUrl,
+            show = ::show, select = { if (current()) selected = SongSelection(it, account) },
+            onBack = ::back, onAccount = { leave(onAccount) },
+            onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
+            onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }
+        )
+        return
+    }
+    val scroll = remember(song) { TransformingLazyColumnState() }
+    val title = "歌曲详情"
     key(window, selection) {
         val detailScope = rememberCoroutineScope()
         ScreenScaffold(
@@ -219,104 +257,92 @@ internal fun SpotifyLibraryRoute(
                         Text(title)
                     }
                 }
-                if (song != null) {
-                    if (song.coverUrl != null) {
-                        item(key = "artwork") { SpotifyCover(song.coverUrl, song.webUrl) }
-                    }
-                    item(key = "metadata") {
-                        InfoBanner(
-                            title = song.name,
-                            body = song.artists.ifBlank { "Spotify" },
-                            tone = BannerTone.NEUTRAL
+                if (song.coverUrl != null) {
+                    item(key = "artwork") { SpotifyCover(song.coverUrl, song.webUrl) }
+                }
+                item(key = "metadata") {
+                    InfoBanner(
+                        title = song.name,
+                        body = song.artists.ifBlank { "Spotify" },
+                        tone = BannerTone.NEUTRAL
+                    )
+                }
+                val uri = song.remoteUri
+                val check = selection.check
+                val device = (check as? DeviceCheck.Active)?.device
+                val status = readiness(access, live != null, uri != null, check)
+                val localAccess = router.watchAccess(selection.request)
+                if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
+                    item(key = "spotify-watch") {
+                        MenuTile(
+                            title = localAccess.label, subtitle = "Spotify · PlayPlay v5 本机", icon = Icons.Filled.MusicNote,
+                            tone = TileTone.PRIMARY, onClick = {
+                                if (current() && visible && !selection.sending) {
+                                    onPlayOnWatch(selection.request, ::current)
+                                }
+                            }, transformationSpec = spec
                         )
                     }
-                    val uri = song.remoteUri
-                    val check = selection.check
-                    val device = (check as? DeviceCheck.Active)?.device
-                    val status = readiness(access, live != null, uri != null, check)
-                    val localAccess = router.watchAccess(selection.request)
-                    if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
-                        item(key = "spotify-watch") {
-                            MenuTile(
-                                title = localAccess.label, subtitle = "Spotify · PlayPlay v5 本机", icon = Icons.Filled.MusicNote,
-                                tone = TileTone.PRIMARY, onClick = {
-                                    if (current() && visible && !selection.sending) {
-                                        onPlayOnWatch(selection.request, ::current)
-                                    }
-                                }, transformationSpec = spec
-                            )
-                        }
-                    }
-                    item(key = "remote") {
-                        if (selection.sending || status == Readiness.CHECKING) {
-                            InfoBanner(if (selection.sending) "正在确认点播设备" else status.label, "Spotify 遥控 · 手表不出声")
-                        } else if (status == Readiness.READY && device != null && uri != null) {
-                            MenuTile(
-                                title = "在${device.name}上点播",
-                                subtitle = "Spotify 遥控 · 手表不出声",
-                                icon = Icons.Filled.Cast,
-                                tone = TileTone.PRIMARY,
-                                onClick = {
-                                    if (current() && visible && !selection.sending && selection.check === check) {
-                                        selection.sending = true
-                                        detailScope.launch {
-                                            try {
-                                                onPlayRemote(selection.request, device, ::current)
-                                            } finally {
-                                                selection.sending = false
-                                                if (current()) selection.refresh++
-                                            }
+                }
+                item(key = "remote") {
+                    if (selection.sending || status == Readiness.CHECKING) {
+                        InfoBanner(if (selection.sending) "正在确认点播设备" else status.label, "Spotify 遥控 · 手表不出声")
+                    } else if (status == Readiness.READY && device != null && uri != null) {
+                        MenuTile(
+                            title = "在${device.name}上点播",
+                            subtitle = "Spotify 遥控 · 手表不出声",
+                            icon = Icons.Filled.Cast,
+                            tone = TileTone.PRIMARY,
+                            onClick = {
+                                if (current() && visible && !selection.sending && selection.check === check) {
+                                    selection.sending = true
+                                    detailScope.launch {
+                                        try {
+                                            onPlayRemote(selection.request, device, ::current)
+                                        } finally {
+                                            selection.sending = false
+                                            if (current()) selection.refresh++
                                         }
                                     }
-                                },
-                                transformationSpec = spec
-                            )
-                        } else {
-                            InfoBanner(status.label, (check as? DeviceCheck.Failed)?.message ?: status.hint, BannerTone.WARNING)
-                        }
-                    }
-                    if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
-                        item(key = "account") {
-                            MenuTile(title = "遥控账号与授权", icon = Icons.Filled.AccountCircle,
-                                onClick = { leave(onAccount) }, transformationSpec = spec)
-                        }
-                    } else if (status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
-                        item(key = "refresh-device") {
-                            MenuTile(title = "重新检查设备", icon = Icons.Filled.Refresh,
-                                onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
-                        }
-                    }
-                    item(key = "widevine-access") {
-                        MenuTile(
-                            title = "本机播放与 DRM",
-                            subtitle = "${localAccess.label} · ${if (selection.showWidevine) "收起" else "展开"}",
-                            tone = TileTone.SUBTLE,
-                            onClick = {
-                                if (current() && visible) selection.showWidevine = !selection.showWidevine
+                                }
                             },
                             transformationSpec = spec
                         )
+                    } else {
+                        InfoBanner(status.label, (check as? DeviceCheck.Failed)?.message ?: status.hint, BannerTone.WARNING)
                     }
-                    if (selection.showWidevine) {
-                        item(key = "widevine-detail") {
-                            InfoBanner(song.name, localAccess.detail)
-                        }
-                        item(key = "widevine-device") {
-                            val hardware = if (live != null) "本机正在播放，暂不检查" else
-                                selection.drmReport?.summary() ?: "正在读取系统能力…"
-                            InfoBanner("本机系统能力", hardware)
-                        }
+                }
+                if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
+                    item(key = "account") {
+                        MenuTile(title = "遥控账号与授权", icon = Icons.Filled.AccountCircle,
+                            onClick = { leave(onAccount) }, transformationSpec = spec)
                     }
-                } else {
-                    libraryItems(
-                        window = window,
-                        spec = spec,
-                        show = ::show,
-                        select = { if (current()) selected = SongSelection(it, account) },
-                        account = { leave(onAccount) },
-                        playPlaySettings = { leave(onPlayPlaySettings) },
-                        playPlayEnabled = playPlayState.enabled
+                } else if (status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
+                    item(key = "refresh-device") {
+                        MenuTile(title = "重新检查设备", icon = Icons.Filled.Refresh,
+                            onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
+                    }
+                }
+                item(key = "widevine-access") {
+                    MenuTile(
+                        title = "本机播放与 DRM",
+                        subtitle = "${localAccess.label} · ${if (selection.showWidevine) "收起" else "展开"}",
+                        tone = TileTone.SUBTLE,
+                        onClick = {
+                            if (current() && visible) selection.showWidevine = !selection.showWidevine
+                        },
+                        transformationSpec = spec
                     )
+                }
+                if (selection.showWidevine) {
+                    item(key = "widevine-detail") {
+                        InfoBanner(song.name, localAccess.detail)
+                    }
+                    item(key = "widevine-device") {
+                        val hardware = if (live != null) "本机正在播放，暂不检查" else
+                            selection.drmReport?.summary() ?: "正在读取系统能力…"
+                        InfoBanner("本机系统能力", hardware)
+                    }
                 }
                 item(key = "spotify-link") {
                     MenuTile(
@@ -325,7 +351,7 @@ internal fun SpotifyLibraryRoute(
                         icon = Icons.AutoMirrored.Filled.OpenInNew,
                         tone = TileTone.SUBTLE,
                         onClick = {
-                            if (current()) context.openSpotifyLink(song?.webUrl ?: source.webUrl)
+                            if (current()) context.openSpotifyLink(song.webUrl)
                         },
                         transformationSpec = spec
                     )
@@ -335,180 +361,155 @@ internal fun SpotifyLibraryRoute(
     }
 }
 
-private fun TransformingLazyColumnScope.libraryItems(
+@Composable
+private fun CatalogRoute(
     window: LibraryWindow,
-    spec: TransformationSpec,
+    column: ScalingLazyColumnState,
+    playingUrl: String?,
     show: (SpotifyLibraryQuery) -> Unit,
     select: (SpotifyLibrarySong) -> Unit,
-    account: () -> Unit,
-    playPlaySettings: () -> Unit,
-    playPlayEnabled: Boolean
+    onBack: () -> Unit,
+    onAccount: () -> Unit,
+    onPlayerSettings: () -> Unit,
+    playerEnabled: Boolean,
+    onOpenSpotify: () -> Unit
 ) {
     val query = window.query
     val source = query.source
     val page = window.page
     val error = window.error
-    if (source == Playlists) {
-        item(key = "liked") {
-            MenuTile(
-                title = "已喜欢的歌曲",
-                subtitle = "来自 Spotify",
-                icon = Icons.Filled.Favorite,
-                tone = TileTone.PRIMARY,
-                onClick = { show(SpotifyLibraryQuery(LikedSongs)) },
-                transformationSpec = spec
-            )
-        }
-    } else {
-        item(key = "playlists") {
-            InfoBanner(
-                title = (source as? SpotifyLibraryPlaylist)?.name ?: "已喜欢的歌曲",
-                body = "点歌曲选择手表播放或遥控",
-                tone = BannerTone.NEUTRAL,
-                badge = "第 ${query.pageNumber} 页"
-            )
+    val playlist = source as? SpotifyLibraryPlaylist
+    val songs = page?.entries.orEmpty().filterIsInstance<SpotifyLibrarySong>()
+    val playable = songs.filter { it.playable }
+    val cover = rememberSpotifyArtwork(playlist?.coverUrl ?: songs.firstOrNull()?.coverUrl)
+    val accent = remember(cover, source) {
+        when {
+            source == Playlists -> Color.Black
+            source == LikedSongs -> Color(0xFF6943C9)
+            else -> cover?.let(::artworkAccent) ?: Color(0xFF484848)
         }
     }
-    query.previous()?.let { previous ->
-        item(key = "previous") {
-            MenuTile(
-                title = "上一页",
-                subtitle = "第 ${previous.pageNumber} 页",
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                tone = TileTone.SUBTLE,
-                onClick = { show(previous) },
-                transformationSpec = spec
-            )
-        }
-    }
-    if (error != null) {
-        item(key = "failure") {
-            InfoBanner(
-                title = "无法读取音乐库",
-                body = error,
-                tone = BannerTone.ERROR
-            )
-        }
-        if (playPlayEnabled) {
-            item(key = "playplay-auth") {
-                MenuTile(
-                    title = "PlayPlay v5 授权",
-                    subtitle = "重新扫码授权或导入凭据",
-                    icon = Icons.Filled.MusicNote,
-                    tone = TileTone.PRIMARY,
-                    onClick = playPlaySettings,
-                    transformationSpec = spec
-                )
-            }
-        }
-        item(key = "account") {
-            MenuTile(
-                title = "账号 / 重新授权",
-                subtitle = "登录或更新音乐库权限",
-                icon = Icons.Filled.AccountCircle,
-                tone = if (playPlayEnabled) TileTone.DEFAULT else TileTone.PRIMARY,
-                onClick = account,
-                transformationSpec = spec
-            )
-        }
-        item(key = "retry") {
-            MenuTile(
-                title = "重试",
-                subtitle = "重新读取本页",
-                icon = Icons.Filled.Refresh,
-                tone = TileTone.SUBTLE,
-                onClick = { show(query) },
-                transformationSpec = spec
-            )
-        }
-        return
-    }
-    if (page == null) {
-        item(key = "loading") {
-            InfoBanner(
-                title = "正在加载…",
-                body = "Spotify · 第 ${query.pageNumber} 页",
-                tone = BannerTone.NEUTRAL
-            )
-        }
-        return
-    }
-    if (page.entries.isEmpty()) {
-        item(key = "empty") {
-            val message = when {
-                query.offset != 0 || page.next != null -> "本页暂无内容"
-                source == Playlists -> "还没有歌单"
-                source == LikedSongs -> "还没有喜欢的歌曲"
-                else -> "歌单暂无曲目"
-            }
-            InfoBanner(
-                title = message,
-                body = "可稍后刷新",
-                tone = BannerTone.NEUTRAL
-            )
-        }
-    }
-    page.entries.forEachIndexed { index, entry ->
-        val position = query.offset + index + 1
-        item(key = "slot-$position") {
-            when (entry) {
-                is SpotifyLibraryPlaylist -> MenuTile(
-                    title = entry.name,
-                    subtitle = entry.itemCount?.let { "$it 项 · 查看歌单" } ?: "查看歌单",
-                    icon = Icons.AutoMirrored.Filled.QueueMusic,
-                    tone = TileTone.DEFAULT,
-                    onClick = { show(SpotifyLibraryQuery(entry)) },
-                    transformationSpec = spec
-                )
-                is SpotifyLibrarySong -> {
-                    val songSubtitle =
-                        if (entry.playable) {
-                            entry.artists.ifBlank { "Spotify" }
-                        } else {
-                            listOfNotNull(
-                                entry.artists.takeIf(String::isNotBlank),
-                                "暂不可播放"
-                            ).joinToString(" · ")
-                        }
-                    MenuTile(
-                        title = entry.name,
-                        subtitle = songSubtitle,
-                        icon = Icons.Filled.MusicNote,
-                        tone = if (entry.playable) TileTone.DEFAULT else TileTone.SUBTLE,
-                        onClick = { select(entry) },
-                        transformationSpec = spec
-                    )
+    val colors = browseColors()
+    val options = IconButtonDefaults.filledIconButtonColors(
+        containerColor = SpotfurryColors.SurfaceElevated, contentColor = SpotfurryColors.TextSecondary
+    )
+    val description = page?.collectionSummary(query)
+    ScreenScaffold(scrollState = column.state, timeText = {}) {
+        ScalingLazyColumn(
+            columnState = column,
+            modifier = Modifier.background(Brush.verticalGradient(
+                0f to accent.copy(alpha = .45f), .62f to Color.Black, 1f to Color.Black
+            ))
+        ) {
+            if (source == Playlists) {
+                item { DefaultEntityScreenHeader("歌单") }
+                item {
+                    Chip("已点赞的歌曲", { show(SpotifyLibraryQuery(LikedSongs)) },
+                        icon = Icons.Filled.Favorite.asPaintable(), colors = colors)
                 }
-                null -> InfoBanner(
-                    title = "第 $position 项不可用",
-                    body = "已失效或不支持",
-                    tone = BannerTone.NEUTRAL
-                )
+            } else {
+                item(key = "art") {
+                    val square = Modifier.size(60.dp).clip(RoundedCornerShape(4.dp))
+                    when {
+                        source == LikedSongs -> Icon(Icons.Filled.Favorite.asPaintable(), null,
+                            square.background(likedGradient).padding(18.dp), tint = Color.White)
+                        cover != null -> key(cover) { MediaArtwork(cover.asPaintable(), null, square) }
+                        else -> Icon(Icons.Filled.Album.asPaintable(), null,
+                            square.background(SpotfurryColors.SurfaceElevated).padding(10.dp), tint = Color.White)
+                    }
+                }
+                item(key = "collection") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PlayButton(
+                            onClick = { playable.firstOrNull()?.let(select) }, enabled = playable.isNotEmpty(),
+                            contentDescription = "选择本页首曲的播放设备", modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = SpotfurryColors.Emerald, contentColor = Color.Black
+                            )
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(playlist?.name ?: "已点赞的歌曲", color = Color.White, fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (description != null) Text(description, color = SpotfurryColors.TextSecondary,
+                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                item(key = "actions") {
+                    Row(Modifier.fillMaxWidth(.91f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MediaButton(
+                            { playable.randomOrNull()?.let(select) }, Icons.Filled.Shuffle, "随机选择本页一首歌",
+                            Modifier.weight(1f).height(48.dp), enabled = playable.isNotEmpty(), colors = options,
+                            iconSize = 26.dp, shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
+                        )
+                        MediaButton(
+                            onOpenSpotify, Icons.AutoMirrored.Filled.OpenInNew, "在 Spotify 中打开",
+                            Modifier.weight(1f).height(48.dp), colors = options, iconSize = 24.dp,
+                            shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
+                        )
+                    }
+                }
             }
+            query.previous()?.let { previous ->
+                item { Chip("上一页", { show(previous) }, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors) }
+            }
+            when {
+                error != null -> {
+                    item { MessageMediaDisplay(message = error) }
+                    item { Chip("重试", { show(query) }, icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
+                    item { Chip("账号 / 重新授权", onAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
+                    if (playerEnabled) item { Chip("本机播放设置", onPlayerSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors) }
+                }
+                page == null -> item { MessageMediaDisplay(message = "正在加载…") }
+                page.entries.isEmpty() -> item { MessageMediaDisplay(message = "本页暂无内容") }
+                else -> page.entries.forEachIndexed { index, entry ->
+                    item(key = "slot-${query.offset + index}") {
+                        when (entry) {
+                            is SpotifyLibraryPlaylist -> {
+                                val image = rememberSpotifyArtwork(entry.coverUrl)
+                                Chip(
+                                    label = entry.name, onClick = { show(SpotifyLibraryQuery(entry)) },
+                                    colors = colors, largeIcon = true,
+                                    icon = {
+                                        if (image != null) key(image) {
+                                            MediaArtwork(image.asPaintable(), null, Modifier.size(42.dp).clip(RoundedCornerShape(4.dp)))
+                                        } else Icon(Icons.AutoMirrored.Filled.QueueMusic.asPaintable(), null, Modifier.size(38.dp))
+                                    }
+                                )
+                            }
+                            is SpotifyLibrarySong -> Chip(
+                                label = entry.name, onClick = { select(entry) },
+                                secondaryLabel = if (entry.playable) entry.artists.ifBlank { "Spotify" }
+                                    else "暂不可播放 · ${entry.artists}",
+                                colors = browseColors(entry.webUrl == playingUrl)
+                            )
+                            null -> MessageMediaDisplay(message = "第 ${query.offset + index + 1} 项不可用")
+                        }
+                    }
+                }
+            }
+            page?.next?.let { next ->
+                item { Chip("下一页", { show(next) }, icon = Icons.AutoMirrored.Filled.KeyboardArrowRight.asPaintable(), colors = colors) }
+            }
+            if (page != null) {
+                item { Chip("刷新本页", { show(query) }, secondaryLabel = "第 ${query.pageNumber} 页",
+                    icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
+            }
+            item { Chip("在 Spotify 中打开", onOpenSpotify, icon = { SpotifyAttribution() }, colors = colors) }
+            item { Chip("返回", onBack, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors) }
         }
     }
-    page.next?.let { next ->
-        item(key = "next") {
-            MenuTile(
-                title = "下一页",
-                subtitle = "第 ${next.pageNumber} 页",
-                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                tone = TileTone.SUBTLE,
-                onClick = { show(next) },
-                transformationSpec = spec
-            )
-        }
-    }
-    item(key = "refresh") {
-        val count = page.total?.let { " · 共 $it 项" }.orEmpty()
-        MenuTile(
-            title = "刷新本页",
-            subtitle = "第 ${query.pageNumber} 页$count",
-            icon = Icons.Filled.Refresh,
-            tone = TileTone.SUBTLE,
-            onClick = { show(query) },
-            transformationSpec = spec
-        )
+}
+
+/** A partial page or removed item cannot tell us the duration of the whole collection. */
+internal fun SpotifyLibraryPage.collectionSummary(query: SpotifyLibraryQuery): String {
+    val durations = entries.mapNotNull { (it as? SpotifyLibrarySong)?.durationMs?.takeIf { ms -> ms > 0 } }
+    val complete = query.offset == 0 && next == null && total == entries.size && durations.size == total
+    return when {
+        complete && durations.isNotEmpty() -> "${(durations.sumOf { it.toLong() } / 60_000L).coerceAtLeast(1)} 分钟"
+        total != null -> "$total 首"
+        else -> "第 ${query.pageNumber} 页"
     }
 }
 

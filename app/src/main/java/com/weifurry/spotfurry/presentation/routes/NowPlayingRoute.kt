@@ -1,3 +1,5 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.*
@@ -5,20 +7,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.wear.compose.material3.Text
+import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
+import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
+import com.google.android.horologist.media.ui.material3.screens.entity.EntityScreen
 import com.weifurry.spotfurry.presentation.components.*
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 import com.weifurry.spotfurry.presentation.player.blockedBy
-import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 
 @Composable
 internal fun NowPlayingRoute(
@@ -45,17 +44,25 @@ internal fun NowPlayingRoute(
     var showVolume by remember(remote) { mutableStateOf(false) }
     val playing = state.isPlaying
     val library = PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onOpenLibrary)
-    val artwork = PlayerAction(Icons.Filled.Album, "专辑封面与详情") { showMore = true }
     val queue = PlayerAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", click = onOpenQueue)
     PlayerSurface(
         title = track.title,
-        subtitle = "$source · ${track.artist}",
-        header = library,
+        subtitle = if (remote && state.controlAllowed) track.artist else "$source · ${track.artist}",
+        trackControls = true,
+        playing = playing,
+        durationMs = track.durationSeconds * 1_000L,
+        coverUrl = track.coverUrl.takeIf { remote && track.webUrl != null },
+        header = if (remote) library else PlayerAction(Icons.Filled.MoreHoriz, "播放选项") { showMore = true },
         previous = PlayerAction(Icons.Filled.SkipPrevious, "上一首", !Tap.Previous.blockedBy(state), onSkipPrevious),
         primary = PlayerAction(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
             if (playing) "暂停" else "播放", !Tap.PlayPause.blockedBy(state), onTogglePlayPause),
         next = PlayerAction(Icons.Filled.SkipNext, "下一首", !Tap.Next.blockedBy(state), onSkipNext),
-        shortcut = if (remote && track.coverUrl != null) artwork else if (remote) library else queue,
+        shortcut = queue,
+        endAction = if (remote) null else PlayerAction(
+            if (state.isLiked) Icons.Filled.CheckCircle else Icons.Filled.AddCircleOutline,
+            if (state.isLiked) "取消喜欢（演示）" else "喜欢这首歌（演示）", click = state::toggleLike
+        ),
+        selected = state.isLiked,
         progress = state.progress.takeIf { state.hasProgress },
         timeLabel = "$source · ${state.timeRangeLabel}",
         onVolume = if (state.volumePercent != null) ({ showVolume = true }) else null,
@@ -127,16 +134,11 @@ internal fun RetiredSourceRoute(onOpenLibrary: () -> Unit) {
 
 @Composable
 private fun PlayerNotice(title: String, detail: String, onOpenLibrary: () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val diameter = minOf(maxWidth, maxHeight, 280.dp)
-        Column(Modifier.width(diameter * .78f), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 18.sp,
-                maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = SpotfurryColors.TextSecondary, fontSize = 12.sp, lineHeight = 15.sp,
-                maxLines = 3, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
-            PlayerKey(PlayerAction(Icons.Filled.LibraryMusic, "打开音乐库", click = onOpenLibrary),
-                Modifier.width(80.dp).height(48.dp), 62f, 40f, 23f, main = true)
+    EntityScreen(
+        headerContent = { DefaultEntityScreenHeader(title) },
+        buttonsContent = { MessageMediaDisplay(message = detail) },
+        content = {
+            item { MediaButton(onOpenLibrary, Icons.Filled.LibraryMusic, "打开音乐库", Modifier.size(48.dp)) }
         }
-    }
+    )
 }

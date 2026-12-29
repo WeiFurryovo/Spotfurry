@@ -34,7 +34,8 @@ internal sealed interface SpotifyLibraryEntry
 internal data class SpotifyLibraryPlaylist(
     val id: String,
     val name: String,
-    val itemCount: Int?
+    val itemCount: Int?,
+    val coverUrl: String? = null
 ) : SpotifyLibrarySource, SpotifyLibraryEntry {
     init { require(catalogId.matches(id)) }
 
@@ -46,7 +47,8 @@ internal data class SpotifyLibrarySong(
     val name: String,
     val artists: String,
     val playable: Boolean,
-    val coverUrl: String? = null
+    val coverUrl: String? = null,
+    val durationMs: Int? = null
 ) : SpotifyLibraryEntry {
     init { require(catalogId.matches(id)) }
 
@@ -133,7 +135,7 @@ private fun JsonObject.playlist(): SpotifyLibraryPlaylist? {
     if ("type" in this && string("type") != "playlist") return null
     val count = (get("items") as? JsonObject)?.count("total")
         ?: (get("tracks") as? JsonObject)?.count("total")
-    return SpotifyLibraryPlaylist(id, name, count)
+    return SpotifyLibraryPlaylist(id, name, count, coverUrl = spotifyAlbumCover(this))
 }
 
 private fun JsonObject.song(): SpotifyLibrarySong? {
@@ -151,7 +153,10 @@ private fun JsonObject.song(): SpotifyLibrarySong? {
         .joinToString(" / ")
     val playable = ("is_playable" !in song || song.flag("is_playable")) &&
         (song["restrictions"] as? JsonObject).isNullOrEmpty()
-    return SpotifyLibrarySong(id, name, artists, playable, coverUrl = spotifyAlbumCover(song["album"]))
+    return SpotifyLibrarySong(
+        id, name, artists, playable, coverUrl = spotifyAlbumCover(song["album"]),
+        durationMs = song.count("duration_ms")?.takeIf { it > 0 }
+    )
 }
 
 private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content

@@ -19,7 +19,7 @@ internal fun spotifyTrackPage(id: String?, uri: String?, type: String?): String?
     return "https://open.spotify.com/track/$trackId".takeIf(::isSpotifyTrackPage)
 }
 
-/** Only album.images is eligible. Prefer the smallest variant covering a watch at 2x density. */
+/** Only the explicit album or playlist images array is eligible. Prefer the smallest variant covering a watch at 2x density. */
 internal fun spotifyAlbumCover(album: JsonElement?): String? {
     val images = (album as? JsonObject)?.get("images") as? JsonArray ?: return null
     var best: String? = null
