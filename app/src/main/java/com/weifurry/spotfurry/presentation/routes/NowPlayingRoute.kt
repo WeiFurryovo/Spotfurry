@@ -32,6 +32,15 @@ import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue.Tap
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
 import com.weifurry.spotfurry.presentation.player.blockedBy
 
+/** The idle triangle opens the same picker as a swipe, never an implicit playback target. */
+internal fun SpotfurryState.primaryAction(onBrowse: () -> Unit, onToggle: () -> Unit): PlayerAction = when {
+    isSpotifyNotice || queue.isEmpty() -> PlayerAction(Icons.Filled.PlayArrow, "浏览并选择歌曲", click = onBrowse)
+    else -> PlayerAction(
+        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+        if (isPlaying) "暂停" else "播放", !Tap.PlayPause.blockedBy(this), click = onToggle
+    )
+}
+
 @Composable
 internal fun NowPlayingRoute(
     state: SpotfurryState,
@@ -53,12 +62,12 @@ internal fun NowPlayingRoute(
         // Keep the same bottom row. An unavailable Connect device never falls back to local volume.
         var showOutput by remember(remote) { mutableStateOf(false) }
         val browse = PlayerAction(Icons.Filled.Home, "浏览音乐", click = onBrowse)
-        val detail = if (state.queue.isEmpty()) "上滑浏览音乐" else track.artist
+        val detail = if (state.queue.isEmpty()) "点播放或上滑选歌" else track.artist
         PlayerSurface(
             title = if (state.queue.isEmpty()) "选些内容来播放" else track.title,
             subtitle = detail, header = browse,
             previous = PlayerAction(Icons.Filled.SkipPrevious, "上一首", enabled = false) {},
-            primary = PlayerAction(Icons.Filled.PlayArrow, "暂无可播放曲目", enabled = false) {},
+            primary = state.primaryAction(onBrowse, onTogglePlayPause),
             next = PlayerAction(Icons.Filled.SkipNext, "下一首", enabled = false) {},
             trackControls = true, playing = false, progress = null, durationMs = 0L,
             timeLabel = detail, shortcut = queue, onVolume = { showOutput = true },
@@ -90,8 +99,7 @@ internal fun NowPlayingRoute(
         coverUrl = track.coverUrl.takeIf { remote && track.webUrl != null },
         header = menu,
         previous = PlayerAction(Icons.Filled.SkipPrevious, "上一首", !Tap.Previous.blockedBy(state), click = onSkipPrevious),
-        primary = PlayerAction(if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            if (state.isPlaying) "暂停" else "播放", !Tap.PlayPause.blockedBy(state), click = onTogglePlayPause),
+        primary = state.primaryAction(onBrowse, onTogglePlayPause),
         next = PlayerAction(Icons.Filled.SkipNext, "下一首", !Tap.Next.blockedBy(state), click = onSkipNext),
         shortcut = queue,
         progress = state.progress.takeIf { state.hasProgress },

@@ -95,6 +95,9 @@ class LocalAudioService : MediaSessionService() {
         }
     }
     private var sourceSerial = 0L
+    // Only a process-local correlation number and a numeric Media3 error, never a track or account.
+    private var startAttempt = 0L
+    private var playerErrorCode: Int? = null
     private var drmFailure: WidevineStep? = null
     private fun newPublisher(source: WatchSource) = watchPlayback.Publisher(
         source,
@@ -518,6 +521,8 @@ class LocalAudioService : MediaSessionService() {
                                     )
                                     else -> null
                                 }
+                                startAttempt = args.getLong(EXTRA_START_ATTEMPT)
+                                playerErrorCode = null
                                 streamFailure = null
                                 monitor = stream?.let { StreamMonitor(it) { report -> lastStream.value = report } }
                                 drmFailure = null
@@ -547,7 +552,7 @@ class LocalAudioService : MediaSessionService() {
                                     )
                                 }
                             return Futures.immediateFuture(
-                                SessionResult(SessionResult.RESULT_SUCCESS, updated.toBundle())
+                                SessionResult(SessionResult.RESULT_SUCCESS, updated.sessionExtras())
                             )
                         }
                     }
@@ -612,7 +617,15 @@ class LocalAudioService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun TrialSnapshot.sessionExtras() = toBundle().apply {
+        if (startAttempt != 0L) {
+            putLong(EXTRA_START_ATTEMPT, startAttempt)
+            if (phase == TrialPhase.FAILED) playerErrorCode?.let { putInt(EXTRA_PLAYER_ERROR, it) }
+        }
+    }
+
     private fun recordPlayerError(error: PlaybackException) {
+        playerErrorCode = error.errorCode
         if (online != null) streamFailure = streamIssue(error.errorCode, error)
         else if (sessionSource != null) drmFailure = widevineFailure(error.errorCode)
     }
@@ -716,7 +729,7 @@ class LocalAudioService : MediaSessionService() {
                 catalogTrackId = playplay?.request?.trackId
             )
         )
-        mediaSession?.setSessionExtras(snapshot.toBundle())
+        mediaSession?.setSessionExtras(snapshot.sessionExtras())
         if (!snapshot.active) {
             sessionSource = null
             monitor = null
@@ -837,6 +850,8 @@ class LocalAudioService : MediaSessionService() {
         const val ACTION_TRIAL_STOP = "com.weifurry.spotfurry.audio.TRIAL_STOP"
         const val ACTION_TRIAL_SYNC = "com.weifurry.spotfurry.audio.TRIAL_SYNC"
 
+        const val EXTRA_START_ATTEMPT = "start_attempt"
+        const val EXTRA_PLAYER_ERROR = "player_error_code"
         private const val EXTRA_PHASE = "trial_phase"
         private const val EXTRA_INDEX = "trial_index"
         private const val EXTRA_POSITION_MS = "trial_position_ms"

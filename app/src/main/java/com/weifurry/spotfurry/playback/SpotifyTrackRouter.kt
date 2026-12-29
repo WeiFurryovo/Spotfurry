@@ -2,6 +2,7 @@ package com.weifurry.spotfurry.playback
 
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -10,11 +11,12 @@ internal class SpotifySelection(val song: SpotifyLibrarySong, val account: Long)
 
 /** Only an approved on-device SDK may implement this port. Both operations are main-thread,
  * non-blocking. The SDK owns account binding, playback authorization and media controls.
- * Acceptance is NOT evidence of audio output. No web sessions, tokens or media bytes cross here. */
+ * Check current again immediately before dispatch after asynchronous connection.
+ * No web sessions, tokens or media bytes cross here. */
 internal interface AuthorizedSpotifyPlayer {
     val requiresWebSession: Boolean get() = true
     fun canStart(trackId: String, account: Long): Boolean
-    fun requestStart(trackId: String, account: Long): Boolean
+    suspend fun requestStart(trackId: String, account: Long, current: () -> Boolean): WatchStartResult
 }
 
 internal enum class SpotifyWatchAccess(val label: String, val detail: String) {
@@ -43,12 +45,34 @@ internal class SpotifyTrackRouter(
         else -> SpotifyWatchAccess.NOT_AUTHORIZED
     }
 
-    fun requestOnWatch(selection: SpotifySelection, current: () -> Boolean): Boolean {
-        val sdk = player ?: return false
-        val epoch = watch.remoteEpoch ?: return false
-        if (!current() || watchAccess(selection) != SpotifyWatchAccess.READY) return false
-        if (!current() || epoch != watch.remoteEpoch || selection.account != generation()) return false
-        return sdk.requestStart(selection.song.id, selection.account)
+    private var startingOnWatch = false
+
+    suspend fun requestOnWatch(selection: SpotifySelection, current: () -> Boolean): WatchStartResult {
+        currentCoroutineContext().ensureActive()
+        val sdk = player ?: return WatchStartResult.Rejected
+        val epoch = watch.remoteEpoch ?: return WatchStartResult.Busy
+        if (startingOnWatch) return WatchStartResult.Busy
+        fun valid() = current() && epoch == watch.remoteEpoch && selection.account == generation()
+        if (!valid()) return WatchStartResult.Changed
+        startingOnWatch = true
+        try {
+            if (watchAccess(selection) != SpotifyWatchAccess.READY) return WatchStartResult.Rejected
+            if (!valid()) return WatchStartResult.Changed
+            val result = sdk.requestStart(selection.song.id, selection.account) {
+                // A connection can outlive the chooser or even a whole other local session.
+                valid() && watchAccess(selection) == SpotifyWatchAccess.READY && valid()
+            }
+            currentCoroutineContext().ensureActive()
+            return if (selection.account == generation()) result else WatchStartResult.Changed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            return if (selection.account == generation() && current()) WatchStartResult.Disconnected
+            else WatchStartResult.Changed
+        } finally {
+            startingOnWatch = false
+        }
     }
 
     suspend fun requestRemote(
@@ -60,7 +84,8 @@ internal class SpotifyTrackRouter(
     ): Result<Unit> {
         val epoch = watch.remoteEpoch ?: return changed()
         val uri = selection.song.remoteUri ?: return changed()
-        fun valid() = current() && epoch == watch.remoteEpoch && selection.account == generation() && access() == Access.GRANTED
+        fun valid() = !startingOnWatch && current() && epoch == watch.remoteEpoch &&
+            selection.account == generation() && access() == Access.GRANTED
         currentCoroutineContext().ensureActive()
         if (!valid()) return changed()
         val fresh = checkDevice().getOrElse { return Result.failure(it) }

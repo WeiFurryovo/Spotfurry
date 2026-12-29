@@ -32,6 +32,7 @@ import com.google.android.horologist.media.ui.material3.components.PlayPauseProg
 import com.google.android.horologist.media.ui.material3.components.background.ArtworkImageBackground
 import com.google.android.horologist.media.ui.material3.components.background.ColorBackground
 import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
+import com.google.android.horologist.media.ui.material3.components.controls.PlayButton
 import com.google.android.horologist.media.ui.material3.components.controls.SeekToNextButton
 import com.google.android.horologist.media.ui.material3.components.controls.SeekToPreviousButton
 import com.google.android.horologist.media.ui.material3.composables.MarqueeText
@@ -140,9 +141,13 @@ internal fun PlayerSurface(
                             // Horologist reuses its modifier on both the box and the inner button.
                             // Keep the group constraints and padding outside so they apply only once.
                             Box(center.padding(layout.buttonPadding(playing).dp), contentAlignment = Alignment.Center) {
-                                PlayPauseProgressButton(
-                                    onPlayClick = primary.click, onPauseClick = primary.click, playing = playing,
-                                    enabled = primary.enabled, colors = if (playing) playingColors else white,
+                                if (!playing) PlayButton(
+                                    onClick = primary.click, enabled = primary.enabled,
+                                    contentDescription = primary.label, colors = white,
+                                    iconSize = layout.icon.dp, modifier = Modifier.fillMaxSize()
+                                ) else PlayPauseProgressButton(
+                                    onPlayClick = primary.click, onPauseClick = primary.click, playing = true,
+                                    enabled = primary.enabled, colors = playingColors,
                                     iconSize = layout.icon.dp, trackPositionUiModel = position,
                                     progressStrokeWidth = layout.stroke.dp, indicatorColor = SpotfurryColors.Emerald,
                                     trackColor = Color.White.copy(alpha = .18f), modifier = Modifier.fillMaxSize()

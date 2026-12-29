@@ -4,6 +4,12 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.Playlists
+import com.weifurry.spotfurry.playback.ActivePlayback
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.WatchStartResult
+import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.presentation.routes.watchChoiceStatus
 import com.weifurry.spotfurry.presentation.routes.LibraryBackTarget
 import com.weifurry.spotfurry.presentation.routes.libraryBackTarget
 import com.weifurry.spotfurry.presentation.routes.matchesPlayback
@@ -27,6 +33,22 @@ class SpotifyLibraryNavigationTest {
         assertFalse(song.matchesPlayback(null))
         assertFalse(song.matchesPlayback(""))
         assertFalse(song.matchesPlayback("  "))
+    }
+
+    @Test fun onlyConfirmedPlayOfThisSelectionReturnsToTheSameList() {
+        val live = ActivePlayback(8L, WatchSource.PLAYPLAY, WatchTrack(WatchPhase.PLAYING, "", "", 0, 0, id))
+        fun resolved(current: ActivePlayback?, result: WatchStartResult = WatchStartResult.Playing) =
+            watchChoiceStatus(result, 8L, id, current)
+        assertEquals(WatchStartResult.Playing, resolved(live))
+        assertEquals(WatchStartResult.Playing, resolved(live, WatchStartResult.Paused))
+        assertEquals(WatchStartResult.Paused, resolved(live.copy(track = live.track.copy(phase = WatchPhase.PAUSED))))
+        assertEquals(null, resolved(live.copy(track = live.track.copy(phase = WatchPhase.WAITING))))
+        assertEquals(WatchStartResult.Stopped, resolved(live.copy(id = 9L)))
+        assertEquals(WatchStartResult.Stopped, resolved(live.copy(source = WatchSource.SAMPLE)))
+        assertEquals(WatchStartResult.Stopped, resolved(live.copy(track = live.track.copy(catalogTrackId = id.reversed()))))
+        assertEquals(WatchStartResult.Stopped, resolved(null))
+        assertEquals(WatchStartResult.Rejected, resolved(live, WatchStartResult.Rejected))
+        assertEquals(LibraryBackTarget.SONG_LIST, libraryBackTarget(Playlists, playlist, true))
     }
 
     @Test fun directShelfReturnsToItsCallerAfterClosingSong() {

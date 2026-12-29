@@ -76,12 +76,16 @@ import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
 import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 import com.weifurry.spotfurry.diagnostics.WatchDrmReport
+import com.weifurry.spotfurry.playback.ActivePlayback
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.Readiness
 import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.SpotifySelection
 import com.weifurry.spotfurry.playback.SpotifyTrackRouter
 import com.weifurry.spotfurry.playback.SpotifyWatchAccess
+import com.weifurry.spotfurry.playback.WatchStartResult
+import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playback.readiness
 import com.weifurry.spotfurry.playback.watchPlayback
@@ -102,16 +106,35 @@ import kotlinx.coroutines.withContext
 private class LibraryWindow(val query: SpotifyLibraryQuery) {
     var page by mutableStateOf<SpotifyLibraryPage?>(null)
     var error by mutableStateOf<String?>(null)
+    var returnedRequest by mutableStateOf<SongSelection?>(null)
 }
 
 // Each opening gets a new identity, even when the user reselects the same row.
 private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
     val request = SpotifySelection(song, account)
     var sending by mutableStateOf(false)
+    var startingWatch by mutableStateOf(false)
+    var watchResult by mutableStateOf<WatchStartResult?>(null)
+    var watchSessionId: Long? = null
+    val pending get() = sending || startingWatch
     var showWidevine by mutableStateOf(false)
     var drmReport by mutableStateOf<WatchDrmReport?>(null)
     var check by mutableStateOf<DeviceCheck>(DeviceCheck.Checking)
     var refresh by mutableStateOf(0)
+}
+
+/** After resume, only the same session can complete this choice. null means still waiting. */
+internal fun watchChoiceStatus(
+    result: WatchStartResult, sessionId: Long?, songId: String, active: ActivePlayback?
+): WatchStartResult? {
+    if (result != WatchStartResult.Playing && result != WatchStartResult.Paused) return result
+    if (active == null || active.id != sessionId || active.source != WatchSource.PLAYPLAY ||
+        active.track.catalogTrackId != songId) return WatchStartResult.Stopped
+    return when (active.track.phase) {
+        WatchPhase.PLAYING -> WatchStartResult.Playing
+        WatchPhase.PAUSED -> WatchStartResult.Paused
+        WatchPhase.WAITING -> null
+    }
 }
 
 internal enum class LibraryBackTarget { SONG_LIST, PLAYLISTS, PARENT }
@@ -141,7 +164,7 @@ internal fun SpotifyLibraryRoute(
     playbackClient: SpotifyPlaybackClient,
     interactive: Boolean,
     router: SpotifyTrackRouter,
-    onPlayOnWatch: (SpotifySelection, () -> Boolean) -> Boolean,
+    onPlayOnWatch: suspend (SpotifySelection, () -> Boolean) -> WatchStartResult,
     onPlayRemote: suspend (SpotifySelection, RemoteDevice, () -> Boolean) -> Boolean
 ) {
     val context = LocalContext.current
@@ -175,7 +198,9 @@ internal fun SpotifyLibraryRoute(
 
     fun stillCurrent() = latestInteractive && current()
 
-    // Acceptance dismisses only this chooser. The parent supplies confirmed playback separately.
+    // Keep the local request alive if the user backs up to the list while the service prepares.
+    // The captured selection and window still have to match before dispatch and dismissal.
+    val watchScope = rememberCoroutineScope()
     fun finishChoice(accepted: Boolean) {
         if (accepted && stillCurrent()) selected = null
     }
@@ -198,7 +223,10 @@ internal fun SpotifyLibraryRoute(
     fun back() {
         if (!current()) return
         when (backTarget) {
-            LibraryBackTarget.SONG_LIST -> selected = null
+            LibraryBackTarget.SONG_LIST -> {
+                window.returnedRequest = selection?.takeIf { it.startingWatch }
+                selected = null
+            }
             LibraryBackTarget.PLAYLISTS -> detail = null
             LibraryBackTarget.PARENT -> leave(onBack)
         }
@@ -253,9 +281,24 @@ internal fun SpotifyLibraryRoute(
         }
     }
     if (song == null) {
+        val returned = window.returnedRequest
+        val outcome = returned?.watchResult
+        LaunchedEffect(returned, outcome, visible) {
+            if (visible && outcome != null && current() && window.returnedRequest === returned) {
+                if (outcome != WatchStartResult.Playing && outcome != WatchStartResult.Changed) {
+                    Toast.makeText(context, outcome.label, Toast.LENGTH_LONG).show()
+                }
+                window.returnedRequest = null
+            }
+        }
         CatalogRoute(
             window = window, column = detailScroll ?: rootScroll, playingUrl = playingUrl,
-            show = ::show, select = { if (current()) selected = SongSelection(it, account) },
+            show = ::show, select = {
+                if (current()) {
+                    window.returnedRequest = null
+                    selected = SongSelection(it, account)
+                }
+            },
             onBack = ::back, onAccount = { leave(onAccount) },
             onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
             onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }
@@ -274,6 +317,15 @@ internal fun SpotifyLibraryRoute(
         val device = (check as? DeviceCheck.Active)?.device
         val status = readiness(access, live != null, uri != null, check)
         val localAccess = router.watchAccess(selection.request)
+        val localSession = live?.takeIf { it.source == WatchSource.PLAYPLAY && it.track.catalogTrackId == song.id }
+        val watchResult = selection.watchResult
+        LaunchedEffect(watchResult, visible, localSession?.id, localSession?.track?.phase) {
+            if (watchResult == null || !visible || !stillCurrent()) return@LaunchedEffect
+            // The live source may already be newer than the Compose snapshot.
+            val resolved = watchChoiceStatus(watchResult, selection.watchSessionId, song.id, watchPlayback.active.value)
+            if (resolved == WatchStartResult.Playing) finishChoice(true)
+            else if (resolved != null) selection.watchResult = resolved
+        }
         ScreenScaffold(scrollState = chooser.state, timeText = {}) {
             ScalingLazyColumn(chooser) {
                 item(key = "artwork") {
@@ -285,17 +337,52 @@ internal fun SpotifyLibraryRoute(
                 item(key = "metadata") {
                     TextMediaDisplay(title = song.name, subtitle = song.artists.ifBlank { "Spotify" })
                 }
-                if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
+                if (selection.startingWatch) {
                     item(key = "spotify-watch") {
-                        Chip(
-                            label = localAccess.label, secondaryLabel = "Spotify · PlayPlay v5 本机",
-                            icon = Icons.Filled.Watch.asPaintable(), colors = colors,
-                            onClick = {
-                                if (stillCurrent() && !selection.sending) {
-                                    finishChoice(onPlayOnWatch(selection.request, ::stillCurrent))
-                                }
-                            }
+                        TextMediaDisplay(
+                            title = if (localSession == null) "正在连接播放器" else "正在准备播放",
+                            subtitle = "手表本机 · 请稍候"
                         )
+                    }
+                    item(key = "back") {
+                        Chip("返回列表", ::back, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors)
+                    }
+                    return@ScalingLazyColumn
+                }
+                if (!selection.sending) {
+                    if (watchResult != null || localAccess != SpotifyWatchAccess.READY) {
+                        item(key = "spotify-watch-status") {
+                            ResponsiveListHeader {
+                                Text(watchResult?.label ?: localAccess.label,
+                                    color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                    if (localAccess == SpotifyWatchAccess.READY) {
+                        item(key = "spotify-watch") {
+                            Chip(
+                                label = if (watchResult == null) localAccess.label else "重试本机播放",
+                                secondaryLabel = "Spotify · 手表本机", icon = Icons.Filled.Watch.asPaintable(), colors = colors,
+                                onClick = {
+                                    if (!selection.pending && stillCurrent()) {
+                                        selection.startingWatch = true
+                                        selection.watchResult = null
+                                        watchScope.launch {
+                                            try {
+                                                val result = onPlayOnWatch(selection.request, ::stillCurrent)
+                                                currentCoroutineContext().ensureActive()
+                                                selection.watchSessionId = watchPlayback.active.value?.id
+                                                selection.watchResult = result
+                                            } finally {
+                                                selection.startingWatch = false
+                                            }
+                                        }
+                                    } else if (!selection.pending) {
+                                        Toast.makeText(context, "页面已变化，请重新选择", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
                 item(key = "remote") {
@@ -309,8 +396,9 @@ internal fun SpotifyLibraryRoute(
                             label = "在${device.name}上点播", secondaryLabel = "Spotify 遥控 · 手表不出声",
                             icon = Icons.Filled.Cast.asPaintable(), colors = colors,
                             onClick = {
-                                if (stillCurrent() && !selection.sending && selection.check === check) {
+                                if (stillCurrent() && !selection.pending && selection.check === check) {
                                     selection.sending = true
+                                    selection.watchResult = null
                                     detailScope.launch {
                                         try {
                                             val accepted = onPlayRemote(selection.request, device, ::stillCurrent)

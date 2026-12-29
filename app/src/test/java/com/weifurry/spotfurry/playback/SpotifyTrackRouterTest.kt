@@ -15,67 +15,124 @@ class SpotifyTrackRouterTest {
     private val selection = SpotifySelection(track, account)
     private val target = RemoteDevice("one", "Watch")
     private var permitted = true
-    private var acceptRequest = true
+    private var response: WatchStartResult = WatchStartResult.Headphones
+    private var onConnect: suspend () -> Unit = {}
     private val starts = mutableListOf<String>()
     private val sdk = object : AuthorizedSpotifyPlayer {
         override fun canStart(trackId: String, account: Long) = permitted && trackId == track.id && account == selection.account
-        override fun requestStart(trackId: String, account: Long): Boolean {
+        override suspend fun requestStart(trackId: String, account: Long, current: () -> Boolean): WatchStartResult {
             assertEquals(selection.account, account)
+            onConnect()
+            if (!current()) return WatchStartResult.Changed
             starts += trackId
-            return acceptRequest
+            return response
         }
     }
     private val router = SpotifyTrackRouter({ account }, { access }, hub, sdk)
 
-    @Test fun missingProviderCannotStartEvenWithAllRemotePermissions() {
+    @Test fun missingProviderCannotStartEvenWithAllRemotePermissions() = runBlocking {
         val app = SpotifyTrackRouter({ account }, { access }, hub)
         assertEquals(SpotifyWatchAccess.NO_PROVIDER, app.watchAccess(selection))
-        assertFalse(app.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Rejected, app.requestOnWatch(selection) { true })
         assertNull(hub.active.value)
     }
 
-    @Test fun signedOutAndUnavailableAreNotPlayable() {
+    @Test fun signedOutAndUnavailableAreNotPlayable() = runBlocking {
         access = Access.SIGN_IN
         assertEquals(SpotifyWatchAccess.SIGNED_OUT, router.watchAccess(selection))
-        assertFalse(router.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Rejected, router.requestOnWatch(selection) { true })
         access = Access.GRANTED
         val unavailable = SpotifySelection(track.copy(playable = false), account)
         assertEquals(SpotifyWatchAccess.UNAVAILABLE, router.watchAccess(unavailable))
-        assertFalse(router.requestOnWatch(unavailable) { true })
+        assertEquals(WatchStartResult.Rejected, router.requestOnWatch(unavailable) { true })
         assertTrue(starts.isEmpty())
     }
 
-    @Test fun watchDoesNotRequireAConnectTargetAndAcceptanceIsNotPlayback() {
+    @Test fun watchDoesNotRequireAConnectTargetAndAcceptanceIsNotPlayback() = runBlocking {
         access = Access.AUTHORIZE // signed in, not granted Connect control
         assertEquals(SpotifyWatchAccess.READY, router.watchAccess(selection))
         assertTrue(starts.isEmpty())
-        assertTrue(router.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Headphones, router.requestOnWatch(selection) { true })
         assertEquals(listOf(track.id), starts)
         assertNull(hub.active.value)
     }
 
-    @Test fun rechecksGrantAndSelectionBeforeStarting() {
+    @Test fun rechecksGrantAndSelectionBeforeStarting() = runBlocking {
         assertEquals(SpotifyWatchAccess.READY, router.watchAccess(selection))
         permitted = false
-        assertFalse(router.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Rejected, router.requestOnWatch(selection) { true })
         permitted = true
-        assertFalse(router.requestOnWatch(selection) { false })
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { false })
         account++
-        assertFalse(router.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { true })
         assertTrue(starts.isEmpty())
     }
 
-    @Test fun existingPlaybackIsNotReplacedAndARejectedTapDoesNotChangeSource() {
+    @Test fun existingPlaybackIsNotReplacedAndARejectedTapDoesNotChangeSource() = runBlocking {
         val owner = hub.Publisher(WatchSource.DOCUMENT, { fail("unexpected stop") }, {})
         owner.update(WatchTrack(WatchPhase.PAUSED, "", "", 0, 0))
         assertEquals(SpotifyWatchAccess.BUSY, router.watchAccess(selection))
-        assertFalse(router.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Busy, router.requestOnWatch(selection) { true })
         assertEquals(WatchSource.DOCUMENT, hub.active.value?.source)
         owner.close()
-        acceptRequest = false
-        assertFalse(router.requestOnWatch(selection) { true })
+        response = WatchStartResult.Rejected
+        assertEquals(WatchStartResult.Rejected, router.requestOnWatch(selection) { true })
         assertEquals(listOf(track.id), starts)
         assertNull(hub.active.value)
+    }
+
+    @Test fun dispatchRechecksAccountSelectionPermissionAndEpochAfterConnection() = runBlocking {
+        var selected = true
+        onConnect = { selected = false }
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { selected })
+        onConnect = { permitted = false }
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { true })
+        permitted = true
+        onConnect = {
+            val owner = hub.Publisher(WatchSource.DOCUMENT, {}, {})
+            owner.update(WatchTrack(WatchPhase.WAITING, "", "", 0, 0))
+            owner.close()
+        }
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { true })
+        onConnect = { account++ }
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { true })
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun duplicateAndRemoteTapsAreFencedUntilTheLocalRequestFinishes() = runBlocking {
+        onConnect = {
+            assertEquals(WatchStartResult.Busy, router.requestOnWatch(selection) { true })
+            val other = router.requestRemote(selection, target, { true }, { error("unexpected check") }) { _, _, _ ->
+                error("unexpected transfer")
+            }
+            assertTrue(other.isFailure)
+        }
+        assertEquals(WatchStartResult.Headphones, router.requestOnWatch(selection) { true })
+        assertEquals(listOf(track.id), starts)
+        onConnect = { error("connection failed") }
+        assertEquals(WatchStartResult.Disconnected, router.requestOnWatch(selection) { true })
+        onConnect = {}
+        assertEquals(WatchStartResult.Headphones, router.requestOnWatch(selection) { true })
+        assertEquals(2, starts.size)
+    }
+
+    @Test fun cancellingAWatchConnectionReleasesTheTapGuardWithoutSending() = runBlocking {
+        onConnect = { throw CancellationException() }
+        try {
+            router.requestOnWatch(selection) { true }
+            fail("cancellation swallowed")
+        } catch (_: CancellationException) {
+            assertTrue(starts.isEmpty())
+        }
+        onConnect = {}
+        assertEquals(WatchStartResult.Headphones, router.requestOnWatch(selection) { true })
+        assertEquals(listOf(track.id), starts)
+    }
+
+    @Test fun anOldAccountsConnectionFailureCannotSurfaceAsTheCurrentUsersError() = runBlocking {
+        onConnect = { account++; error("old account") }
+        assertEquals(WatchStartResult.Changed, router.requestOnWatch(selection) { true })
+        assertTrue(starts.isEmpty())
     }
 
     @Test fun remoteTapNeverCallsLocalPlayerEvenWhenDeviceNamedWatch() = runBlocking {
@@ -125,19 +182,15 @@ class SpotifyTrackRouterTest {
         assertTrue(expired.isFailure)
     }
 
-    @Test fun standalonePlayerCanStartWithoutWebSession() {
+    @Test fun standalonePlayerCanStartWithoutWebSession() = runBlocking {
         access = Access.SIGN_IN
-        val standalone = object : AuthorizedSpotifyPlayer {
+        val standalone = object : AuthorizedSpotifyPlayer by sdk {
             override val requiresWebSession: Boolean = false
-            override fun canStart(trackId: String, account: Long) = permitted && trackId == track.id && account == selection.account
-            override fun requestStart(trackId: String, account: Long): Boolean {
-                starts += trackId
-                return acceptRequest
-            }
         }
+        response = WatchStartResult.Playing
         val standaloneRouter = SpotifyTrackRouter({ account }, { access }, hub, standalone)
         assertEquals(SpotifyWatchAccess.READY, standaloneRouter.watchAccess(selection))
-        assertTrue(standaloneRouter.requestOnWatch(selection) { true })
+        assertEquals(WatchStartResult.Playing, standaloneRouter.requestOnWatch(selection) { true })
         assertEquals(listOf(track.id), starts)
     }
 
