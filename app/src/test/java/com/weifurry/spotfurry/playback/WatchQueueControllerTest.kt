@@ -400,6 +400,44 @@ class WatchQueueControllerTest {
         assertEquals(listOf(song(1).id), f.starts)
     }
 
+    @Test fun automaticHandoffUsesResolvedSlotEvenIfLookaheadIsStillLoading() = runBlocking {
+        val f = fixture(page(0, more = true))
+        var firstPageReads = 0
+        var waiting = false
+        f.load = { _, offset, _ ->
+            if (offset == SEARCH_LIMIT) {
+                firstPageReads++
+                page(1, offset = offset, more = true)
+            } else {
+                waiting = true
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val old = f.start()
+        settle()
+        assertTrue(waiting)
+        assertFalse(f.queue.automatic(old))
+        assertTrue(f.queue.naturalEnd(old))
+        assertTrue(f.queue.automatic(old))
+        settle()
+        assertFalse(f.queue.automatic(old))
+        assertEquals(SEARCH_LIMIT, f.view.current.slot)
+        assertEquals(listOf(song(0).id, song(1).id), f.starts)
+        assertEquals(1, firstPageReads)
+        f.clear()
+    }
+
+    @Test fun endDuringAnExplicitNextIsNotLabeledAsAutomatic() = runBlocking {
+        val f = fixture()
+        val id = f.start()
+        f.queue.next(id)
+        assertTrue(f.queue.naturalEnd(id))
+        assertTrue(f.queue.ending(id))
+        assertFalse(f.queue.automatic(id))
+        settle()
+        assertEquals(listOf(song(0).id, song(1).id), f.starts)
+    }
+
     @Test fun shuffleKeepsTheCurrentSlotAndRepeatModesCarryAcrossConfirmedStarts() = runBlocking {
         val f = fixture()
         val last = f.start(2)

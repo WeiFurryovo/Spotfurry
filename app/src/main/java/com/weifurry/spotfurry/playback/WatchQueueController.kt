@@ -43,8 +43,10 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         var repeat: RepeatMode, var phase: WatchPhase
     ) {
         var upcoming: List<WatchQueueOrder> = emptyList()
+        var next: WatchQueueOrder? = null
         var interrupted = 0L
         var ending = false
+        var automatic = false
         var lookup: Job? = null
     }
 
@@ -57,6 +59,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
     fun owns(id: Long) = session?.let { it.id == id && it.ports.valid() } == true
     fun ending(id: Long) = session?.let { it.id == id && it.ending } == true
     fun canReplace(id: Long) = switching && owns(id)
+    fun automatic(id: Long) = session?.let { it.id == id && it.automatic } == true
 
     /** Called synchronously by the publisher, not by a potentially conflated Flow collector. */
     fun published(active: ActivePlayback?) {
@@ -132,14 +135,22 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         if (!switching && state.value?.canNext == false && old.repeat == RepeatMode.Off) return false
         old.ending = true
         // An explicit replacement already in progress wins over automatic advancement.
-        if (!switching) move(id, forward = true, natural = true)
+        if (!switching) {
+            old.automatic = true
+            move(id, forward = true, natural = true)
+        }
         return true
     }
 
     private fun move(id: Long, forward: Boolean, slot: Int? = null, natural: Boolean = false) {
         val old = session ?: return
         if (switching || !owns(id)) return
-        val chosen = if (slot == null) null else old.upcoming.firstOrNull { it.item.slot == slot } ?: return
+        val chosen = when {
+            slot != null -> old.upcoming.firstOrNull { it.item.slot == slot } ?: return
+            natural && old.repeat == RepeatMode.Track -> old.order
+            forward -> old.next  // Preserve the resolved slot even after page-cache eviction.
+            else -> null
+        }
         val change = old.interrupted
         fun valid() = session === old && old.interrupted == change && old.ports.valid()
         begin()
@@ -211,6 +222,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         val order = current.order
         val repeat = current.repeat
         current.upcoming = emptyList()
+        current.next = null
         val initial = WatchQueueView(current.id, order.page.feed.label, order.item, emptyList(),
             order.shuffle, repeat, canPrevious = true, canNext = true, busy = false,
             message = message, sourceKey = order.page.sourceKey)
@@ -234,6 +246,8 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
                     } ?: break
                     if (next.item.slot == order.item.slot) break
                     if (rows.any { it.item.slot == next.item.slot }) break
+                    // Do not wait for the rest of the preview to resolve the next occurrence.
+                    if (rows.isEmpty() && valid()) current.next = next
                     rows.add(next)
                     cursor = next
                 }

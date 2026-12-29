@@ -31,7 +31,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
-import androidx.media3.exoplayer.DefaultLoadControl
 import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayMediaSource
@@ -67,6 +66,7 @@ class LocalAudioService : MediaSessionService() {
     private lateinit var power: PowerManager
     private lateinit var renderers: TrialRenderers
     private val diagnostics = TrialDiagnostics { lastReport.value = it }
+    private val loadControl = ContinuationLoadControl()
     private val checkRoute = Runnable {
         if (exoPlayer?.isPlaying == true) renderers.sampleOutput()
     }
@@ -162,10 +162,7 @@ class LocalAudioService : MediaSessionService() {
             ExoPlayer.Builder(this, renderers)
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
                 .setHandleAudioBecomingNoisy(true)
-                .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMsForStreaming(5_000, 16_000, 1_500, 2_500)
-                    .setTargetBufferBytes(3 * 1024 * 1024)
-                    .setBackBuffer(0, false).build())
+                .setLoadControl(loadControl)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -179,10 +176,11 @@ class LocalAudioService : MediaSessionService() {
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
                 mainHandler.post(checkRoute)
-                val source = online ?: return
+                val source = sessionSource ?: return
                 if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
                 val id = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
                 if (id == source.mediaId && player.currentMediaItem?.mediaId == id && player.isPlaying) {
+                    continuationProbe.advancing(startAttempt)
                     monitor?.advancing()
                     mainHandler.removeCallbacks(verifyOutput)
                 }
@@ -197,9 +195,10 @@ class LocalAudioService : MediaSessionService() {
 
                 override fun prepareAndPlay(index: Int) {
                     mutatePlayer {
+                        // A validated queue replacement has already stopped and cleared the previous item.
                         player.playWhenReady = false
-                        player.stop()
-                        player.clearMediaItems()
+                        if (player.playbackState != Player.STATE_IDLE) player.stop()
+                        if (player.mediaItemCount > 0) player.clearMediaItems()
                         val source = sessionSource
                         player.trackSelectionParameters = if (online != null) networkTracks else localTracks
                         player.setWakeMode(if (online != null || playplay != null) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
@@ -378,7 +377,10 @@ class LocalAudioService : MediaSessionService() {
                                 hasAllowedMediaOutput() && watchPlayback.queue.naturalEnd(id)
                             // Keep this owner, its output callbacks and foreground lifetime until the
                             // replacement arrives. The normal prepare timeout bounds the handoff.
-                            if (advance) coordinator.onRebuffering() else coordinator.onTrackEnded()
+                            if (advance) {
+                                if (watchPlayback.queue.automatic(id)) continuationProbe.ended()
+                                coordinator.onRebuffering()
+                            } else coordinator.onTrackEnded()
                         }
                         Player.STATE_IDLE -> {
                             if (!internalMutation && coordinator.snapshot.active) {
@@ -533,6 +535,7 @@ class LocalAudioService : MediaSessionService() {
                                     }
                                     PlayPlayTrackRequest(trackId, title, artist)
                                 } else null
+                                val automatic = previous != null && watchPlayback.queue.automatic(previous)
                                 if (previous != null) {
                                     // Validate the whole request first. No suspension or owner gap between
                                     // releasing the old item and starting the new one on the main looper.
@@ -558,6 +561,8 @@ class LocalAudioService : MediaSessionService() {
                                     else -> null
                                 }
                                 startAttempt = args.getLong(EXTRA_START_ATTEMPT)
+                                loadControl.startingItem = if (automatic) sessionSource?.mediaId else null
+                                if (automatic) continuationProbe.starting(startAttempt) else continuationProbe.cancel()
                                 playerErrorCode = null
                                 streamFailure = null
                                 monitor = stream?.let { StreamMonitor(it) { report -> lastStream.value = report } }
@@ -625,6 +630,9 @@ class LocalAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        releaseIdleStartConnection()
+        continuationProbe.cancel()
+        loadControl.startingItem = null
         publisher.close()
         pendingTimeout?.let(mainHandler::removeCallbacks)
         pendingTimeout = null
@@ -719,6 +727,13 @@ class LocalAudioService : MediaSessionService() {
     }
 
     private fun publishSnapshot(snapshot: TrialSnapshot) {
+        if (snapshot.phase != TrialPhase.PREPARING) loadControl.startingItem = null
+        if (snapshot.phase == TrialPhase.PLAYING) continuationProbe.playing(startAttempt)
+        if (!snapshot.active || snapshot.phase == TrialPhase.PAUSED) {
+            releaseIdleStartConnection()
+            // Retiring the ended owner is part of a single synchronous handoff.
+            if (!replacing) continuationProbe.cancel()
+        }
         if (snapshot.phase == TrialPhase.PREPARING) {
             // The engine publishes PREPARING before replacing the previous item.
             diagnostics.discontinuity(exoPlayer?.currentPosition ?: 0L)
