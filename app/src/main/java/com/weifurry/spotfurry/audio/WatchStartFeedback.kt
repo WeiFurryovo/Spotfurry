@@ -12,6 +12,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class StartSnapshot(val attempt: Long, val phase: TrialPhase?, val errorCode: Int? = null)
 internal data class StartReply(val resultCode: Int, val snapshot: StartSnapshot)
 
+/** Main looper only. Re-check ownership on actual delivery, not just before sending over
+ * Media3. A late command after timeout, lost output, or cancellation must not restart audio. */
+internal class StartDelivery {
+    private val pending = mutableMapOf<Long, () -> Boolean>()
+    fun arm(attempt: Long, valid: () -> Boolean) { pending[attempt] = valid }
+    fun consume(attempt: Long) = pending.remove(attempt)?.invoke() == true
+    fun discard(attempt: Long) { pending.remove(attempt) }
+}
+
+internal val watchStarts = StartDelivery()
+
 /** One short-lived observer per tap. Extras may arrive before the command's future completes. */
 internal class WatchStartFeedback(
     private val connectionMs: Long = 5_000L,

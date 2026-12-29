@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -33,11 +34,12 @@ import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
-import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import com.weifurry.spotfurry.playback.WatchQueuePage
+import com.weifurry.spotfurry.playback.WatchQueueSeed
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 
@@ -52,7 +54,8 @@ internal fun MusicSearchRoute(
     visible: Boolean,
     current: () -> Boolean,
     playingUrl: String?,
-    onSong: (SpotifyLibrarySong) -> Unit,
+    playingSlot: Pair<String, Int>?,
+    onSong: (WatchQueueSeed) -> Unit,
     onCollection: (SpotifyLibrarySource) -> Unit,
     onAccount: () -> Unit,
     onBack: () -> Unit
@@ -64,6 +67,10 @@ internal fun MusicSearchRoute(
     val matches = remember(shelf.playlists, term) { shelf.search(term) }
     val window = state.window
     val page = window?.page
+    val queuePage = remember(window, page) {
+        if (window == null || page == null) null
+        else WatchQueuePage.search(window.term, window.source == SearchSource.LIKED, window.offset, page)
+    }
     val error = window?.error
     val colors = browseColors()
     // A delayed callback must not follow the replacement account's guard.
@@ -141,14 +148,16 @@ internal fun MusicSearchRoute(
                                 icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
                         }
                     }
-                    page == null -> item(key = "loading") { MessageMediaDisplay(message = "搜索中…") }
+                    page == null || queuePage == null -> item(key = "loading") { MessageMediaDisplay(message = "搜索中…") }
                     page.songs.isEmpty() -> item(key = "empty") {
                         SearchNote(if (page.nextOffset != null || window.offset > 0) "本页没有匹配的歌曲" else "没有匹配的歌曲")
                     }
                     else -> items(count = page.songs.size, key = { "song-$it" }) { index ->
                         val song = page.songs[index]
-                        Chip(song.name, { if (valid() && song.playable) onSong(song) },
-                            enabled = song.playable, colors = browseColors(song.matchesPlayback(playingUrl)),
+                        val active = queuePage.matchesPlayback(song, index, playingUrl, playingSlot)
+                        Chip(song.name, { if (valid() && song.playable) queuePage.select(index)?.let(onSong) },
+                            enabled = song.playable, colors = browseColors(active),
+                            modifier = if (active) Modifier.semantics { stateDescription = "正在播放" } else Modifier,
                             secondaryLabel = if (song.playable) song.artists.ifBlank { "Spotify" } else "暂不可播放")
                     }
                 }

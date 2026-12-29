@@ -13,6 +13,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WatchStartFeedbackTest {
+    @Test fun dispatchChecksTheLiveOwnerAndIsConsumedOnlyOnce() {
+        val delivery = StartDelivery()
+        var current = true
+        delivery.arm(11L) { current }
+        delivery.arm(12L) { true }
+        current = false
+        assertFalse(delivery.consume(11L))
+        current = true
+        assertFalse(delivery.consume(11L))
+        assertTrue(delivery.consume(12L))
+        assertFalse(delivery.consume(12L))
+    }
+
+    @Test fun cancelledOrTimedOutCommandCannotBeDeliveredLater() {
+        val delivery = StartDelivery()
+        delivery.arm(15L) { error("late delivery") }
+        delivery.discard(15L)
+        assertFalse(delivery.consume(15L))
+        assertFalse(delivery.consume(0L))
+    }
+
     private val attempt = WatchStartFeedback()
     private fun snapshot(phase: TrialPhase?, error: Int? = null) = StartSnapshot(attempt.attempt, phase, error)
     private fun reply(snapshot: StartSnapshot) = StartReply(SessionResult.RESULT_SUCCESS, snapshot)

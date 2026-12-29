@@ -1,0 +1,252 @@
+package com.weifurry.spotfurry.playback
+
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.presentation.model.RepeatMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+internal data class WatchQueueView(
+    val session: Long,
+    val source: String,
+    val current: WatchQueueItem,
+    val upcoming: List<WatchQueueItem>,
+    val shuffle: Boolean,
+    val repeat: RepeatMode,
+    val canPrevious: Boolean,
+    val canNext: Boolean,
+    val busy: Boolean,
+    val message: String? = null,
+    val sourceKey: String = ""
+)
+
+/** Only application-scoped ports. Never retain a chooser, Activity, or a MediaController here. */
+internal class QueuePorts(
+    val router: SpotifyTrackRouter,
+    val account: Long,
+    val valid: () -> Boolean,
+    val load: QueuePageLoader,
+    val metadata: (SpotifyLibrarySong) -> Unit
+)
+
+/** Main-looper single writer. The service owns terminal events; closing a screen isn't one. */
+internal class WatchQueueController(private val hub: PlaybackCoordinator, private val scope: CoroutineScope) {
+    private class Session(
+        val id: Long, val ports: QueuePorts, val pages: QueuePages, var order: WatchQueueOrder,
+        var repeat: RepeatMode, var phase: WatchPhase
+    ) {
+        var upcoming: List<WatchQueueOrder> = emptyList()
+        var interrupted = 0L
+        var ending = false
+        var lookup: Job? = null
+    }
+
+    private val state = MutableStateFlow<WatchQueueView?>(null)
+    val view = state.asStateFlow()
+    private var session: Session? = null
+    private var preview: Job? = null
+    private var switching = false
+
+    fun owns(id: Long) = session?.let { it.id == id && it.ports.valid() } == true
+    fun ending(id: Long) = session?.let { it.id == id && it.ending } == true
+    fun canReplace(id: Long) = switching && owns(id)
+
+    /** Called synchronously by the publisher, not by a potentially conflated Flow collector. */
+    fun published(active: ActivePlayback?) {
+        val old = session ?: return
+        if (active?.id != old.id || active.source != WatchSource.PLAYPLAY ||
+            active.track.catalogTrackId != old.order.item.song.id || !old.ports.valid()) {
+            preview?.cancel()
+            preview = null
+            state.value = null
+            session = null
+            old.lookup?.cancel()
+            return
+        }
+        // A pause/focus loss during lookup invalidates dispatch, even if followed by resume.
+        if (active.track.phase == WatchPhase.PAUSED && old.phase != WatchPhase.PAUSED) {
+            old.interrupted++
+            old.lookup?.cancel()
+        }
+        old.phase = active.track.phase
+    }
+
+    fun accountChanged() = published(hub.active.value)
+
+    /** The first request stays fenced by the chooser until dispatch. Once sent, keep observing
+     * the real receipt even if the watch sleeps and the Activity disappears. */
+    suspend fun play(selection: SpotifySelection, ports: QueuePorts, current: () -> Boolean): WatchStartResult {
+        val caller = currentCoroutineContext()
+        caller.ensureActive()
+        val old = session
+        if (switching || hub.active.value?.id != old?.id || (old != null && selection.queue == null)) {
+            return WatchStartResult.Busy
+        }
+        if (!ports.valid() || ports.account != selection.account || !current()) return WatchStartResult.Changed
+        val seed = selection.queue ?: WatchQueuePage.single(selection.song).select(0) ?: return WatchStartResult.Rejected
+        if (seed.song != selection.song) return WatchStartResult.Rejected
+        val pages = QueuePages(seed.page, ports.load)
+        val change = old?.interrupted
+        val idle = hub.remoteEpoch
+        begin()
+        return scope.async {
+            try {
+                start(old, ports, pages, WatchQueueOrder.start(seed), RepeatMode.Off) {
+                    caller.isActive && current() && old?.interrupted == change && idle == hub.remoteEpoch
+                }
+            } finally { finish(old) }
+        }.await()
+    }
+
+    fun toggleShuffle(id: Long) = edit(id) { it.order = it.order.toggleShuffle() }
+    fun cycleRepeat(id: Long) = edit(id) {
+        it.repeat = when (it.repeat) {
+            RepeatMode.Off -> RepeatMode.Queue
+            RepeatMode.Queue -> RepeatMode.Track
+            RepeatMode.Track -> RepeatMode.Off
+        }
+    }
+
+    private fun edit(id: Long, action: (Session) -> Unit) {
+        val old = session ?: return
+        if (switching || !owns(id)) return
+        action(old)
+        refresh(old)
+    }
+
+    fun next(id: Long) = move(id, forward = true)
+    fun previous(id: Long) = move(id, forward = false)
+    fun select(id: Long, slot: Int) = move(id, forward = true, slot = slot)
+
+    /** Only a confirmed PLAYING -> media ended signal may enter here. Never infer it from null. */
+    fun naturalEnd(id: Long): Boolean {
+        val old = session ?: return false
+        if (!owns(id) || old.ending || old.phase != WatchPhase.PLAYING) return false
+        if (!switching && state.value?.canNext == false && old.repeat == RepeatMode.Off) return false
+        old.ending = true
+        // An explicit replacement already in progress wins over automatic advancement.
+        if (!switching) move(id, forward = true, natural = true)
+        return true
+    }
+
+    private fun move(id: Long, forward: Boolean, slot: Int? = null, natural: Boolean = false) {
+        val old = session ?: return
+        if (switching || !owns(id)) return
+        val chosen = if (slot == null) null else old.upcoming.firstOrNull { it.item.slot == slot } ?: return
+        val change = old.interrupted
+        fun valid() = session === old && old.interrupted == change && old.ports.valid()
+        begin()
+        scope.launch {
+            try {
+                if (!valid()) return@launch
+                val target = chosen ?: withTimeout(15_000L) {
+                    // Only cancel page I/O. Releasing the prior owner during a real switch
+                    // must not cancel observation of the replacement's start receipt.
+                    old.lookup = currentCoroutineContext()[Job]
+                    try {
+                        old.order.step(forward, old.repeat, natural) { old.pages.get(it, ::valid) }
+                    } finally { old.lookup = null }
+                } ?: run {
+                    if (valid() && !old.ending) notice(if (forward) "没有下一首" else "没有上一首")
+                    return@launch
+                }
+                val result = start(old, old.ports, old.pages, target, old.repeat, ::valid)
+                if (valid() && result != WatchStartResult.Changed) notice(result.label)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (valid()) notice("读取队列失败，请重试")
+            } finally { finish(old) }
+        }
+    }
+
+    private fun begin() {
+        switching = true
+        preview?.cancel()
+        state.value = state.value?.copy(busy = true, message = null)
+    }
+
+    private fun notice(message: String) { state.value = state.value?.copy(message = message) }
+
+    private fun finish(old: Session?) {
+        switching = false
+        if (old != null && old.ending && hub.active.value?.id == old.id) hub.stop(old.id)
+        if (old != null && session === old) {
+            val message = state.value?.message
+            refresh(old, message)
+        }
+    }
+
+    private suspend fun start(
+        old: Session?, ports: QueuePorts, pages: QueuePages, target: WatchQueueOrder,
+        repeat: RepeatMode, current: () -> Boolean
+    ): WatchStartResult {
+        fun valid() = session === old && ports.valid() && current()
+        if (!valid()) return WatchStartResult.Changed
+        val song = target.item.song
+        val expectedId = hub.nextSessionId
+        ports.metadata(song)
+        val result = ports.router.requestOnWatch(SpotifySelection(song, ports.account, target.seed), old?.id, ::valid)
+        if (!ports.valid()) return WatchStartResult.Changed
+        if (result != WatchStartResult.Playing && result != WatchStartResult.Paused) return result
+        val live = hub.active.value
+        if (live?.source != WatchSource.PLAYPLAY || live.id != expectedId || live.track.catalogTrackId != song.id ||
+            live.track.phase == WatchPhase.WAITING) return WatchStartResult.Stopped
+        val confirmed = Session(live.id, ports, pages, target, repeat, live.track.phase)
+        session = confirmed
+        refresh(confirmed)
+        return if (live.track.phase == WatchPhase.PLAYING) WatchStartResult.Playing else WatchStartResult.Paused
+    }
+
+    /** Small rolling look-ahead. At most two uncached metadata reads per refresh; no audio
+     * prefetch. If the preview can't cross an unavailable page, Next still retries on demand. */
+    private fun refresh(current: Session, message: String? = null) {
+        preview?.cancel()
+        val order = current.order
+        val repeat = current.repeat
+        current.upcoming = emptyList()
+        val initial = WatchQueueView(current.id, order.page.feed.label, order.item, emptyList(),
+            order.shuffle, repeat, canPrevious = true, canNext = true, busy = false,
+            message = message, sourceKey = order.page.sourceKey)
+        state.value = initial
+        preview = scope.launch {
+            fun valid() = isActive && current === session && current.ports.valid()
+            var previousUnknown = false
+            val previous = order.step(false, repeat) { offset ->
+                current.pages.cached(offset).also { if (it == null) previousUnknown = true }
+            }
+            var more = false
+            val rows = mutableListOf<WatchQueueOrder>()
+            var cursor = order
+            var budget = 2
+            var problem: String? = null
+            try {
+                while (rows.size < 10 && valid()) {
+                    val next = cursor.step(true, repeat) { offset ->
+                        current.pages.cached(offset) ?: if (budget-- > 0) current.pages.get(offset, ::valid)
+                        else { more = true; null }
+                    } ?: break
+                    if (next.item.slot == order.item.slot) break
+                    if (rows.any { it.item.slot == next.item.slot }) break
+                    rows.add(next)
+                    cursor = next
+                }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                more = true
+                problem = "后续列表加载失败，点下一首重试"
+            }
+            if (!valid()) return@launch
+            current.upcoming = rows.toList()
+            state.value = initial.copy(upcoming = rows.map { it.item },
+                canPrevious = previousUnknown || previous?.item?.slot?.let { it != order.item.slot } == true,
+                canNext = rows.isNotEmpty() || more, message = message ?: problem)
+        }
+    }
+}

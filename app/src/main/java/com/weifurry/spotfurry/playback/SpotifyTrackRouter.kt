@@ -7,7 +7,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** A Spotify catalog selection is not a media URL. Bind each tap to the account that saw it. */
-internal class SpotifySelection(val song: SpotifyLibrarySong, val account: Long)
+internal class SpotifySelection(
+    val song: SpotifyLibrarySong, val account: Long, val queue: WatchQueueSeed? = null
+)
 
 /** Only an approved on-device SDK may implement this port. Both operations are main-thread,
  * non-blocking. The SDK owns account binding, playback authorization and media controls.
@@ -40,19 +42,23 @@ internal class SpotifyTrackRouter(
         player?.requiresWebSession != false && access() == Access.SIGN_IN -> SpotifyWatchAccess.SIGNED_OUT
         !selection.song.playable -> SpotifyWatchAccess.UNAVAILABLE
         player == null -> SpotifyWatchAccess.NO_PROVIDER
-        watch.active.value != null -> SpotifyWatchAccess.BUSY
+        watch.active.value?.let { selection.queue == null || !watch.queue.owns(it.id) } == true -> SpotifyWatchAccess.BUSY
         player.canStart(selection.song.id, selection.account) -> SpotifyWatchAccess.READY
         else -> SpotifyWatchAccess.NOT_AUTHORIZED
     }
 
     private var startingOnWatch = false
 
-    suspend fun requestOnWatch(selection: SpotifySelection, current: () -> Boolean): WatchStartResult {
+    suspend fun requestOnWatch(
+        selection: SpotifySelection, replacing: Long? = null, current: () -> Boolean
+    ): WatchStartResult {
         currentCoroutineContext().ensureActive()
         val sdk = player ?: return WatchStartResult.Rejected
-        val epoch = watch.remoteEpoch ?: return WatchStartResult.Busy
-        if (startingOnWatch) return WatchStartResult.Busy
-        fun valid() = current() && epoch == watch.remoteEpoch && selection.account == generation()
+        val epoch = watch.remoteEpoch
+        if (startingOnWatch || (epoch == null && replacing == null)) return WatchStartResult.Busy
+        fun sameOwner() = if (replacing == null) epoch == watch.remoteEpoch
+            else watch.active.value?.id == replacing && watch.queue.canReplace(replacing)
+        fun valid() = current() && sameOwner() && selection.account == generation()
         if (!valid()) return WatchStartResult.Changed
         startingOnWatch = true
         try {

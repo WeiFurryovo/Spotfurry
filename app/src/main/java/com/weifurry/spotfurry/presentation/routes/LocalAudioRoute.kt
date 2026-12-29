@@ -10,6 +10,7 @@ import com.weifurry.spotfurry.audio.LocalDocument
 import com.weifurry.spotfurry.widevine.WidevineInput
 import com.weifurry.spotfurry.stream.OnlineInput
 import com.weifurry.spotfurry.stream.StreamStage
+import com.weifurry.spotfurry.playback.WatchQueueView
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.watchPlayback
 import androidx.compose.material.icons.filled.Pause
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +56,7 @@ import com.weifurry.spotfurry.audio.formatTrialProgress
 import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
 import com.weifurry.spotfurry.presentation.components.MenuTile
+import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.components.LocalVolumePanel
 import com.weifurry.spotfurry.presentation.components.PlayerAction
 import com.weifurry.spotfurry.presentation.components.PlayerMenu
@@ -73,7 +76,10 @@ internal fun LocalAudioRoute(
     document: LocalDocument? = null,
     widevine: WidevineInput? = null,
     online: OnlineInput? = null,
-    onReselect: (() -> Unit)? = null
+    onReselect: (() -> Unit)? = null,
+    watchQueue: WatchQueueView? = null,
+    onPreviousLocal: () -> Unit = {},
+    onNextLocal: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -142,6 +148,9 @@ internal fun LocalAudioRoute(
         val args = if (network != null) Bundle().apply {
             putString(LocalAudioService.EXTRA_MANIFEST, network.manifest.toString())
             network.license?.let { putString(LocalAudioService.EXTRA_LICENSE_SERVER, it.toString()) }
+        } else if (fromHome && activeDocument?.source == WatchSource.PLAYPLAY) Bundle().apply {
+            // A command from an old controller must not pause or stop the next song.
+            putLong(LocalAudioService.EXTRA_WATCH_OWNER, activeDocument.id)
         } else if (open == null) Bundle.EMPTY else Bundle().apply {
             putString(LocalAudioService.EXTRA_DOCUMENT, open.location)
             putString(LocalAudioService.EXTRA_TITLE, open.title)
@@ -353,9 +362,15 @@ internal fun LocalAudioRoute(
     val history = PlayerAction(Icons.Filled.History, "播放记录") { showReport = true }
     val menu = PlayerAction(Icons.Filled.MoreHoriz, "歌曲操作") { showMore = true }
     val queue = onOpenQueue?.let { PlayerAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", click = it) }
+    val localQueue = watchQueue?.takeIf {
+        fromHome && activeDocument?.source == WatchSource.PLAYPLAY && activeDocument.id == it.session
+    }
+    val canSwitch = interactive && !commandInFlight && localQueue?.busy == false
+    val queueNotice = localQueue?.queueNotice
     PlayerSurface(
         title = title,
         subtitle = when {
+            queueNotice != null -> queueNotice
             streamMode -> "${online?.format?.name ?: stream?.format?.name ?: "在线"} · $detail"
             drmMode -> "Widevine · $detail"
             activeDocument?.source == WatchSource.PLAYPLAY && snapshot.phase in listOf(TrialPhase.PLAYING, TrialPhase.PAUSED) ->
@@ -365,15 +380,21 @@ internal fun LocalAudioRoute(
         },
         header = menu,
         watchOutput = true,
-        previous = PlayerAction(Icons.Filled.Stop, "停止播放", ready && snapshot.active && primary != TrialCommand.STOP) {
+        trackControls = localQueue != null,
+        previous = if (localQueue != null) {
+            PlayerAction(Icons.Filled.SkipPrevious, "上一首", canSwitch && localQueue.canPrevious, click = onPreviousLocal)
+        } else PlayerAction(Icons.Filled.Stop, "停止播放", ready && snapshot.active && primary != TrialCommand.STOP) {
             sendTrialCommand(TrialCommand.STOP)
         },
         primary = if (connectionError != null) {
             PlayerAction(Icons.Filled.Refresh, "重新连接服务") { reconnectTick++ }
+        } else if (localQueue != null && primary == TrialCommand.STOP) {
+            PlayerAction(Icons.Filled.Stop, "取消加载", interactive) { watchPlayback.stop(localQueue.session) }
         } else {
             PlayerAction(primaryIcon(primary), primaryLabel(primary, title), ready) { sendTrialCommand(primary) }
         },
         next = when {
+            localQueue != null -> PlayerAction(Icons.Filled.SkipNext, "下一首", canSwitch && localQueue.canNext, click = onNextLocal)
             streamMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "在线播放状态") { showMore = true }
             streamMode && !fromHome -> PlayerAction(Icons.Filled.LibraryMusic, "重新选择来源", onReselect != null && !commandInFlight) { onReselect?.invoke() }
             drmMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "许可状态") { showMore = true }
@@ -421,6 +442,13 @@ internal fun LocalAudioRoute(
                     queue.click()
                 }, transformationSpec = spec)
             }
+            if (localQueue != null) item(key = "stop") {
+                // Stop the owning session even while switching, without waiting for controller extras.
+                MenuTile(title = "停止播放", icon = Icons.Filled.Stop, tone = TileTone.DANGER, onClick = {
+                    showMore = false
+                    watchPlayback.stop(localQueue.session)
+                }, transformationSpec = spec)
+            }
             if (onBrowse != null) {
                 item(key = "browse") {
                     MenuTile(title = "浏览音乐", icon = Icons.Filled.Home, onClick = {
@@ -440,6 +468,7 @@ internal fun LocalAudioRoute(
         item(key = "status") {
             val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
                 connectionError != null -> "本机媒体服务未连接，请重试"
+                queueNotice != null -> queueNotice
                 activeDocument?.source == WatchSource.PLAYPLAY -> "${activeDocument.track.artist} · $detail"
                 streamMode && snapshot.phase != TrialPhase.IDLE -> stream?.summary ?: detail
                 streamMode -> "${online?.label.orEmpty()} · 点播放后联网"
@@ -462,7 +491,8 @@ internal fun LocalAudioRoute(
                 } })
         }
         item(key = "note") {
-            if (activeDocument?.source == WatchSource.PLAYPLAY) InfoBanner("这只手表", "仅控制当前本机曲目，不会切换到遥控设备。")
+            if (localQueue != null) InfoBanner("这只手表", "仅控制本机队列，不会切换到遥控设备。")
+            else if (activeDocument?.source == WatchSource.PLAYPLAY) InfoBanner("这只手表", "仅控制当前本机曲目，不会切换到遥控设备。")
             else if (streamMode) InfoBanner("本机网络播放", "音频推进取自播放器输出。静音和耳机音量仍会影响实际听感。")
             else if (drmMode) InfoBanner("加密文件测试", "由系统 Widevine 处理许可。本次测试与 Spotify 音乐库无关。")
             else if (fileMode) InfoBanner("本地文件", "单曲播放。停止后可重新选择文件，退出后不保存文件路径。")

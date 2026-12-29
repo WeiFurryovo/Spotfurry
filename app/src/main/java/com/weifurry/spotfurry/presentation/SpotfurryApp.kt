@@ -26,6 +26,13 @@ import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playback.AuthorizedSpotifyPlayer
 import com.weifurry.spotfurry.playback.SpotifySelection
 import com.weifurry.spotfurry.playback.SpotifyTrackRouter
+import com.weifurry.spotfurry.playback.QueueFeed
+import com.weifurry.spotfurry.playback.QueuePageLoader
+import com.weifurry.spotfurry.playback.QueuePorts
+import com.weifurry.spotfurry.playback.WatchQueuePage
+import com.weifurry.spotfurry.playback.collectionSeed
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
+import com.weifurry.spotfurry.presentation.routes.matchLikedSongs
 import com.weifurry.spotfurry.playback.playbackPlan
 import com.weifurry.spotfurry.presentation.components.clearSpotifyCovers
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
@@ -109,7 +116,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-private class WatchSelection(val session: Long, val libraryRevision: Long, val request: SpotifySelection)
+/** Use exactly the same metadata sources as the picker. No UI or account data in saved state. */
+private fun queueLoader(
+    session: SpotifySession, library: SpotifyLibraryClient, api: SpotifyPlaybackClient
+): QueuePageLoader = { feed, offset, current ->
+    check(current())
+    when (feed) {
+        is QueueFeed.Library -> {
+            val query = SpotifyLibraryQuery(feed.source, offset)
+            WatchQueuePage.library(query, library.load(session, query).getOrThrow())
+        }
+        is QueueFeed.Search -> {
+            val results = if (feed.liked) {
+                library.load(session, SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, offset))
+                    .getOrThrow().matchLikedSongs(feed.term)
+            } else {
+                session.authorized(requiredScope = "") { token ->
+                    if (current()) api.searchTracks(token, feed.term, offset)
+                    else Result.failure(SpotifySessionException("CHANGED"))
+                }.getOrThrow()
+            }
+            WatchQueuePage.search(feed.term, feed.liked, offset, results)
+        }
+        is QueueFeed.Single -> error("Single item has no other pages")
+    }
+}
 
 @Composable
 internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
@@ -119,7 +150,9 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val playPlayClient = remember(playPlayStore) { PlayPlayDesktopClient(playPlayStore) }
     val playPlayLibrary = remember(playPlayClient) { PlayPlayLibraryClient(playPlayClient) }
     val playPlayPlayer = remember(context, playPlayStore) { PlayPlayWatchPlayer(context, playPlayStore) }
-    LaunchedEffect(playPlayStore) { PlayPlayStateBus.sync(playPlayStore) }
+    LaunchedEffect(playPlayStore) {
+        if (PlayPlayStateBus.flow.value.revision == 0L) PlayPlayStateBus.sync(playPlayStore)
+    }
     val effectivePlayer = authorizedPlayer ?: playPlayPlayer
     val libraryClient = remember(playPlayLibrary) { SpotifyLibraryClient(playPlayLibrary) }
     val trackRouter = remember(spotifySession, effectivePlayer) {
@@ -160,12 +193,14 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     var searchShelf by rememberSaveable { mutableStateOf(false) }
     var shelf by remember(spotifySession) { mutableStateOf<Pair<Long, SpotifyLibrarySource>?>(null) }
     val localAccount by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
-    var watchSelection by remember(spotifySession) { mutableStateOf<WatchSelection?>(null) }
+    val localQueue = watchPlayback.queue
+    val queueView by localQueue.view.collectAsStateWithLifecycle()
+    val loadQueuePage = remember(spotifySession, libraryClient, spotifyPlaybackClient) {
+        queueLoader(spotifySession, libraryClient, spotifyPlaybackClient)
+    }
     LaunchedEffect(account, localAccount.revision) {
         if (shelf?.first != account) shelf = null
-        if (watchSelection?.request?.account != account || watchSelection?.libraryRevision != localAccount.revision) {
-            watchSelection = null
-        }
+        localQueue.accountChanged()
         if (appState.isSpotifyPlayback && !appState.isSpotifyNotice && !appState.remoteSnapshotFor(account)) {
             if (spotifySession.hasSession()) appState.openSpotifyRemote()
             else appState.disconnectSpotify("Spotify 已退出")
@@ -181,12 +216,12 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     }
 
     // Keep the catalog selection in memory only. Never identify a song by its title.
-    fun watchSong() = watchSelection?.takeIf {
-        it.session == live?.id && it.request.account == account && it.libraryRevision == localAccount.revision
-    }?.request?.song?.takeIf { song ->
+    fun watchQueue() = queueView?.takeIf { view ->
         val active = live
-        active?.source == WatchSource.PLAYPLAY && active.track.catalogTrackId == song.id
+        active?.source == WatchSource.PLAYPLAY && active.id == view.session &&
+            active.track.catalogTrackId == view.current.song.id && localQueue.owns(view.session)
     }
+    fun watchSong() = watchQueue()?.current?.song
 
     fun inform(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -301,27 +336,16 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     suspend fun playOnWatch(selection: SpotifySelection, stillSelected: () -> Boolean): WatchStartResult {
         if (commands.isBusy(appState.spotifyGeneration)) return WatchStartResult.Busy
         val revision = PlayPlayStateBus.flow.value.revision
-        playPlayPlayer.rememberMetadata(
-            selection.song.id,
-            selection.song.name,
-            selection.song.artists.ifBlank { "Spotify" }
-        )
-        val result = trackRouter.requestOnWatch(selection) {
+        val generation = selection.account
+        val ports = QueuePorts(trackRouter, generation, valid = {
+            generation == spotifySession.accountGeneration() && revision == PlayPlayStateBus.flow.value.revision
+        }, load = loadQueuePage, metadata = { song ->
+            playPlayPlayer.rememberMetadata(song.id, song.name, song.artists.ifBlank { "Spotify" })
+        })
+        return localQueue.play(selection, ports) {
             interactive && stillSelected() && backStack.lastOrNull() == SpotifyLibraryScreen &&
-                revision == PlayPlayStateBus.flow.value.revision && !commands.isBusy(appState.spotifyGeneration)
+                !commands.isBusy(appState.spotifyGeneration)
         }
-        if (selection.account != spotifySession.accountGeneration() || revision != PlayPlayStateBus.flow.value.revision) {
-            return WatchStartResult.Changed
-        }
-        // Never attach artwork or a highlight to a queued command or to a replacement session.
-        if (result == WatchStartResult.Playing || result == WatchStartResult.Paused) {
-            val active = watchPlayback.active.value
-            if (active?.source != WatchSource.PLAYPLAY || active.track.catalogTrackId != selection.song.id) {
-                return WatchStartResult.Stopped
-            }
-            watchSelection = WatchSelection(active.id, revision, selection)
-        }
-        return result
     }
 
     suspend fun playFromLibrary(selection: SpotifySelection, target: RemoteDevice, stillSelected: () -> Boolean): Boolean {
@@ -407,6 +431,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         val session = live
                         if (session != null) {
                             val song = watchSong()
+                            val queue = watchQueue()
                             // An independent watch credential is not consent to edit another
                             // account's Web API library. Local playback is deliberately read-only.
                             LocalAudioRoute(
@@ -416,7 +441,10 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 onBrowse = ::browse,
                                 onOpenQueue = { navigateTo(QueueScreen) },
                                 coverUrl = song?.coverUrl,
-                                trackUrl = song?.webUrl
+                                trackUrl = song?.webUrl,
+                                watchQueue = queue,
+                                onPreviousLocal = { if (active) queue?.let { localQueue.previous(it.session) } },
+                                onNextLocal = { if (active) queue?.let { localQueue.next(it.session) } }
                             )
                         } else {
                             val snapshotAccount = account
@@ -543,11 +571,20 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 spotifySession, spotifyPlaybackClient, appState,
                                 active = active == null && interactive && backStack.lastOrNull() == QueueScreen
                             )
+                            val queue = watchQueue()
+                            fun control(local: (Long) -> Unit, other: () -> Unit) {
+                                if (interactive && backStack.lastOrNull() == QueueScreen) {
+                                    if (queue != null) local(queue.session)
+                                    else if (active == null && watchPlayback.active.value == null) other()
+                                }
+                            }
                             QueueRoute(
                                 state = appState,
-                                onSkipNext = ::skipNext,
-                                onToggleShuffle = ::toggleShuffle,
-                                onCycleRepeat = ::cycleRepeat,
+                                watchQueue = queue,
+                                onSelectLocal = { slot -> control({ localQueue.select(it, slot) }, {}) },
+                                onSkipNext = { control(localQueue::next, ::skipNext) },
+                                onToggleShuffle = { control(localQueue::toggleShuffle, ::toggleShuffle) },
+                                onCycleRepeat = { control(localQueue::cycleRepeat, ::cycleRepeat) },
                                 upcoming = upcoming.rows, queueMessage = upcoming.message,
                                 localTitle = active?.track?.title, localArtist = active?.track?.artist,
                                 localCover = watchSong()?.coverUrl,
@@ -572,6 +609,15 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         entry<SpotifyLibraryScreen> {
                             SpotifyLibraryRoute(
                                 searchMode = searchShelf,
+                                playingSlot = watchQueue()?.let { it.sourceKey to it.current.slot },
+                                resolveCollection = { page, shuffle, current ->
+                                    val web = spotifySession.accountGeneration()
+                                    val revision = PlayPlayStateBus.flow.value.revision
+                                    collectionSeed(page, shuffle, loadQueuePage, valid = {
+                                        current() && web == spotifySession.accountGeneration() &&
+                                            revision == PlayPlayStateBus.flow.value.revision
+                                    })
+                                },
                                 initialSource = shelf?.takeIf { it.first == account }?.second
                                     ?: when {
                                         albumShelf -> SpotifyLibrarySource.SavedAlbums

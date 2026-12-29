@@ -28,10 +28,17 @@ internal data class WatchTrack(
 
 internal data class ActivePlayback(val id: Long, val source: WatchSource, val track: WatchTrack)
 
-internal class PlaybackCoordinator {
+internal class PlaybackCoordinator(
+    queueScope: kotlinx.coroutines.CoroutineScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main
+    )
+) {
+    val queue = WatchQueueController(this, queueScope)
     private val state = MutableStateFlow<ActivePlayback?>(null)
     val active = state.asStateFlow()
     private var serial = 0L
+    // One START can only claim the very next publication, even on a repeated catalog ID.
+    internal val nextSessionId: Long get() = serial + 1L
     private var owner: Publisher? = null
     // A watch session can begin and end before a network request finishes.
     val remoteEpoch: Long? get() = if (owner == null) serial else null
@@ -45,6 +52,7 @@ internal class PlaybackCoordinator {
         private var closed = false
         private var running = false
         private var session = 0L
+        val liveId: Long? get() = session.takeIf { !closed && running && owner === this }
 
         fun update(track: WatchTrack?) {
             if (closed) return
@@ -53,6 +61,7 @@ internal class PlaybackCoordinator {
                 if (owner === this) {
                     owner = null
                     state.value = null
+                    queue.published(null)
                 }
                 return
             }
@@ -68,6 +77,7 @@ internal class PlaybackCoordinator {
             val duration = track.durationMs.coerceAtLeast(0L)
             val position = track.positionMs.coerceAtLeast(0L).let { if (duration == 0L) it else minOf(duration, it) }
             state.value = ActivePlayback(session, source, track.copy(durationMs = duration, positionMs = position))
+            queue.published(state.value)
         }
 
         fun close() {

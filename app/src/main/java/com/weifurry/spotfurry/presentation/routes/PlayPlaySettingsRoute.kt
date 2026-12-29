@@ -97,7 +97,10 @@ internal fun PlayPlaySettingsRoute(
     val client = remember(store) { PlayPlayDesktopClient(store) }
     val config = remember(context) { SpotifyPairingConfig.fromResources(context) }
     val snapshot by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
-    LaunchedEffect(store) { PlayPlayStateBus.sync(store) }
+    LaunchedEffect(store) {
+        // Reopening settings is not a new login. Store changes already publish their revision.
+        if (PlayPlayStateBus.flow.value.revision == 0L) PlayPlayStateBus.sync(store)
+    }
 
     var subView by remember { mutableStateOf(PlayPlaySubView.SETTINGS) }
 

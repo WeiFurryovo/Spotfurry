@@ -87,8 +87,10 @@ import com.weifurry.spotfurry.playback.RemoteDevice
 import com.weifurry.spotfurry.playback.SpotifySelection
 import com.weifurry.spotfurry.playback.SpotifyTrackRouter
 import com.weifurry.spotfurry.playback.SpotifyWatchAccess
-import com.weifurry.spotfurry.playback.WatchStartResult
 import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playback.WatchQueuePage
+import com.weifurry.spotfurry.playback.WatchQueueSeed
+import com.weifurry.spotfurry.playback.WatchStartResult
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playback.readiness
@@ -99,10 +101,13 @@ import com.weifurry.spotfurry.presentation.components.artworkAccent
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import com.weifurry.spotfurry.widevine.SpotifyTrackCheck
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -127,9 +132,60 @@ internal class ConnectLookup {
     }
 }
 
+// One explicit header tap per request. Returning to an identical list is not consent
+// to reopen the chooser for a previous tap, even if its resolver ignores cancellation.
+internal class CollectionPicker {
+    class Request(val shuffle: Boolean)
+    class Failure(val shuffle: Boolean, val message: String)
+
+    var pending by mutableStateOf<Request?>(null)
+        private set
+    var failure by mutableStateOf<Failure?>(null)
+        private set
+
+    fun start(shuffle: Boolean) {
+        if (pending != null) return
+        failure = null
+        pending = Request(shuffle)
+    }
+
+    fun cancel() {
+        pending = null
+        failure = null
+    }
+
+    suspend fun load(
+        request: Request,
+        page: WatchQueuePage,
+        current: () -> Boolean,
+        resolve: suspend (WatchQueuePage, Boolean, () -> Boolean) -> WatchQueueSeed?
+    ): WatchQueueSeed? {
+        val context = currentCoroutineContext()
+        fun valid() = context.isActive && pending === request && current()
+        try {
+            if (!valid()) return null
+            val seed = resolve(page, request.shuffle, ::valid)
+            context.ensureActive()
+            if (!valid()) return null
+            if (seed == null) failure = Failure(request.shuffle, "未找到可播放的歌曲")
+            return seed
+        } catch (e: Exception) {
+            context.ensureActive()
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            if (valid()) failure = Failure(request.shuffle, "读取歌曲列表失败")
+            return null
+        } finally {
+            if (pending === request) pending = null
+        }
+    }
+}
+
 // Each opening gets a new identity, even when the user reselects the same row.
-private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
-    val request = SpotifySelection(song, account)
+private class SongSelection(seed: WatchQueueSeed, account: Long) {
+    val song = seed.song
+    val request = SpotifySelection(song, account, seed)
+    val remoteRequest = SpotifySelection(song, account) // Connect only receives this song.
+    val order = if (seed.shuffle) "随机播放" else "顺序播放"
     var sending by mutableStateOf(false)
     var startingWatch by mutableStateOf(false)
     var watchResult by mutableStateOf<WatchStartResult?>(null)
@@ -173,11 +229,19 @@ internal fun libraryBackTarget(
 internal fun SpotifyLibrarySong.matchesPlayback(playingUrl: String?): Boolean =
     !playingUrl.isNullOrBlank() && webUrl == playingUrl
 
+// In the originating queue, a URL alone cannot distinguish repeated entries.
+internal fun WatchQueuePage.matchesPlayback(
+    song: SpotifyLibrarySong, index: Int, playingUrl: String?, playingSlot: Pair<String, Int>?
+): Boolean = song.matchesPlayback(playingUrl) &&
+    (playingSlot == null || playingSlot.first != sourceKey || matches(playingSlot.first, playingSlot.second, index))
+
 @Composable
 internal fun SpotifyLibraryRoute(
     initialSource: SpotifyLibrarySource,
     searchMode: Boolean,
     playingUrl: String?,
+    playingSlot: Pair<String, Int>? = null,
+    resolveCollection: suspend (WatchQueuePage, Boolean, () -> Boolean) -> WatchQueueSeed?,
     session: SpotifySession,
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
@@ -338,32 +402,51 @@ internal fun SpotifyLibraryRoute(
                 window.returnedRequest = null
             }
         }
-        fun select(track: SpotifyLibrarySong) {
-            if (current()) {
+        fun select(seed: WatchQueueSeed) {
+            if (stillCurrent()) {
                 window.returnedRequest = null
-                selected = SongSelection(track, account)
+                selected = SongSelection(seed, account)
             }
         }
         if (search != null && searchRoot) {
             MusicSearchRoute(
                 state = search, column = rootScroll, session = session, library = client,
-                api = playbackClient, visible = visible, current = ::stillCurrent, playingUrl = playingUrl,
+                api = playbackClient, visible = visible, current = ::stillCurrent,
+                playingUrl = playingUrl, playingSlot = playingSlot,
                 onSong = ::select, onCollection = { show(SpotifyLibraryQuery(it)) },
                 onAccount = { leave(onAccount) }, onBack = ::back
             )
             return
         }
+        val page = firstAlbums?.page ?: window.page
+        val queuePage = remember(window, page) {
+            if (page == null || source.isLibraryIndex()) null else WatchQueuePage.library(window.query, page)
+        }
+        val picker = remember(window, playPlayLibraryKey, visible) { CollectionPicker() }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { picker.cancel() }
+        val pending = picker.pending
+        LaunchedEffect(picker, pending) {
+            if (pending != null && queuePage != null) {
+                picker.load(pending, queuePage, ::stillCurrent, resolveCollection)?.let(::select)
+            }
+        }
         CatalogRoute(
-            query = window.query, page = firstAlbums?.page ?: window.page,
+            query = window.query, page = page, queuePage = queuePage,
             error = firstAlbums?.error ?: window.error, refreshing = firstAlbums?.pending != null,
-            column = detailScroll ?: rootScroll, playingUrl = playingUrl, visible = visible,
+            column = detailScroll ?: rootScroll, playingUrl = playingUrl, playingSlot = playingSlot,
+            visible = visible, picker = picker,
+            onCollection = { shuffle -> if (queuePage != null && stillCurrent()) picker.start(shuffle) },
             show = { query ->
                 if (firstAlbums != null && query == window.query) {
                     if (stillCurrent()) {
                         if (firstAlbums.access == AlbumAccess.READ) firstAlbums.refresh() else leave(onAccount)
                     }
                 } else show(query)
-            }, select = ::select,
+            },
+            select = { seed ->
+                picker.cancel()
+                select(seed)
+            },
             onBack = ::back, onAccount = { leave(onAccount) },
             onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
             onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }
@@ -409,7 +492,7 @@ internal fun SpotifyLibraryRoute(
                     item(key = "spotify-watch") {
                         TextMediaDisplay(
                             title = if (localSession == null) "正在连接播放器" else "正在准备播放",
-                            subtitle = "手表本机 · 请稍候"
+                            subtitle = "手表本机 · ${selection.order}"
                         )
                     }
                     item(key = "back") {
@@ -429,8 +512,13 @@ internal fun SpotifyLibraryRoute(
                     if (localAccess == SpotifyWatchAccess.READY) {
                         item(key = "spotify-watch") {
                             Chip(
-                                label = if (watchResult == null) localAccess.label else "重试本机播放",
-                                secondaryLabel = "Spotify · 手表本机", icon = Icons.Filled.Watch.asPaintable(), colors = colors,
+                                label = when {
+                                    watchResult != null -> "重试本机播放"
+                                    live?.source == WatchSource.PLAYPLAY -> "在手表上换歌"
+                                    else -> localAccess.label
+                                },
+                                secondaryLabel = "Spotify · ${selection.order}",
+                                icon = Icons.Filled.Watch.asPaintable(), colors = colors,
                                 onClick = {
                                     if (!selection.pending && stillCurrent()) {
                                         selection.remote = null
@@ -458,16 +546,20 @@ internal fun SpotifyLibraryRoute(
                     if (selection.sending || status == Readiness.CHECKING) {
                         TextMediaDisplay(
                             title = if (selection.sending) "正在确认点播设备" else status.label,
-                            subtitle = "Spotify 遥控 · 手表不出声"
+                            subtitle = "单曲遥控 · 手表不出声"
                         )
                     } else if (status == Readiness.ON_DEMAND) {
                         Chip(
-                            label = status.label, secondaryLabel = status.hint,
+                            label = status.label, secondaryLabel = "仅点播此曲 · 点按检查",
                             icon = Icons.Filled.Cast.asPaintable(), colors = colors, onClick = ::requestDevices
                         )
+                    } else if (status == Readiness.BUSY) {
+                        ResponsiveListHeader {
+                            Text("遥控其他设备前请先停止本机播放", textAlign = TextAlign.Center)
+                        }
                     } else if (status == Readiness.READY && device != null && uri != null) {
                         Chip(
-                            label = "在${device.name}上点播", secondaryLabel = "Spotify 遥控 · 手表不出声",
+                            label = "在${device.name}上点播", secondaryLabel = "单曲遥控 · 手表不出声",
                             icon = Icons.Filled.Cast.asPaintable(), colors = colors,
                             onClick = {
                                 if (stillCurrent() && !selection.pending && selection.remote === lookup) {
@@ -475,7 +567,7 @@ internal fun SpotifyLibraryRoute(
                                     selection.watchResult = null
                                     detailScope.launch {
                                         try {
-                                            val accepted = onPlayRemote(selection.request, device) {
+                                            val accepted = onPlayRemote(selection.remoteRequest, device) {
                                                 stillCurrent() && selection.remote === lookup
                                             }
                                             currentCoroutineContext().ensureActive()
@@ -541,13 +633,17 @@ internal fun SpotifyLibraryRoute(
 private fun CatalogRoute(
     query: SpotifyLibraryQuery,
     page: SpotifyLibraryPage?,
+    queuePage: WatchQueuePage?,
     error: String?,
     refreshing: Boolean,
     column: ScalingLazyColumnState,
     playingUrl: String?,
+    playingSlot: Pair<String, Int>?,
     visible: Boolean,
+    picker: CollectionPicker,
+    onCollection: (Boolean) -> Unit,
     show: (SpotifyLibraryQuery) -> Unit,
-    select: (SpotifyLibrarySong) -> Unit,
+    select: (WatchQueueSeed) -> Unit,
     onBack: () -> Unit,
     onAccount: () -> Unit,
     onPlayerSettings: () -> Unit,
@@ -557,9 +653,13 @@ private fun CatalogRoute(
     val source = query.source
     val playlist = source as? SpotifyLibraryPlaylist
     val album = source as? SpotifyLibraryAlbum
-    val songs = page?.entries.orEmpty().filterIsInstance<SpotifyLibrarySong>()
-    val playable = songs.filter { it.playable }
-    val cover = rememberSpotifyArtwork(album?.coverUrl ?: playlist?.let { it.coverUrl ?: songs.firstOrNull()?.coverUrl })
+    val pending = picker.pending
+    val failure = picker.failure
+    // A page of removed or unavailable rows says nothing about the rest of the list.
+    val canChoose = visible && queuePage != null && pending == null
+    val cover = rememberSpotifyArtwork(album?.coverUrl ?: playlist?.let {
+        it.coverUrl ?: page?.entries?.firstNotNullOfOrNull { row -> row as? SpotifyLibrarySong }?.coverUrl
+    })
     val accent = remember(cover, source) {
         when {
             source.isLibraryIndex() -> Color.Black
@@ -612,8 +712,8 @@ private fun CatalogRoute(
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         PlayButton(
-                            onClick = { playable.firstOrNull()?.let(select) }, enabled = playable.isNotEmpty(),
-                            contentDescription = "选择本页首曲的播放设备", modifier = Modifier.size(48.dp),
+                            onClick = { onCollection(false) }, enabled = canChoose,
+                            contentDescription = "从列表开头顺序播放，选择播放设备", modifier = Modifier.size(48.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = SpotfurryColors.Emerald, contentColor = Color.Black
                             )
@@ -632,8 +732,8 @@ private fun CatalogRoute(
                 item(key = "actions") {
                     Row(Modifier.fillMaxWidth(.91f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MediaButton(
-                            { playable.randomOrNull()?.let(select) }, Icons.Filled.Shuffle, "随机选择本页一首歌",
-                            Modifier.weight(1f).height(48.dp), enabled = playable.isNotEmpty(), colors = options,
+                            { onCollection(true) }, Icons.Filled.Shuffle, "随机播放整个列表，选择播放设备",
+                            Modifier.weight(1f).height(48.dp), enabled = canChoose, colors = options,
                             iconSize = 26.dp, shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
                         )
                         MediaButton(
@@ -642,6 +742,13 @@ private fun CatalogRoute(
                             shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
                         )
                     }
+                }
+                if (pending != null) item(key = "selecting") {
+                    MessageMediaDisplay(message = if (pending.shuffle) "正在随机选歌…" else "正在查找首曲…")
+                } else if (failure != null) item(key = "retry-selection") {
+                    Chip(if (failure.shuffle) "重试随机播放" else "重试顺序播放", { onCollection(failure.shuffle) },
+                        secondaryLabel = failure.message, enabled = canChoose,
+                        icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
                 }
             }
             query.previous()?.let { previous ->
@@ -681,10 +788,12 @@ private fun CatalogRoute(
                                 )
                             }
                             is SpotifyLibrarySong -> {
-                                val active = entry.matchesPlayback(playingUrl)
+                                val active = queuePage?.matchesPlayback(entry, index, playingUrl, playingSlot) == true
                                 val artist = entry.artists.ifBlank { "Spotify" }
                                 Chip(
-                                    label = entry.name, onClick = { if (entry.playable) select(entry) }, enabled = entry.playable,
+                                    label = entry.name,
+                                    onClick = { if (entry.playable) queuePage?.select(index)?.let(select) },
+                                    enabled = entry.playable && queuePage != null,
                                     secondaryLabel = if (entry.playable) artist else "暂不可播放 · $artist",
                                     colors = if (active) playingColors else colors,
                                     modifier = if (active) Modifier.semantics { stateDescription = "正在播放" } else Modifier

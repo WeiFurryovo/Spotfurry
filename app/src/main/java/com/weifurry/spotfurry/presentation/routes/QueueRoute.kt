@@ -46,6 +46,7 @@ import com.google.android.horologist.media.ui.material3.components.controls.Seek
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
 import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.playback.WatchQueueView
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
@@ -63,10 +64,12 @@ internal fun QueueRoute(
     queueMessage: String?,
     localTitle: String?,
     localArtist: String?,
-    localCover: String?
+    localCover: String?,
+    watchQueue: WatchQueueView? = null,
+    onSelectLocal: (Int) -> Unit = {}
 ) {
-    val page = state.queuePresentation(upcoming, queueMessage, localTitle, localArtist, localCover)
-    val column = key(page.source) {
+    val page = state.queuePresentation(upcoming, queueMessage, localTitle, localArtist, localCover, watchQueue)
+    val column = key(page.source, watchQueue?.session) {
         rememberResponsiveColumnState(
             contentPadding = { PaddingValues(start = 3.dp, end = 3.dp, top = 6.dp, bottom = 52.dp) },
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -74,28 +77,36 @@ internal fun QueueRoute(
     }
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
-            item(key = "header") { DefaultEntityScreenHeader("队列") }
+            item(key = "header") { DefaultEntityScreenHeader(if (watchQueue != null) "本机队列" else "队列") }
             page.source?.let { source ->
-                item(key = "source") {
-                    Text(
-                        source, modifier = Modifier.fillMaxWidth(.78f), color = SpotfurryColors.TextSecondary,
-                        fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
+                item(key = "source") { QueueCaption(source) }
             }
             page.controls?.let { controls ->
                 item(key = "controls") {
                     QueueButtons(controls, onToggleShuffle, onCycleRepeat, onSkipNext)
                 }
             }
-            page.songs.forEachIndexed { index, song ->
-                item(key = "slot-$index") { QueueSongRow(song, onSelectTrack) }
+            // Keep switch feedback near the buttons even with a long list of upcoming tracks.
+            if (watchQueue != null && page.message != null) {
+                item(key = "status") { QueueCaption(page.message, maxLines = 2) }
             }
-            page.message?.let { message ->
-                item(key = "status") { MessageMediaDisplay(Modifier.padding(vertical = 12.dp), message) }
+            page.songs.forEachIndexed { index, song ->
+                val rowKey = song.localSlot?.let { "watch-$it" } ?: "slot-$index"
+                item(key = rowKey) { QueueSongRow(song, onSelectTrack, onSelectLocal) }
+            }
+            if (watchQueue == null && page.message != null) {
+                item(key = "status") { MessageMediaDisplay(Modifier.padding(vertical = 12.dp), page.message) }
             }
         }
     }
+}
+
+@Composable
+private fun QueueCaption(text: String, maxLines: Int = 1) {
+    Text(
+        text, modifier = Modifier.fillMaxWidth(.78f), color = SpotfurryColors.TextSecondary,
+        fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = maxLines, overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable
@@ -137,18 +148,21 @@ private fun queueButtonColors(active: Boolean): IconButtonColors {
 }
 
 @Composable
-private fun QueueSongRow(song: QueueSong, onSelectTrack: (Track) -> Unit) {
+private fun QueueSongRow(song: QueueSong, onSelectTrack: (Track) -> Unit, onSelectLocal: (Int) -> Unit) {
     val title = song.title.ifBlank { "未知曲目" }
     val artist = song.artist?.takeIf { it.isNotBlank() }
     val color = if (song.current) SpotfurryColors.Emerald else Color.White
+    val selectable = song.demo != null || song.selectableSlot != null
     // Keep read-only songs legible and expose them as text, not a disabled play action.
-    val row = if (song.demo == null) Modifier.clearAndSetSemantics {
+    val row = if (!selectable) Modifier.clearAndSetSemantics {
         contentDescription = listOfNotNull(title, artist).joinToString("，")
         if (song.current) stateDescription = "当前曲目"
     } else Modifier.semantics { selected = song.current }
     Chip(
         label = title, secondaryLabel = artist, modifier = row, largeIcon = true,
-        enabled = song.demo != null, onClick = { song.demo?.let(onSelectTrack) },
+        enabled = selectable, onClick = {
+            song.selectableSlot?.let(onSelectLocal) ?: song.demo?.let(onSelectTrack)
+        },
         colors = ChipDefaults.chipColors(
             backgroundColor = Color.Transparent, disabledBackgroundColor = Color.Transparent,
             contentColor = color, disabledContentColor = color,

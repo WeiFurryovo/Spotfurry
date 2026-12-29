@@ -34,8 +34,13 @@ internal suspend fun Context.startLocalSession(
         return feedback.start(current, connect = { future.awaitOn(executor) }) { controller ->
             val command = SessionCommand(action, Bundle.EMPTY)
             args.putLong(LocalAudioService.EXTRA_START_ATTEMPT, feedback.attempt)
-            val reply = controller.sendCustomCommand(command, args).awaitOn(executor)
-            StartReply(reply.resultCode, reply.extras.startSnapshot())
+            watchStarts.arm(feedback.attempt, current)
+            try {
+                val reply = controller.sendCustomCommand(command, args).awaitOn(executor)
+                StartReply(reply.resultCode, reply.extras.startSnapshot())
+            } finally {
+                watchStarts.discard(feedback.attempt)
+            }
         }
     } finally {
         MediaController.releaseFuture(future)

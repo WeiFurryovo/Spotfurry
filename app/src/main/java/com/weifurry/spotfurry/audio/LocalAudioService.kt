@@ -106,6 +106,8 @@ class LocalAudioService : MediaSessionService() {
     )
 
     private var publisher = newPublisher(WatchSource.SAMPLE)
+    // Preserve the running foreground service during a synchronous, validated replacement.
+    private var replacing = false
     private var internalMutation = false
     private var pendingTimeout: Runnable? = null
     private var playbackReceiverRegistered = false
@@ -268,8 +270,10 @@ class LocalAudioService : MediaSessionService() {
                         player.stop()
                         player.clearMediaItems()
                     }
-                    ServiceCompat.stopForeground(this@LocalAudioService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (!replacing) {
+                        ServiceCompat.stopForeground(this@LocalAudioService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
 
                 override fun currentPositionMs(): Long = player.currentPosition.coerceAtLeast(0L)
@@ -365,7 +369,16 @@ class LocalAudioService : MediaSessionService() {
                             }
                         }
                         Player.STATE_ENDED -> {
-                            if (!internalMutation) coordinator.onTrackEnded()
+                            if (internalMutation) return
+                            val id = publisher.liveId
+                            if (id != null && watchPlayback.queue.ending(id)) return
+                            val advance = id != null && coordinator.snapshot.phase == TrialPhase.PLAYING &&
+                                player.playWhenReady && player.playerError == null &&
+                                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                                hasAllowedMediaOutput() && watchPlayback.queue.naturalEnd(id)
+                            // Keep this owner, its output callbacks and foreground lifetime until the
+                            // replacement arrives. The normal prepare timeout bounds the handoff.
+                            if (advance) coordinator.onRebuffering() else coordinator.onTrackEnded()
                         }
                         Player.STATE_IDLE -> {
                             if (!internalMutation && coordinator.snapshot.active) {
@@ -413,7 +426,9 @@ class LocalAudioService : MediaSessionService() {
             }
         )
 
-        val controlledPlayer = TrialForwardingPlayer(player, coordinator) { document == null && sessionSource == null }
+        val controlledPlayer = TrialForwardingPlayer(player, coordinator, {
+            watchPlayback.queue.view.value?.takeIf { it.session == publisher.liveId && !it.busy }
+        }) { document == null && sessionSource == null }
         val stopButton =
             CommandButton.Builder(CommandButton.ICON_STOP)
                 .setDisplayName("停止")
@@ -471,6 +486,9 @@ class LocalAudioService : MediaSessionService() {
                             args: Bundle
                         ): ListenableFuture<SessionResult> {
                             val action = customCommand.customAction
+                            if (args.containsKey(EXTRA_WATCH_OWNER) && args.getLong(EXTRA_WATCH_OWNER) != publisher.liveId) {
+                                return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                            }
                             if (action != ACTION_TRIAL_STOP &&
                                 (controller.packageName != packageName || controller.uid != applicationInfo.uid)
                             ) {
@@ -482,7 +500,12 @@ class LocalAudioService : MediaSessionService() {
                                 action == ACTION_WIDEVINE_START || action == ACTION_ONLINE_START ||
                                 action == ACTION_PLAYPLAY_START
                             ) {
-                                if (!coordinator.snapshot.allows(TrialCommand.START)) {
+                                val catalog = action == ACTION_PLAYPLAY_START
+                                if (catalog && !watchStarts.consume(args.getLong(EXTRA_START_ATTEMPT))) {
+                                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                                }
+                                val previous = publisher.liveId?.takeIf { catalog && watchPlayback.queue.canReplace(it) }
+                                if (previous == null && !coordinator.snapshot.allows(TrialCommand.START)) {
                                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
                                 }
                                 val stream = if (action == ACTION_ONLINE_START) {
@@ -510,6 +533,19 @@ class LocalAudioService : MediaSessionService() {
                                     }
                                     PlayPlayTrackRequest(trackId, title, artist)
                                 } else null
+                                if (previous != null) {
+                                    // Validate the whole request first. No suspension or owner gap between
+                                    // releasing the old item and starting the new one on the main looper.
+                                    if (!hasAllowedMediaOutput()) {
+                                        coordinator.onOutputDisconnected()
+                                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                                    }
+                                    replacing = true
+                                    try {
+                                        if (watchPlayback.queue.ending(previous)) coordinator.onTrackEnded()
+                                        else coordinator.dispatch(TrialCommand.STOP)
+                                    } finally { replacing = false }
+                                }
                                 document = file
                                 sessionSource = when {
                                     stream != null -> OnlineMediaSource(stream, "online-${++sourceSerial}")
@@ -750,6 +786,7 @@ class LocalAudioService : MediaSessionService() {
     private class TrialForwardingPlayer(
         player: Player,
         private val engine: LocalTrialEngine,
+        private val queue: () -> com.weifurry.spotfurry.playback.WatchQueueView?,
         private val isSample: () -> Boolean
     ) : ForwardingPlayer(player) {
         override fun getAvailableCommands(): Player.Commands {
@@ -763,18 +800,15 @@ class LocalAudioService : MediaSessionService() {
                     .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .add(Player.COMMAND_GET_METADATA)
                     .add(Player.COMMAND_GET_TIMELINE)
-            if (isSample() && engine.snapshot.allows(TrialCommand.OTHER)) {
-                builder
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            if (hasNextMediaItem()) {
+                builder.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             } else {
-                builder
-                    .remove(Player.COMMAND_SEEK_TO_NEXT)
-                    .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                builder.remove(Player.COMMAND_SEEK_TO_NEXT).remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+            if (hasPreviousMediaItem()) {
+                builder.add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            } else {
+                builder.remove(Player.COMMAND_SEEK_TO_PREVIOUS).remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             }
             return builder.build()
         }
@@ -782,9 +816,11 @@ class LocalAudioService : MediaSessionService() {
         override fun isCommandAvailable(command: Int): Boolean =
             availableCommands.contains(command)
 
-        override fun hasNextMediaItem(): Boolean = isSample() && engine.snapshot.allows(TrialCommand.OTHER)
+        override fun hasNextMediaItem(): Boolean = queue()?.canNext == true ||
+            (isSample() && engine.snapshot.allows(TrialCommand.OTHER))
 
-        override fun hasPreviousMediaItem(): Boolean = isSample() && engine.snapshot.allows(TrialCommand.OTHER)
+        override fun hasPreviousMediaItem(): Boolean = queue()?.canPrevious == true ||
+            (isSample() && engine.snapshot.allows(TrialCommand.OTHER))
 
         override fun play() {
             // Only allow external media controls to resume an active paused session;
@@ -808,19 +844,17 @@ class LocalAudioService : MediaSessionService() {
 
         override fun seekToNext() {
             if (isSample()) engine.dispatch(TrialCommand.OTHER)
+            else queue()?.takeIf { it.canNext }?.let { watchPlayback.queue.next(it.session) }
         }
 
-        override fun seekToNextMediaItem() {
-            if (isSample()) engine.dispatch(TrialCommand.OTHER)
-        }
+        override fun seekToNextMediaItem() = seekToNext()
 
         override fun seekToPrevious() {
             if (isSample()) engine.dispatch(TrialCommand.OTHER)
+            else queue()?.takeIf { it.canPrevious }?.let { watchPlayback.queue.previous(it.session) }
         }
 
-        override fun seekToPreviousMediaItem() {
-            if (isSample()) engine.dispatch(TrialCommand.OTHER)
-        }
+        override fun seekToPreviousMediaItem() = seekToPrevious()
     }
 
     internal companion object {
@@ -837,6 +871,7 @@ class LocalAudioService : MediaSessionService() {
         val widevineStep = lastWidevineStep.asStateFlow()
         const val ACTION_WIDEVINE_START = "com.weifurry.spotfurry.audio.WIDEVINE_START"
         const val EXTRA_LICENSE_SERVER = "license_server"
+        const val EXTRA_WATCH_OWNER = "com.weifurry.spotfurry.audio.WATCH_OWNER"
         const val ACTION_PLAYPLAY_START = "com.weifurry.spotfurry.audio.PLAYPLAY_START"
         const val EXTRA_TRACK_ID = "playplay_track_id"
         const val EXTRA_ARTIST = "playplay_artist"
