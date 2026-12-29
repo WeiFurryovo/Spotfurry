@@ -3,6 +3,8 @@ package com.weifurry.spotfurry.presentation.routes
 import android.content.ComponentName
 import android.os.Bundle
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import com.weifurry.spotfurry.presentation.components.SpotifyCover
 import androidx.compose.material.icons.filled.FolderOpen
 import com.weifurry.spotfurry.audio.LocalDocument
 import com.weifurry.spotfurry.widevine.WidevineInput
@@ -65,6 +67,8 @@ internal fun LocalAudioRoute(
     interactive: Boolean,
     fromHome: Boolean = false,
     onBrowse: (() -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null,
+    trackUrl: String? = null,
     coverUrl: String? = null,
     document: LocalDocument? = null,
     widevine: WidevineInput? = null,
@@ -347,6 +351,8 @@ internal fun LocalAudioRoute(
         else -> snapshot.phase.label
     }
     val history = PlayerAction(Icons.Filled.History, "播放记录") { showReport = true }
+    val menu = PlayerAction(Icons.Filled.MoreHoriz, "歌曲操作") { showMore = true }
+    val queue = onOpenQueue?.let { PlayerAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", click = it) }
     PlayerSurface(
         title = title,
         subtitle = when {
@@ -357,8 +363,8 @@ internal fun LocalAudioRoute(
             fileMode -> "文件 · $detail"
             else -> "试听 · $detail"
         },
-        header = if (onBrowse != null) PlayerAction(Icons.Filled.Home, "浏览音乐", click = onBrowse)
-            else PlayerAction(Icons.Filled.GraphicEq, "查看播放详情") { showReport = true },
+        header = menu,
+        watchOutput = true,
         previous = PlayerAction(Icons.Filled.Stop, "停止播放", ready && snapshot.active && primary != TrialCommand.STOP) {
             sendTrialCommand(TrialCommand.STOP)
         },
@@ -371,7 +377,8 @@ internal fun LocalAudioRoute(
             streamMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "在线播放状态") { showMore = true }
             streamMode && !fromHome -> PlayerAction(Icons.Filled.LibraryMusic, "重新选择来源", onReselect != null && !commandInFlight) { onReselect?.invoke() }
             drmMode && !fromHome && snapshot.active -> PlayerAction(Icons.Filled.GraphicEq, "许可状态") { showMore = true }
-            fileMode && (snapshot.active || fromHome) -> PlayerAction(Icons.Filled.LibraryMusic, "返回音乐库", click = onBack)
+            fileMode && fromHome -> PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onBack)
+            fileMode && snapshot.active -> PlayerAction(Icons.AutoMirrored.Filled.ArrowBack, "返回上一级", click = onBack)
             fileMode -> PlayerAction(Icons.Filled.FolderOpen, "选择其他文件", onReselect != null && !commandInFlight) {
                 onReselect?.invoke()
             }
@@ -379,7 +386,7 @@ internal fun LocalAudioRoute(
                 sendTrialCommand(TrialCommand.OTHER)
             }
         },
-        shortcut = history,
+        shortcut = queue ?: history,
         progress = playbackFraction(snapshot.positionMs, snapshot.durationMs),
         durationMs = snapshot.durationMs,
         coverUrl = coverUrl,
@@ -391,11 +398,12 @@ internal fun LocalAudioRoute(
         },
         timeLabel = if (detail == progress) progress else "$detail · $progress",
         onVolume = { showVolume = true },
-        endAction = PlayerAction(Icons.Filled.MoreHoriz, "更多操作") { showMore = true }
+        endAction = menu
     )
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
     val menuTitle = when {
         showReport -> "播放记录"
+        activeDocument?.source == WatchSource.PLAYPLAY -> "歌曲操作"
         streamMode -> "在线音频"
         drmMode -> "Widevine"
         fileMode -> "本地文件"
@@ -406,6 +414,13 @@ internal fun LocalAudioRoute(
         showReport = false
     }) { spec ->
         if (!showReport) {
+            if (trackUrl != null) item(key = "track") { SpotifyCover(coverUrl, trackUrl) }
+            if (queue != null) item(key = "queue") {
+                MenuTile(title = queue.label, icon = queue.icon, onClick = {
+                    showMore = false
+                    queue.click()
+                }, transformationSpec = spec)
+            }
             if (onBrowse != null) {
                 item(key = "browse") {
                     MenuTile(title = "浏览音乐", icon = Icons.Filled.Home, onClick = {
@@ -415,7 +430,7 @@ internal fun LocalAudioRoute(
                 }
             }
             item(key = "return") {
-                MenuTile(title = if (fromHome || (fileMode && !drmMode)) "音乐库" else "返回开发者选项", icon = Icons.AutoMirrored.Filled.ArrowBack,
+                MenuTile(title = if (fromHome) "音乐库" else "返回上一级", icon = Icons.AutoMirrored.Filled.ArrowBack,
                     onClick = {
                         showMore = false
                         onBack()
@@ -425,6 +440,7 @@ internal fun LocalAudioRoute(
         item(key = "status") {
             val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
                 connectionError != null -> "本机媒体服务未连接，请重试"
+                activeDocument?.source == WatchSource.PLAYPLAY -> "${activeDocument.track.artist} · $detail"
                 streamMode && snapshot.phase != TrialPhase.IDLE -> stream?.summary ?: detail
                 streamMode -> "${online?.label.orEmpty()} · 点播放后联网"
                 drmMode && snapshot.phase != TrialPhase.IDLE -> drmStep?.label ?: detail
@@ -446,7 +462,8 @@ internal fun LocalAudioRoute(
                 } })
         }
         item(key = "note") {
-            if (streamMode) InfoBanner("本机网络播放", "音频推进取自播放器输出。静音和耳机音量仍会影响实际听感。")
+            if (activeDocument?.source == WatchSource.PLAYPLAY) InfoBanner("这只手表", "仅控制当前本机曲目，不会切换到遥控设备。")
+            else if (streamMode) InfoBanner("本机网络播放", "音频推进取自播放器输出。静音和耳机音量仍会影响实际听感。")
             else if (drmMode) InfoBanner("加密文件测试", "由系统 Widevine 处理许可。本次测试与 Spotify 音乐库无关。")
             else if (fileMode) InfoBanner("本地文件", "单曲播放。停止后可重新选择文件，退出后不保存文件路径。")
             else InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")

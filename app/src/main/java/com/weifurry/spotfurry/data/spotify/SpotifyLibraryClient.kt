@@ -35,7 +35,8 @@ internal data class SpotifyLibraryPlaylist(
     val id: String,
     val name: String,
     val itemCount: Int?,
-    val coverUrl: String? = null
+    val coverUrl: String? = null,
+    val isPublic: Boolean? = null
 ) : SpotifyLibrarySource, SpotifyLibraryEntry {
     init { require(catalogId.matches(id)) }
 
@@ -135,13 +136,20 @@ private fun JsonObject.playlist(): SpotifyLibraryPlaylist? {
     if ("type" in this && string("type") != "playlist") return null
     val count = (get("items") as? JsonObject)?.count("total")
         ?: (get("tracks") as? JsonObject)?.count("total")
-    return SpotifyLibraryPlaylist(id, name, count, coverUrl = spotifyAlbumCover(this))
+    val visibility = (get("public") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+    return SpotifyLibraryPlaylist(id, name, count, coverUrl = spotifyAlbumCover(this), isPublic = visibility)
 }
 
 private fun JsonObject.song(): SpotifyLibrarySong? {
     // Current playlist items use item; saved songs and older playlists use track.
     val song = (get("item")?.takeUnless { it is JsonNull } ?: get("track")) as? JsonObject ?: return null
-    if (flag("is_local") || song.flag("is_local")) return null
+    if (flag("is_local")) return null
+    return song.asCatalogSong()
+}
+
+internal fun JsonObject.asCatalogSong(): SpotifyLibrarySong? {
+    val song = this
+    if (song.flag("is_local")) return null
     val id = song.string("id")?.takeIf(catalogId::matches) ?: return null
     val expectedUri = "spotify:track:$id"
     if ("uri" in song && song.string("uri") != expectedUri) return null

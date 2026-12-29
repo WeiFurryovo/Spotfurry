@@ -6,7 +6,7 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.presentation.model.Playlist
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
-import com.weifurry.spotfurry.presentation.navigation.HomeScreen
+import com.weifurry.spotfurry.presentation.navigation.QueueScreen
 import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
 import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
 import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
@@ -34,19 +34,31 @@ class WearStabilityTest {
             false, RepeatMode.Off, 30, "Device")
     }
 
-    @Test fun browsingAndChoosingMusicReturnsToTheSingleRootPlayer() {
+    @Test fun browsingAndQueueShareTheSinglePlayerRoot() {
         val stack = mutableListOf<SpotfurryScreen>(NowPlayingScreen)
-        stack.openOnce(HomeScreen)
-        stack.backFrom(HomeScreen)
-        assertEquals(listOf(NowPlayingScreen), stack)
         repeat(3) {
-            stack.openOnce(HomeScreen)
             stack.openOnce(LibraryScreen)
             stack.openOnce(SpotifyLibraryScreen)
             stack.backFrom(SpotifyLibraryScreen)
+            assertEquals(LibraryScreen, stack.last())
             stack.openOnce(NowPlayingScreen)
+            stack.openOnce(QueueScreen)
+            stack.backFrom(QueueScreen)
             assertEquals(listOf(NowPlayingScreen), stack)
         }
+    }
+
+    @Test fun onlyCurrentAccountSnapshotsCanSupplyActions() {
+        val state = remote()
+        assertFalse(state.remoteSnapshotFor(0L))
+        state.syncSpotifyPlayback(Track("remote", "Song", "Artist", 180), 0.5f, true,
+            false, RepeatMode.Off, 30, "Device", account = 1L)
+        assertTrue(state.remoteSnapshotFor(1L))
+        assertFalse(state.remoteSnapshotFor(2L))
+        state.openSpotifyRemote()
+        assertFalse(state.remoteSnapshotFor(1L))
+        state.loadPlaylist(state.playlists.first())
+        assertFalse(state.remoteSnapshotFor(1L))
     }
 
     @Test fun returningToExistingDestinationDoesNotGrowStack() {

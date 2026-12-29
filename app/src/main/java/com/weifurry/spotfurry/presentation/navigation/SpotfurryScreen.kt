@@ -7,9 +7,6 @@ import kotlinx.serialization.Serializable
 internal sealed interface SpotfurryScreen : NavKey
 
 @Serializable
-internal data object HomeScreen : SpotfurryScreen
-
-@Serializable
 internal data object NowPlayingScreen : SpotfurryScreen
 
 @Serializable

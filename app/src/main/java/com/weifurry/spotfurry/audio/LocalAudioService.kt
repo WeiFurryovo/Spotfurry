@@ -712,7 +712,8 @@ class LocalAudioService : MediaSessionService() {
                     else -> "内置离线样音"
                 },
                 positionMs = snapshot.positionMs,
-                durationMs = snapshot.durationMs
+                durationMs = snapshot.durationMs,
+                catalogTrackId = playplay?.request?.trackId
             )
         )
         mediaSession?.setSessionExtras(snapshot.toBundle())

@@ -3,22 +3,27 @@
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
 import com.google.android.horologist.compose.layout.ScalingLazyColumn
 import com.google.android.horologist.compose.layout.rememberResponsiveColumnState
 import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
+import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
-import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
@@ -33,6 +38,36 @@ internal fun browseColors(active: Boolean = false) = ChipDefaults.chipColors(
 )
 
 @Composable
+internal fun rememberBrowseColumn() = rememberResponsiveColumnState(
+    contentPadding = { PaddingValues(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 48.dp) },
+    verticalArrangement = Arrangement.spacedBy(4.dp)
+)
+
+@Composable
+internal fun BrowseHeading(title: String) {
+    ResponsiveListHeader(contentPadding = PaddingValues(vertical = 6.dp)) {
+        Text(
+            text = title, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White
+        )
+    }
+}
+
+@Composable
+internal fun BrowseSettingsButton(onSettings: () -> Unit) {
+    Chip(
+        label = {
+            Text(
+                text = "设置", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium, color = Color.White
+            )
+        },
+        onClick = onSettings, modifier = Modifier.fillMaxWidth(.62f).height(48.dp),
+        shape = CircleShape, border = ChipDefaults.outlinedChipBorder(Color.White), colors = browseColors()
+    )
+}
+
+@Composable
 internal fun LibraryRoute(
     onOpenNowPlaying: () -> Unit,
     onOpenSpotifyLibrary: () -> Unit,
@@ -41,23 +76,18 @@ internal fun LibraryRoute(
     onOpenOnlineAudio: () -> Unit,
     onSettings: () -> Unit
 ) {
-    val column = rememberResponsiveColumnState(
-        contentPadding = { PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 48.dp) },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    )
+    val column = rememberBrowseColumn()
     val colors = browseColors()
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column) {
             item { Icon(Icons.Filled.LibraryMusic.asPaintable(), null, Modifier.size(20.dp), tint = Color.White) }
-            item { DefaultEntityScreenHeader("音乐库") }
-            item {
-                Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.DownloadForOffline.asPaintable(), colors = colors)
-            }
+            item { BrowseHeading("音乐库") }
             item { Chip("歌单", onOpenSpotifyLibrary, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
-            item { Chip("已点赞的歌曲", onOpenLiked, icon = Icons.Filled.Favorite.asPaintable(), colors = colors) }
-            item { Chip("正在播放", onOpenNowPlaying, icon = Icons.Filled.GraphicEq.asPaintable(), colors = colors) }
+            item { LikedSongsChip(onOpenLiked) }
+            item { Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.FolderOpen.asPaintable(), colors = colors) }
             item { Chip("在线音频", onOpenOnlineAudio, icon = Icons.Filled.Public.asPaintable(), colors = colors) }
-            item { Chip("设置", onSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors) }
+            item { Chip("正在播放", onOpenNowPlaying, icon = Icons.Filled.GraphicEq.asPaintable(), colors = colors) }
+            item { BrowseSettingsButton(onSettings) }
         }
     }
 }
@@ -72,20 +102,17 @@ internal fun SettingsRoute(
 ) {
     val playPlay by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val account by session.accountChanges.collectAsStateWithLifecycle()
-    val column = rememberResponsiveColumnState(
-        contentPadding = { PaddingValues(start = 8.dp, end = 8.dp, top = 20.dp, bottom = 48.dp) },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    )
+    val column = rememberBrowseColumn()
     val colors = browseColors()
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column) {
-            item { DefaultEntityScreenHeader("设置") }
+            item { Icon(Icons.Filled.Settings.asPaintable(), null, Modifier.size(20.dp), tint = Color.White) }
+            item { BrowseHeading("设置") }
             item(key = "account-$account") {
                 Chip(
                     label = if (session.hasSession()) "Spotify 账号" else "登录 Spotify",
                     secondaryLabel = session.playbackAccess().label,
-                    onClick = onOpenSpotifyAccount, icon = Icons.Filled.AccountCircle.asPaintable(),
-                    largeIcon = true, colors = colors
+                    onClick = onOpenSpotifyAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors
                 )
             }
             item { Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.FolderOpen.asPaintable(), colors = colors) }

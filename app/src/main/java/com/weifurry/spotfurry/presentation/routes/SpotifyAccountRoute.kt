@@ -125,10 +125,17 @@ internal fun SpotifyAccountRoute(
                         when {
                             scopes == null -> "旧登录 · 权限待验证"
                             "playlist-read-private" !in scopes || "user-library-read" !in scopes -> "音乐库权限不完整"
-                            else -> "歌单和收藏已授权"
+                            else -> "歌单和收藏读取已授权"
                         },
                     color = if (scopesIncomplete) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
                 )
+                if (scopes != null) {
+                    val likes = if ("user-library-modify" in scopes) "可写" else "无写权限"
+                    val lists = if ("playlist-modify-private" in scopes || "playlist-modify-public" in scopes) {
+                        "部分可写"
+                    } else "无写权限"
+                    Caption("收藏$likes · 歌单$lists", color = SpotfurryColors.TextSecondary)
+                }
                 val access = account.playbackAccess()
                 Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
                 AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {

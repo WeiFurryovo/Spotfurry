@@ -2,13 +2,15 @@
 
 package com.weifurry.spotfurry.presentation.components
 
-import android.content.Context
 import android.media.AudioManager
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -26,10 +28,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import com.google.android.horologist.audio.ui.VolumeUiState
-import com.google.android.horologist.audio.ui.material3.VolumeWithAudioOutputAsLabel
-import com.google.android.horologist.audio.ui.material3.components.AudioOutputUi
-import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
-import kotlin.math.roundToInt
+import com.weifurry.spotfurry.presentation.player.rememberInteractive
 import kotlinx.coroutines.delay
 
 @Composable
@@ -59,52 +58,78 @@ internal fun VolumePanel(
     title: String,
     percent: Int?,
     onDismiss: () -> Unit,
+    remote: Boolean,
     onStep: (Int) -> Unit
 ) {
     Dialog(visible, onDismiss) {
-        if (percent == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                MessageMediaDisplay(message = title)
-            }
-        } else {
-            VolumeWithAudioOutputAsLabel(
-                volume = { VolumeUiState(current = percent.coerceIn(0, 100), max = 100) },
-                audioOutputUi = AudioOutputUi("$percent%", Icons.AutoMirrored.Filled.VolumeUp, true, title),
-                increaseVolume = { if (percent < 100) onStep(1) },
-                decreaseVolume = { if (percent > 0) onStep(-1) }
-            )
-        }
+        DeviceVolumePage(
+            name = title.trim().ifEmpty { "播放设备" },
+            source = if (remote) "Spotify Connect" else "演示",
+            icon = Icons.Filled.Devices,
+            level = percent?.let { volumeLevel(it, max = 100) },
+            interactive = visible && rememberInteractive(),
+            onStep = onStep
+        )
     }
 }
 
 /** Only the explicitly opened local control can change STREAM_MUSIC. */
 @Composable
 internal fun LocalVolumePanel(visible: Boolean, interactive: Boolean, onDismiss: () -> Unit) {
-    val context = LocalContext.current.applicationContext
-    val manager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val stream = AudioManager.STREAM_MUSIC
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var value by remember { mutableStateOf<Int?>(null) }
-    fun read() {
-        val max = manager.getStreamMaxVolume(stream)
-        value = if (max <= 0 || manager.isVolumeFixed) null else
-            (100f * manager.getStreamVolume(stream) / max).roundToInt().coerceIn(0, 100)
-    }
-    LaunchedEffect(visible, interactive, lifecycle) {
-        if (visible && interactive) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                read()
-                delay(750L)
+    Dialog(visible, onDismiss) {
+        val context = LocalContext.current.applicationContext
+        val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
+        val stream = AudioManager.STREAM_MUSIC
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val active = visible && interactive
+        var output by remember(active) { mutableStateOf<String?>(null) }
+        var level by remember(active) { mutableStateOf<VolumeUiState?>(null) }
+        var restricted by remember(active) { mutableStateOf(false) }
+
+        fun readVolume() {
+            level = try {
+                if (manager == null || restricted || manager.isVolumeFixed) null else volumeLevel(
+                    current = manager.getStreamVolume(stream),
+                    max = manager.getStreamMaxVolume(stream),
+                    min = if (Build.VERSION.SDK_INT >= 28) manager.getStreamMinVolume(stream) else 0
+                )
+            } catch (_: SecurityException) {
+                restricted = true
+                null
             }
         }
-    }
-    VolumePanel(visible, if (value == null) "音量不可调" else "本机音量", value, onDismiss) { direction ->
-        try {
-            manager.adjustStreamVolume(stream, if (direction > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0)
-            read()
-        } catch (_: SecurityException) {
-            onDismiss()
-            android.widget.Toast.makeText(context, "系统限制了音量调整", android.widget.Toast.LENGTH_SHORT).show()
+        LaunchedEffect(active, lifecycle, manager) {
+            if (active) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                restricted = false
+                while (true) {
+                    output = context.selectedMediaOutput(manager)
+                    readVolume()
+                    delay(750L)
+                }
+            }
         }
+        DeviceVolumePage(
+            name = output ?: "媒体输出",
+            source = "这只手表",
+            icon = if (output == null) Icons.Filled.Watch else Icons.Filled.Headphones,
+            level = level,
+            interactive = active,
+            onConnect = { context.openBluetoothSettings() },
+            onStep = { direction ->
+                if (active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    manager != null && !restricted && level.canStep(direction)
+                ) {
+                    try {
+                        val adjustment = if (direction == 1) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                        manager.adjustStreamVolume(stream, adjustment, 0)
+                        readVolume()
+                    } catch (_: SecurityException) {
+                        restricted = true
+                        level = null
+                        Toast.makeText(context, "系统限制了音量调整", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
     }
 }

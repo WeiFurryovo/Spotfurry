@@ -5,7 +5,8 @@ package com.weifurry.spotfurry.presentation.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ internal data class PlayerAction(
     val icon: ImageVector,
     val label: String,
     val enabled: Boolean = true,
+    val accent: Boolean = false,
     val click: () -> Unit
 )
 
@@ -63,7 +65,9 @@ internal fun PlayerSurface(
     endAction: PlayerAction,
     playing: Boolean?,
     trackControls: Boolean = false,
-    coverUrl: String? = null
+    coverUrl: String? = null,
+    watchOutput: Boolean = false,
+    songMenuEnabled: Boolean = true
 ) {
     val config = LocalConfiguration.current
     val layout = remember(config.screenWidthDp, config.screenHeightDp) {
@@ -73,15 +77,23 @@ internal fun PlayerSurface(
     val accent = remember(artwork) { artwork?.let(::artworkAccent) ?: Color(0xFFB3B3B3) }
     val light = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
     val white = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)
-    val position = progress?.takeIf { it.isFinite() && durationMs > 0 }?.coerceIn(0f, 1f)?.let {
+    val playingColors = IconButtonDefaults.filledIconButtonColors(
+        containerColor = Color.Black.copy(alpha = .45f), contentColor = Color.White
+    )
+    val selected = IconButtonDefaults.iconButtonColors(contentColor = SpotfurryColors.Emerald)
+    // Horologist's indicator is display-only: no scrub or seek callback on the ring.
+    val position = progress?.takeIf { playing == true && it.isFinite() && durationMs > 0 }?.coerceIn(0f, 1f)?.let {
         TrackPositionUiModel.Actual(it, durationMs.milliseconds, durationMs.milliseconds * it.toDouble())
     } ?: TrackPositionUiModel.Hidden
-    val left = onVolume?.let { PlayerAction(Icons.AutoMirrored.Filled.VolumeUp, "音量", click = it) } ?: header
-    val actions = if (layout.large) listOf(left, shortcut, endAction) else listOf(left, endAction)
+    val left = onVolume?.let {
+        PlayerAction(if (watchOutput) Icons.Filled.Watch else Icons.Filled.Devices, "播放设备和音量", click = it)
+    } ?: header
+    val actions = if (layout.threeActions) listOf(left, shortcut, endAction) else listOf(left, endAction)
     ScreenScaffold { _ ->
         PlayerScreen(
+            modifier = Modifier.songMenuSwipe(songMenuEnabled && header.enabled, header.click),
             background = {
-                if (artwork == null) ColorBackground(Color(0xFF484848))
+                if (artwork == null) ColorBackground(Color.Black, background = Color.Black)
                 else ArtworkImageBackground(
                     artwork = remember(artwork) { artwork.asPaintable() },
                     colorScheme = MaterialTheme.colorScheme.copy(
@@ -124,13 +136,19 @@ internal fun PlayerSurface(
                     middleButton = {
                         val center = Modifier.minWidth(layout.ring.dp).weight(.5f).size(layout.ring.dp)
                             .semantics { stateDescription = timeLabel }
-                        if (playing != null) PlayPauseProgressButton(
-                            onPlayClick = primary.click, onPauseClick = primary.click, playing = playing,
-                            enabled = primary.enabled, colors = white, iconSize = layout.icon.dp,
-                            trackPositionUiModel = position, progressStrokeWidth = layout.stroke.dp,
-                            indicatorColor = SpotfurryColors.Emerald, trackColor = Color.White.copy(alpha = .18f),
-                            modifier = center.padding(((layout.ring - layout.button) / 2).dp)
-                        ) else MediaButton(
+                        if (playing != null) {
+                            // Horologist reuses its modifier on both the box and the inner button.
+                            // Keep the group constraints and padding outside so they apply only once.
+                            Box(center.padding(layout.buttonPadding(playing).dp), contentAlignment = Alignment.Center) {
+                                PlayPauseProgressButton(
+                                    onPlayClick = primary.click, onPauseClick = primary.click, playing = playing,
+                                    enabled = primary.enabled, colors = if (playing) playingColors else white,
+                                    iconSize = layout.icon.dp, trackPositionUiModel = position,
+                                    progressStrokeWidth = layout.stroke.dp, indicatorColor = SpotfurryColors.Emerald,
+                                    trackColor = Color.White.copy(alpha = .18f), modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        } else MediaButton(
                             primary.click, primary.icon, primary.label, enabled = primary.enabled,
                             modifier = center, colors = white, iconSize = layout.icon.dp
                         )
@@ -153,7 +171,7 @@ internal fun PlayerSurface(
                         MediaButton(
                             onClick = action.click, icon = action.icon, contentDescription = action.label,
                             enabled = action.enabled, iconSize = if (layout.large) 30.dp else 24.dp,
-                            colors = light,
+                            colors = if (action.accent) selected else light,
                             modifier = Modifier.weight(1f).height(48.dp)
                                 .offset(y = layout.utilityOffset(actions.size, i).dp)
                         )

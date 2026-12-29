@@ -83,13 +83,18 @@ internal class SpotfurryState internal constructor(
     private enum class Origin { Preview, SpotifyRemote, SpotifyNotice, SpotifySuspended }
 
     private var origin by mutableStateOf(Origin.Preview)
-    var remoteTarget: RemoteDevice? = null
+    var remoteTarget by mutableStateOf<RemoteDevice?>(null)
         private set
+    private var snapshotAccount by mutableStateOf<Long?>(null)
+
+    /** Never bind a previous account's track to a fresh set of write permissions. */
+    fun remoteSnapshotFor(account: Long) = origin == Origin.SpotifyRemote && snapshotAccount == account
     var controlAllowed by mutableStateOf(true)
         private set
     var disallowed by mutableStateOf(emptySet<String>())
         private set
-    private var remoteDeviceName by mutableStateOf<String?>(null)
+    var remoteDeviceName by mutableStateOf<String?>(null)
+        private set
 
     // A scope change invalidates pending reads, including errors from a previous account.
     var spotifyGeneration by mutableIntStateOf(0)
@@ -244,8 +249,10 @@ internal class SpotfurryState internal constructor(
         positionMs: Long? = null,
         disallowed: Set<String> = emptySet(),
         controlAllowed: Boolean = true,
-        target: RemoteDevice? = null
+        target: RemoteDevice? = null,
+        account: Long? = null
     ) {
+        snapshotAccount = account
         queue = listOf(track)
         currentTrackId = track.id
         hasProgress = progress != null && progress.isFinite()

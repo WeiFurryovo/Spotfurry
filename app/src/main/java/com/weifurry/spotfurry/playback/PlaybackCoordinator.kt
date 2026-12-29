@@ -21,7 +21,9 @@ internal data class WatchTrack(
     val title: String,
     val artist: String,
     val positionMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    // In-memory catalog identity for highlighting. Never use a title match as a write target.
+    val catalogTrackId: String? = null
 )
 
 internal data class ActivePlayback(val id: Long, val source: WatchSource, val track: WatchTrack)

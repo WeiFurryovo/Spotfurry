@@ -44,6 +44,20 @@ class SpotifyLibraryTest {
         assertTrue(page.entries.drop(3).all { it == null })
     }
 
+    @Test fun playlistVisibilityComesOnlyFromARealBoolean() {
+        val page = client.decodePage(SpotifyLibraryQuery(), """{
+            "items":[
+                {"id":"$id","name":"a","public":true},
+                {"id":"$id","name":"b","public":false},
+                {"id":"$id","name":"c","public":null},
+                {"id":"$id","name":"d","public":"false"},
+                {"id":"$id","name":"e"}
+            ]
+        }""")
+        val parsed = page.entries.filterIsInstance<SpotifyLibraryPlaylist>().map { it.isPublic }
+        assertEquals(listOf(true, false, null, null, null), parsed)
+    }
+
     @Test fun bothItemFormatsAndSavedTracksKeepDuplicatePositions() {
         val page = client.decodePage(SpotifyLibraryQuery(playlist), """{
             "items":[{"item":$track},null,{"track":$track},{"item":null},{"item":null,"track":$track}]

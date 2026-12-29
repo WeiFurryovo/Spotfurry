@@ -22,7 +22,10 @@ class PlayerLayoutTest {
             val watch = PlayerLayout(d, d)
             assertTrue(watch.large)
             assertEquals(80f, watch.ring, 0f)
-            assertEquals(70f, watch.button, 0f)
+            assertEquals(62f, watch.button, 0f)
+            assertEquals(70f, watch.progressButton, 0f)
+            assertEquals(9f, watch.buttonPadding(false), 0f)
+            assertEquals(5f, watch.buttonPadding(true), 0f)
             assertEquals(4f, watch.stroke, 0f)
             assertEquals(32f, watch.icon, 0f)
         }
@@ -35,7 +38,7 @@ class PlayerLayoutTest {
             val section = layout.section
             assertTrue(section >= 48f)
             assertEquals(d.toFloat(), section * 2 + layout.ring, .0001f)
-            for (count in 2..(if (layout.large) 3 else 2)) {
+            for (count in 2..(if (layout.threeActions) 3 else 2)) {
                 val slot = layout.actionWidth / count
                 assertTrue(slot >= 48f)
                 for (index in 0 until count) {

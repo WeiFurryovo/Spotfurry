@@ -49,6 +49,30 @@ internal class SpotifyPlaybackClient(
             requestSpotifyApi(accessToken, "GET", pathAndQuery, extraHeaders = extraHeaders).body
         }.mapFailure("无法读取音乐库")
 
+    // Only the active user's queue, never the audio stream. Keep responses off the main thread.
+    suspend fun upcoming(accessToken: String): Result<List<SpotifyLibrarySong>> = runCatching {
+        val body = requestSpotifyApi(accessToken, "GET", "/me/player/queue").body
+        withContext(dispatcher) { decodeQueue(body) }
+    }.mapFailure("无法读取队列")
+
+    suspend fun isSaved(accessToken: String, trackUrl: String): Result<Boolean> = runCatching {
+        val path = "/me/library/contains?uris=${encodedTrack(trackUrl)}"
+        val saved = requestSpotifyApi(accessToken, "GET", path).body
+        json.decodeFromString<List<Boolean>>(saved).single()
+    }.mapFailure("无法读取收藏状态")
+
+    suspend fun saveTrack(accessToken: String, trackUrl: String): Result<Unit> = runCatching {
+        requestSpotifyApi(accessToken, "PUT", "/me/library?uris=${encodedTrack(trackUrl)}")
+        Unit
+    }.mapFailure("无法添加到已点赞的歌曲")
+
+    suspend fun addToPlaylist(accessToken: String, trackUrl: String, playlistId: String): Result<Unit> = runCatching {
+        val path = playlistItemsPath(playlistId)
+        val uri = checkedTrackUri(trackUrl)
+        requestSpotifyApi(accessToken, "POST", path, """{"uris":["$uri"]}""")
+        Unit
+    }.mapFailure("无法加入歌单")
+
     suspend fun checkDevice(accessToken: String): Result<DeviceCheck> = runCatching {
         val response = requestSpotifyApi(accessToken, "GET", "/me/player/devices")
         if (response.statusCode == HTTP_NO_CONTENT) DeviceCheck.Inactive else decodeDevices(response.body)
@@ -189,7 +213,9 @@ internal class SpotifyPlaybackClient(
                 ?.volumePercent?.takeIf { it in 0..100 },
             deviceName = device?.name?.trim().orEmpty().ifBlank { null },
             coverUrl = page?.let { spotifyAlbumCover(currentItem.album) },
-            webUrl = page
+            webUrl = page,
+            albumUrl = page?.let { currentItem.album.albumPage() },
+            artistUrl = page?.let { spotifyEntityPage("artist", currentItem.artists.firstOrNull()?.id) }
         )
     }
 
@@ -315,7 +341,9 @@ internal data class SpotifyPlaybackSnapshot(
     val disallowed: Set<String> = emptySet(),
     val coverUrl: String? = null,
     val webUrl: String? = null,
-    val target: RemoteDevice? = null
+    val target: RemoteDevice? = null,
+    val albumUrl: String? = null,
+    val artistUrl: String? = null
 )
 
 internal enum class SpotifyRepeatMode(val apiValue: String) {
@@ -368,6 +396,7 @@ private data class SpotifyPlaybackItem(
 
 @Serializable
 private data class SpotifyNamedEntity(
+    val id: String? = null,
     val name: String? = null
 )
 
