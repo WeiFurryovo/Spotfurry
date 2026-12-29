@@ -215,21 +215,9 @@ internal class PlayPlayDesktopClient(
         refreshed.accessToken
     }
 
-    internal fun canUseForLibrary(): Boolean {
-        if (!store.isEnabled()) return false
-        val creds = runCatching { store.loadCredentials() }.getOrNull() ?: return false
-        return creds.refreshToken.isNotBlank() && creds.dpopPrivateKeyPem.isNotBlank()
-    }
-
-    internal fun clearCredentialsIfInvalid(message: String? = null) {
-        if (message != null && (message.contains("invalid_grant", ignoreCase = true) || message.contains("HTTP 400"))) {
-            runCatching { store.clearCredentials() }
-        }
-    }
-
-    private suspend fun ensureClientToken(): String = clientTokenMutex.withLock {
+    internal suspend fun ensureClientToken(forceRefresh: Boolean = false): String = clientTokenMutex.withLock {
         val existing = cachedClientToken
-        if (existing != null && clientTokenExpiresAtMs - 60_000L > nowMs()) {
+        if (!forceRefresh && existing != null && clientTokenExpiresAtMs - 60_000L > nowMs()) {
             return@withLock existing
         }
         val payload = PlayPlayProto.encodeClientTokenRequest(
@@ -256,6 +244,18 @@ internal class PlayPlayDesktopClient(
         cachedClientToken = token
         clientTokenExpiresAtMs = nowMs() + expiresSec.coerceAtLeast(60L) * 1000L
         token
+    }
+
+    internal fun canUseForLibrary(): Boolean {
+        if (!store.isEnabled()) return false
+        val creds = runCatching { store.loadCredentials() }.getOrNull() ?: return false
+        return creds.refreshToken.isNotBlank() && creds.dpopPrivateKeyPem.isNotBlank()
+    }
+
+    internal fun clearCredentialsIfInvalid(message: String? = null) {
+        if (message != null && (message.contains("invalid_grant", ignoreCase = true) || message.contains("HTTP 400"))) {
+            runCatching { store.clearCredentials() }
+        }
     }
 
     private suspend fun resolveStorageCdnUrl(

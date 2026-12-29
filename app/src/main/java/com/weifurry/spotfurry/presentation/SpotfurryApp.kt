@@ -37,6 +37,7 @@ import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
 import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
+import com.weifurry.spotfurry.playplay.PlayPlayLibraryClient
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
 import com.weifurry.spotfurry.playplay.PlayPlayWatchPlayer
 import com.weifurry.spotfurry.presentation.navigation.PlayPlaySettingsScreen
@@ -97,10 +98,11 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val spotifySession = remember(context) { SpotifySession(SpotifyTokenStore(context)) }
     val playPlayStore = remember(context) { AndroidPlayPlayDesktopStore(context) }
     val playPlayClient = remember(playPlayStore) { PlayPlayDesktopClient(playPlayStore) }
+    val playPlayLibrary = remember(playPlayClient) { PlayPlayLibraryClient(playPlayClient) }
     val playPlayPlayer = remember(context, playPlayStore) { PlayPlayWatchPlayer(context, playPlayStore) }
     LaunchedEffect(playPlayStore) { PlayPlayStateBus.sync(playPlayStore) }
     val effectivePlayer = authorizedPlayer ?: playPlayPlayer
-    val libraryClient = remember(playPlayClient) { SpotifyLibraryClient(playPlayClient) }
+    val libraryClient = remember(playPlayLibrary) { SpotifyLibraryClient(playPlayLibrary) }
     val trackRouter = remember(spotifySession, effectivePlayer) {
         SpotifyTrackRouter(spotifySession::accountGeneration, spotifySession::playbackAccess, watchPlayback, effectivePlayer)
     }

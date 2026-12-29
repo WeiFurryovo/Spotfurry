@@ -10,6 +10,12 @@ internal object PlayPlayConstants {
     const val TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token"
     const val CLIENT_TOKEN_ENDPOINT = "https://clienttoken.spotify.com/v1/clienttoken"
     const val SPCLIENT_BASE_URL = "https://spclient.wg.spotify.com"
+    const val PATHFINDER_ENDPOINT = "https://api-partner.spotify.com/pathfinder/v2/query"
+    const val DESKTOP_PLATFORM = "Win32_x86_64"
+
+    const val HASH_PROFILE_ATTRIBUTES = "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"
+    const val HASH_FETCH_LIBRARY_TRACKS = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"
+    const val HASH_DECORATE_CONTEXT_TRACKS = "383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7"
 
     const val PLAYPLAY_VERSION = 5L
     const val OGG_HEADER_SIZE = 0xA7 // 167 bytes

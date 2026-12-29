@@ -1,0 +1,164 @@
+package com.weifurry.spotfurry.playplay
+
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlayPlayLibraryParserTest {
+    @Test
+    fun parsesRootlistChunkAndSkipsFolderMarkers() {
+        val id1 = "A".repeat(22)
+        val id2 = "B".repeat(22)
+        val body = """
+            {
+              "length": 4,
+              "contents": {
+                "truncated": false,
+                "items": [
+                  {"uri": "spotify:start-group:123456:Folder"},
+                  {"uri": "spotify:playlist:$id1"},
+                  {"uri": "spotify:end-group:123456"},
+                  {"uri": "spotify:playlist:$id2"}
+                ],
+                "metaItems": [
+                  {},
+                  {"length": 42, "attributes": {"name": "通勤歌单"}},
+                  {},
+                  {"length": 7, "attributes": {}}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val chunk = PlayPlayLibraryClient.parseRootlistChunk(body)
+        assertEquals(4, chunk.rawCount)
+        assertEquals(4, chunk.totalRawLength)
+        assertFalse(chunk.truncated)
+        assertEquals(2, chunk.playlists.size)
+        assertEquals(SpotifyLibraryPlaylist(id1, "通勤歌单", 42), chunk.playlists[0])
+        assertEquals(SpotifyLibraryPlaylist(id2, "歌单", 7), chunk.playlists[1])
+    }
+
+    @Test
+    fun parsesPathfinderLikedSongsPage() {
+        val trackId = "C".repeat(22)
+        val cover = "https://i.scdn.co/image/${"a".repeat(40)}"
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "data": {
+                "me": {
+                  "library": {
+                    "tracks": {
+                      "totalCount": 15,
+                      "items": [
+                        {
+                          "addedAt": {"isoString": "2026-01-01T00:00:00Z"},
+                          "track": {
+                            "_uri": "spotify:track:$trackId",
+                            "data": {
+                              "name": "Night Run",
+                              "artists": {
+                                "items": [
+                                  {"profile": {"name": "Artist One"}},
+                                  {"data": {"profile": {"name": "Artist Two"}}}
+                                ]
+                              },
+                              "albumOfTrack": {
+                                "coverArt": {
+                                  "sources": [
+                                    {"url": "$cover", "width": 300, "height": 300}
+                                  ]
+                                }
+                              },
+                              "playability": {"playable": true}
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        val page = PlayPlayLibraryClient.parseLikedSongsResponse(
+            SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, offset = 0),
+            json
+        )
+        assertEquals(15, page.total)
+        assertNotNull(page.next)
+        assertEquals(10, page.next?.offset)
+        val song = page.entries.single() as SpotifyLibrarySong
+        assertEquals(trackId, song.id)
+        assertEquals("Night Run", song.name)
+        assertEquals("Artist One / Artist Two", song.artists)
+        assertTrue(song.playable)
+        assertEquals(cover, song.coverUrl)
+    }
+
+    @Test
+    fun parsesPlaylistV2AndDecoratedTracks() {
+        val t1 = "D".repeat(22)
+        val t2 = "E".repeat(22)
+        val playlistBody = """
+            {
+              "length": 2,
+              "contents": {
+                "items": [
+                  {"uri": "spotify:track:$t1"},
+                  {"uri": "spotify:local:foo:bar:baz:123"},
+                  {"uri": "spotify:track:$t2"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val v2 = PlayPlayLibraryClient.parsePlaylistV2Page(playlistBody)
+        assertEquals(2, v2.totalLength)
+        assertEquals(listOf("spotify:track:$t1", null, "spotify:track:$t2"), v2.trackUris)
+
+        val decoratedJson = Json.parseToJsonElement(
+            """
+            {
+              "data": {
+                "tracks": [
+                  {
+                    "uri": "spotify:track:$t1",
+                    "name": "First",
+                    "artists": {"items": [{"profile": {"name": "Solo"}}]},
+                    "playability": {"playable": true}
+                  },
+                  {
+                    "data": {
+                      "uri": "spotify:track:$t2",
+                      "name": "Second",
+                      "artists": {"items": [{"profile": {"name": "Band"}}]},
+                      "playability": {"playable": false}
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        val map = PlayPlayLibraryClient.parseDecoratedTracks(decoratedJson)
+        assertEquals("First", map[t1]?.name)
+        assertEquals("Solo", map[t1]?.artists)
+        assertTrue(map[t1]?.playable == true)
+        assertEquals("Second", map[t2]?.name)
+        assertFalse(map[t2]?.playable == true)
+        assertNull(map["missing"])
+    }
+}
