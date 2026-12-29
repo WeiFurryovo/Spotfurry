@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.playplay
 
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
+import com.weifurry.spotfurry.data.spotify.LocalLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifyApiException
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryEntry
@@ -18,8 +20,8 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -34,40 +36,34 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
-/**
- * Internal Spotify Desktop library client (Pathfinder GraphQL + SpClient playlist/v2).
- *
- * The public Web API (`api.spotify.com/v1`) persistently returns HTTP 429 for the shared
- * Desktop `client_id` (`65b708073fc0480ea92a077233ca87bd`). Mirroring Flutify's desktop
- * data source, we read user playlists, liked songs and playlist tracks via:
- * - Pathfinder `profileAttributes` -> canonical `username`
- * - SpClient `GET /playlist/v2/user/{username}/rootlist` -> user playlists
- * - Pathfinder `fetchLibraryTracks` -> liked songs
- * - SpClient `GET /playlist/v2/playlist/{id}` + Pathfinder `decorateContextTracks` -> playlist tracks
- */
+/** Local metadata only. A caller must bind the request to a specific authorized generation. */
 internal class PlayPlayLibraryClient(
     private val desktop: PlayPlayDesktopClient
-) {
+) : LocalLibrarySource {
     private val json = Json { ignoreUnknownKeys = true }
-    private val usernameMutex = Mutex()
+    override val generation get() = PlayPlayStateBus.flow.value.libraryRevision
+    private val usernames = LocalLibraryCache<String> { generation }
+    suspend fun discardStale() = usernames.discardStale()
 
-    @Volatile
-    private var cachedUsername: String? = null
-
-    fun canUse(): Boolean = desktop.canUseForLibrary()
-
-    suspend fun load(query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> = withContext(Dispatchers.IO) {
-        // Albums belong exclusively to the Web library; never start a local login for them.
+    override suspend fun load(query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> = withContext(Dispatchers.IO) {
+        val binding = query.binding
+        fun changed() = Result.failure<SpotifyLibraryPage>(SpotifySessionException("CHANGED"))
+        if (binding?.origin != LibraryOrigin.LOCAL || binding.generation != generation) return@withContext changed()
         if (query.albumQuery) return@withContext Result.failure(SpotifySessionException("SCOPE"))
+        if (!desktop.canUseForLibrary()) return@withContext Result.failure(SpotifySessionException("LOCAL_UNAVAILABLE"))
         for (attempt in 0..1) {
+            currentCoroutineContext().ensureActive()
+            if (generation != binding.generation) return@withContext changed()
             val forceRefresh = attempt > 0
             val auth = try {
                 val accessToken = desktop.ensureAccessToken(forceRefresh = forceRefresh)
+                if (generation != binding.generation) return@withContext changed()
                 val clientToken = desktop.ensureClientToken(forceRefresh = forceRefresh)
                 accessToken to clientToken
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (generation != binding.generation) return@withContext changed()
                 desktop.clearCredentialsIfInvalid(e.message)
                 return@withContext Result.failure(
                     if (attempt > 0 || e.message?.contains("invalid_grant", ignoreCase = true) == true) {
@@ -77,6 +73,8 @@ internal class PlayPlayLibraryClient(
                     }
                 )
             }
+            currentCoroutineContext().ensureActive()
+            if (generation != binding.generation) return@withContext changed()
             val (accessToken, clientToken) = auth
             try {
                 val page = when (val source = query.source) {
@@ -86,18 +84,24 @@ internal class PlayPlayLibraryClient(
                     SpotifyLibrarySource.SavedAlbums, is SpotifyLibraryAlbum ->
                         return@withContext Result.failure(SpotifySessionException("SCOPE"))
                 }
-                return@withContext Result.success(page)
+                currentCoroutineContext().ensureActive()
+                if (generation != binding.generation) return@withContext changed()
+                return@withContext Result.success(page.copy(binding = binding))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: DesktopHttpException) {
                 if (e.statusCode == 401 && attempt == 0) {
-                    cachedUsername = null
+                    usernames.invalidate(binding.generation)
                     continue
                 }
                 if (e.statusCode == 401) {
                     return@withContext Result.failure(SpotifySessionException("EXPIRED"))
                 }
                 return@withContext Result.failure(SpotifyApiException(e.statusCode))
+            } catch (e: PlaylistScanException) {
+                return@withContext Result.failure(e)
+            } catch (e: SpotifySessionException) {
+                return@withContext Result.failure(e)
             } catch (e: IllegalArgumentException) {
                 return@withContext Result.failure(SpotifySessionException("DATA"))
             } catch (e: Throwable) {
@@ -107,10 +111,8 @@ internal class PlayPlayLibraryClient(
         Result.failure(SpotifySessionException("EXPIRED"))
     }
 
-    private suspend fun ensureUsername(accessToken: String, clientToken: String): String {
-        cachedUsername?.let { return it }
-        return usernameMutex.withLock {
-            cachedUsername?.let { return@withLock it }
+    private suspend fun ensureUsername(revision: Long, accessToken: String, clientToken: String): String =
+        usernames.get(revision) {
             val resp = pathfinderQuery(
                 operationName = "profileAttributes",
                 sha256Hash = PlayPlayConstants.HASH_PROFILE_ATTRIBUTES,
@@ -118,64 +120,47 @@ internal class PlayPlayLibraryClient(
                 accessToken = accessToken,
                 clientToken = clientToken
             )
-            val username = resp.obj("data")?.obj("me")?.obj("profile")?.str("username")
+            resp.obj("data")?.obj("me")?.obj("profile")?.str("username")
                 ?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Missing canonical username in profileAttributes")
-            cachedUsername = username
-            username
         }
-    }
 
     private suspend fun fetchPlaylistsPage(
         query: SpotifyLibraryQuery,
         accessToken: String,
         clientToken: String
     ): SpotifyLibraryPage {
-        val username = ensureUsername(accessToken, clientToken)
+        val revision = checkNotNull(query.binding).generation
+        val context = currentCoroutineContext()
+        fun checkCurrent() {
+            context.ensureActive()
+            if (revision != generation) throw SpotifySessionException("CHANGED")
+        }
+        val username = ensureUsername(revision, accessToken, clientToken)
         val encodedUser = URLEncoder.encode(username, StandardCharsets.UTF_8.name())
-        val allPlaylists = ArrayList<SpotifyLibraryPlaylist>()
-        var rootOffset = 0
-        var pagesFetched = 0
-
-        while (pagesFetched < MAX_ROOTLIST_PAGES) {
+        val scan = scanPlaylists(query, MAX_ROOTLIST_PAGES) { rootOffset ->
+            checkCurrent()
             val url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/playlist/v2/user/$encodedUser/rootlist" +
                 "?decorate=revision,attributes,length,owner&from=$rootOffset&length=$ROOTLIST_CHUNK"
             val body = httpGet(url, desktopHeaders(accessToken, clientToken))
-            val parsed = parseRootlistChunk(body, rootOffset)
-            allPlaylists.addAll(parsed.playlists)
-            if (parsed.rawCount == 0) break
-            rootOffset += parsed.rawCount
-            pagesFetched++
-            val reachedTotal = parsed.totalRawLength != null && rootOffset >= parsed.totalRawLength
-            // A partial scan of folders is not evidence that the entire library is empty.
-            if (allPlaylists.isEmpty() && !reachedTotal && (parsed.truncated || parsed.totalRawLength != null)) {
-                require(parsed.truncated && pagesFetched < MAX_ROOTLIST_PAGES) { "Incomplete rootlist scan" }
-            }
-            if (reachedTotal || !parsed.truncated) break
-            if (allPlaylists.size >= query.offset + PAGE_SIZE + 1) break
+            checkCurrent()
+            parseRootlistChunk(body, rootOffset)
         }
-
-        val pageEntries: List<SpotifyLibraryEntry?> =
-            if (query.offset >= allPlaylists.size) {
-                emptyList()
-            } else {
-                allPlaylists.subList(query.offset, minOf(query.offset + PAGE_SIZE, allPlaylists.size))
-            }.map { playlist ->
-                if (playlist.name != FALLBACK_PLAYLIST_NAME) {
-                    playlist
-                } else {
-                    val meta = runCatching { fetchPlaylistHeader(playlist.id, accessToken, clientToken) }.getOrNull()
-                    if (meta != null) playlist.copy(name = meta.first ?: playlist.name, itemCount = meta.second ?: playlist.itemCount)
-                    else playlist
-                }
+        val pageEntries = scan.rows.map { playlist ->
+            checkCurrent()
+            if (playlist.name != FALLBACK_PLAYLIST_NAME) return@map playlist
+            val meta = try {
+                fetchPlaylistHeader(playlist.id, accessToken, clientToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // A missing optional title must not discard a valid directory.
             }
-        val hasMore = allPlaylists.size > query.offset + PAGE_SIZE
-        val total = if (!hasMore) allPlaylists.size else null
-        return SpotifyLibraryPage(
-            entries = pageEntries,
-            total = total,
-            next = if (hasMore) query.next() else null
-        )
+            if (meta == null) playlist else playlist.copy(
+                name = meta.first ?: playlist.name, itemCount = meta.second ?: playlist.itemCount
+            )
+        }
+        return SpotifyLibraryPage(pageEntries, scan.total, scan.next, query.binding, scan.stats)
     }
 
     private fun fetchPlaylistHeader(
@@ -221,6 +206,8 @@ internal class PlayPlayLibraryClient(
         val body = httpGet(url, desktopHeaders(accessToken, clientToken))
         val parsed = parsePlaylistV2Page(body)
         val uris = parsed.trackUris.filterNotNull()
+        currentCoroutineContext().ensureActive()
+        if (query.binding?.generation != generation) throw SpotifySessionException("CHANGED")
         val decoratedById = if (uris.isNotEmpty()) {
             val resp = pathfinderQuery(
                 operationName = "decorateContextTracks",

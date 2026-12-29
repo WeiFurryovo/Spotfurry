@@ -157,16 +157,17 @@ private fun WebLibraryControls(check: WebLibraryCheck, scopes: Set<String>?) {
     }
 
     val report = check.report
+    // Keep the recorded OAuth grants visible alongside the actual API result.
+    val missing = scopes == null || "playlist-read-private" !in scopes || "user-library-read" !in scopes
+    Caption(
+        text = when {
+            scopes == null -> "Web 读取权限未知"
+            missing -> "Web 读取权限不全"
+            else -> "已授权读取专辑和歌单"
+        },
+        color = if (missing) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
+    )
     if (report == null && request == null) {
-        val missing = scopes == null || "playlist-read-private" !in scopes || "user-library-read" !in scopes
-        Caption(
-            text = when {
-                scopes == null -> "Web 读取权限未知"
-                missing -> "Web 读取权限不全"
-                else -> "Web 已授权 · 访问未检查"
-            },
-            color = if (missing) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
-        )
         if (scopes != null) {
             val likes = "user-library-modify" in scopes
             val lists = "playlist-modify-private" in scopes || "playlist-modify-public" in scopes
@@ -183,7 +184,10 @@ private fun WebLibraryControls(check: WebLibraryCheck, scopes: Set<String>?) {
     AccountButton(if (request == null) "检查音乐库访问" else "正在检查 Web…", enabled = request == null) {
         if (foreground()) check.start()
     }
-    if (report != null) {
+    if (report?.sharedDenial == true) {
+        Caption("收藏专辑、Web 歌单均被拒绝（403）", color = SpotfurryColors.Amber)
+        Caption("请核对开发者后台的应用状态和账号访问资格。无需先清除登录。")
+    } else if (report != null) {
         WebReadStatus("收藏专辑", report.albums)
         WebReadStatus("Web 歌单", report.playlists)
     }

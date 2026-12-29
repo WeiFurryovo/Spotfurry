@@ -26,9 +26,11 @@ import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
-import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.presentation.components.AlbumAccess
@@ -64,7 +66,7 @@ internal fun rememberAlbumPreview(session: SpotifySession, client: SpotifyLibrar
             if (pending == null) {
                 model.refreshIfStale(SystemClock.elapsedRealtime())
             } else if (pending === model.pending) {
-                val result = client.load(session, pending)
+                val result = client.load(session, pending.copy(binding = LibraryBinding(LibraryOrigin.WEB, account)))
                 currentCoroutineContext().ensureActive()
                 if (current()) model.complete(pending, result, SystemClock.elapsedRealtime())
             }
@@ -79,7 +81,7 @@ internal fun ScalingLazyListScope.albumPreviewRows(
     visible: Boolean,
     onAccount: () -> Unit,
     onSearch: (SearchSource) -> Unit,
-    onOpen: (SpotifyLibrarySource) -> Unit
+    onOpen: (SpotifyLibraryQuery) -> Unit
 ) {
     val model = ui.model
     val page = model.page
@@ -98,7 +100,7 @@ internal fun ScalingLazyListScope.albumPreviewRows(
             if (ui.current()) {
                 if (model.access != AlbumAccess.READ) onAccount() else {
                     if (model.error == null && model.page?.entries?.isEmpty() == true) model.refresh()
-                    onOpen(SavedAlbums)
+                    onOpen(SpotifyLibraryQuery(SavedAlbums, binding = model.page?.binding))
                 }
             }
         }, secondaryLabel = subtitle, icon = Icons.Filled.Album.asPaintable(), colors = browseColors())
@@ -111,7 +113,7 @@ internal fun ScalingLazyListScope.albumPreviewRows(
     items(count = rows.size, key = { "album-${rows[it].id}" }) { index ->
         val album = rows[index]
         AlbumRow(album, list, "album-${album.id}", visible) {
-            if (ui.current() && model.page === page) onOpen(album)
+            if (ui.current() && model.page === page) onOpen(SpotifyLibraryQuery(album, binding = page?.binding))
         }
     }
 }

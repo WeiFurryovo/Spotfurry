@@ -32,7 +32,6 @@ import com.weifurry.spotfurry.playback.QueuePorts
 import com.weifurry.spotfurry.playback.WatchQueuePage
 import com.weifurry.spotfurry.playback.collectionSeed
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
-import com.weifurry.spotfurry.presentation.routes.matchLikedSongs
 import com.weifurry.spotfurry.playback.playbackPlan
 import com.weifurry.spotfurry.presentation.components.clearSpotifyCovers
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
@@ -118,25 +117,18 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** Use exactly the same metadata sources as the picker. No UI or account data in saved state. */
-private fun queueLoader(
-    session: SpotifySession, library: SpotifyLibraryClient, api: SpotifyPlaybackClient
+internal fun queueLoader(
+    session: SpotifySession, library: SpotifyLibraryClient
 ): QueuePageLoader = { feed, offset, current ->
     check(current())
     when (feed) {
         is QueueFeed.Library -> {
-            val query = SpotifyLibraryQuery(feed.source, offset)
-            WatchQueuePage.library(query, library.load(session, query).getOrThrow())
+            val query = SpotifyLibraryQuery(feed.source, offset, checkNotNull(feed.binding))
+            WatchQueuePage.library(query, library.load(session, query, current).getOrThrow())
         }
         is QueueFeed.Search -> {
-            val results = if (feed.liked) {
-                library.load(session, SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, offset))
-                    .getOrThrow().matchLikedSongs(feed.term)
-            } else {
-                session.authorized(requiredScope = "") { token ->
-                    if (current()) api.searchTracks(token, feed.term, offset)
-                    else Result.failure(SpotifySessionException("CHANGED"))
-                }.getOrThrow()
-            }
+            val results = library.searchTracks(session, feed.term, offset, feed.liked,
+                checkNotNull(feed.binding), current).getOrThrow()
             WatchQueuePage.search(feed.term, feed.liked, offset, results)
         }
         is QueueFeed.Single -> error("Single item has no other pages")
@@ -192,27 +184,36 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     var likedShelf by rememberSaveable { mutableStateOf(false) }
     var albumShelf by rememberSaveable { mutableStateOf(false) }
     var searchShelf by rememberSaveable { mutableStateOf<SearchSource?>(null) }
-    var shelf by remember(spotifySession) { mutableStateOf<Pair<Long, SpotifyLibrarySource>?>(null) }
+    var shelf by remember(spotifySession) { mutableStateOf<Pair<Long, SpotifyLibraryQuery>?>(null) }
     val localAccount by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val localQueue = watchPlayback.queue
     val queueView by localQueue.view.collectAsStateWithLifecycle()
-    val loadQueuePage = remember(spotifySession, libraryClient, spotifyPlaybackClient) {
-        queueLoader(spotifySession, libraryClient, spotifyPlaybackClient)
+    val loadQueuePage = remember(spotifySession, libraryClient) {
+        queueLoader(spotifySession, libraryClient)
     }
+    LaunchedEffect(playPlayLibrary, localAccount.revision) { playPlayLibrary.discardStale() }
     LaunchedEffect(account, localAccount.revision) {
-        if (shelf?.first != account) shelf = null
+        libraryClient.diagnostics.resetIfChanged(libraryClient.accounts(spotifySession))
+        val open = shelf
+        if (open != null && (open.first != spotifySession.accountGeneration() ||
+                !libraryClient.accounts(spotifySession).accepts(open.second))) {
+            // Never retain another account's playlist title, or reopen that list on the new account.
+            backStack.backFrom(SpotifyLibraryScreen)
+            shelf = null
+        }
         localQueue.accountChanged()
         if (appState.isSpotifyPlayback && !appState.isSpotifyNotice && !appState.remoteSnapshotFor(account)) {
             if (spotifySession.hasSession()) appState.openSpotifyRemote()
             else appState.disconnectSpotify("Spotify 已退出")
         }
     }
-    fun openShelf(source: SpotifyLibrarySource, search: SearchSource? = null) {
-        if (backStack.lastOrNull() == SpotifyLibraryScreen) return
+    fun openShelf(query: SpotifyLibraryQuery, search: SearchSource? = null) {
+        val source = query.source
+        if (backStack.lastOrNull() == SpotifyLibraryScreen || !libraryClient.accounts(spotifySession).accepts(query)) return
         searchShelf = search
         likedShelf = source == SpotifyLibrarySource.LikedSongs
         albumShelf = source == SpotifyLibrarySource.SavedAlbums || source is SpotifyLibraryAlbum
-        shelf = spotifySession.accountGeneration() to source
+        shelf = spotifySession.accountGeneration() to libraryClient.bind(spotifySession, query)
         navigateTo(SpotifyLibraryScreen)
     }
 
@@ -489,7 +490,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                         onSettings = { navigateTo(SettingsScreen) },
                                         onPlayer = ::showPlayer,
                                         onAccount = { navigateTo(SpotifyAccountScreen) },
-                                        onSearch = { openShelf(SpotifyLibrarySource.Playlists, search = it) },
+                                        onSearch = { openShelf(SpotifyLibraryQuery(), search = it) },
                                         onOpen = { openShelf(it) },
                                         playingTitle = live?.track?.title ?: appState.currentTrack.title.takeIf {
                                             appState.queue.isNotEmpty() && !appState.isSpotifyNotice
@@ -504,7 +505,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 session = spotifySession, client = libraryClient,
                                 visible = interactive && backStack.lastOrNull() == LibraryScreen,
                                 onAccount = { navigateTo(SpotifyAccountScreen) },
-                                onSearch = { openShelf(SpotifyLibrarySource.Playlists, search = it) },
+                                onSearch = { openShelf(SpotifyLibraryQuery(), search = it) },
                                 onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
                                 onOpen = { openShelf(it) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
@@ -514,7 +515,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         }
                         entry<SettingsScreen> {
                             SettingsRoute(
-                                session = spotifySession,
+                                session = spotifySession, library = libraryClient,
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
                                 onOpenPlayPlaySettings = { navigateTo(PlayPlaySettingsScreen) },
                                 onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
@@ -620,12 +621,12 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                             revision == PlayPlayStateBus.flow.value.revision
                                     })
                                 },
-                                initialSource = shelf?.takeIf { it.first == account }?.second
-                                    ?: when {
+                                initial = shelf?.takeIf { it.first == account }?.second
+                                    ?: SpotifyLibraryQuery(when {
                                         albumShelf -> SpotifyLibrarySource.SavedAlbums
                                         likedShelf -> SpotifyLibrarySource.LikedSongs
                                         else -> SpotifyLibrarySource.Playlists
-                                    },
+                                    }),
                                 playingUrl = if (live == null) {
                                     appState.currentTrack.webUrl.takeIf { appState.remoteSnapshotFor(account) && appState.isPlaying }
                                 } else watchSong()?.webUrl.takeIf { live?.track?.phase == WatchPhase.PLAYING },

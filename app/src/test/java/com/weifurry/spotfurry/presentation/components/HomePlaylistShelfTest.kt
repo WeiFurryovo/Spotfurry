@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.presentation.components
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
+import com.weifurry.spotfurry.playplay.PlaylistScanReason
+import com.weifurry.spotfurry.playplay.PlaylistScanStats
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
@@ -41,16 +45,41 @@ class HomePlaylistShelfTest {
     fun missingRowsAreNotAnEmptyAccountAndEmptyStateIdentifiesTheSource() {
         for ((revision, label) in listOf(null to "Web 账号", 2L to "本机账号")) {
             val shelf = HomePlaylistShelf(1, revision, true)
-            shelf.complete(requireNotNull(shelf.requested), Result.success(empty))
+            val binding = if (revision == null) LibraryBinding(LibraryOrigin.WEB, 1L)
+                else LibraryBinding(LibraryOrigin.LOCAL, revision)
+            shelf.complete(requireNotNull(shelf.requested), Result.success(empty.copy(binding = binding)))
             assertEquals("${label}暂无歌单", shelf.emptyLabel)
             for (page in listOf(SpotifyLibraryPage(listOf(null), 1, null),
                 SpotifyLibraryPage(emptyList(), 4, null), SpotifyLibraryPage(emptyList(), null, next))) {
                 shelf.refresh()
-                shelf.complete(requireNotNull(shelf.requested), Result.success(page))
+                assertEquals(binding, shelf.requested?.binding)
+                shelf.complete(requireNotNull(shelf.requested), Result.success(page.copy(binding = binding)))
                 assertEquals("${label}的歌单暂不可用", shelf.emptyLabel)
-                assertEquals(page.next, shelf.next)
+                assertEquals(page.next?.copy(binding = binding), shelf.next)
             }
         }
+    }
+
+    @Test fun emptyLabelsRequireEvidenceAndPageLimitsAreNotAnEnd() {
+        val shelf = HomePlaylistShelf(1, 2L, true)
+        shelf.complete(requireNotNull(shelf.requested), Result.success(empty))
+        assertEquals("尚未确认歌单来源", shelf.emptyLabel)
+        shelf.refresh()
+        val web = LibraryBinding(LibraryOrigin.WEB, 1L)
+        shelf.complete(requireNotNull(shelf.requested), Result.success(empty.copy(binding = web)))
+        assertEquals("Web 账号暂无歌单", shelf.emptyLabel)
+        val local = HomePlaylistShelf(1, 2L, true)
+        val bound = LibraryBinding(LibraryOrigin.LOCAL, 2L)
+        val stats = PlaylistScanStats(100, 1, 10, null, PlaylistScanReason.PAGE_LIMIT)
+        val limited = SpotifyLibraryPage(listOf(morning), null, null, bound, stats)
+        local.complete(requireNotNull(local.requested), Result.success(limited))
+        assertTrue(local.limited)
+        assertTrue(!limited.copy(entries = emptyList()).emptyFirstPage)
+        local.refresh()
+        local.complete(requireNotNull(local.requested), Result.success(empty.copy(binding = web)))
+        assertNotNull(local.error)
+        assertEquals(listOf(morning), local.playlists)
+        assertEquals(bound, local.binding)
     }
 
     @Test

@@ -15,7 +15,9 @@ import com.weifurry.spotfurry.presentation.routes.SearchSource.CATALOG
 import com.weifurry.spotfurry.presentation.routes.SearchSource.LIKED
 import com.weifurry.spotfurry.presentation.routes.SearchWindow
 import com.weifurry.spotfurry.presentation.routes.libraryBackTarget
-import com.weifurry.spotfurry.presentation.routes.matchLikedSongs
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
+import com.weifurry.spotfurry.data.spotify.matchLikedSongs
 import com.weifurry.spotfurry.presentation.routes.matchesPlayback
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -172,6 +174,29 @@ class MusicSearchStateTest {
         assertEquals(10, state.window?.offset)
         assertNull(state.window?.page)
         assertEquals("雨", state.window?.term)
+    }
+
+    @Test fun paginationAndRetryKeepTheOriginalSearchAccountEvenAfterAnEmptyResult() = runBlocking {
+        val local = LibraryBinding(LibraryOrigin.LOCAL, 4L)
+        val web = LibraryBinding(LibraryOrigin.WEB, 4L)
+        var active = local
+        val state = MusicSearchState { active }
+        state.edit("雨")
+        state.submit(LIKED)
+        val first = requireNotNull(state.window)
+        assertEquals(local, first.binding)
+        first.load({ true }) { Result.success(TrackSearchPage(emptyList(), 10, local)) }
+        active = web
+        state.submit(LIKED, 10)
+        val second = requireNotNull(state.window)
+        assertEquals(local, second.binding)
+        second.load({ true }) { Result.success(page.copy(binding = web)) }
+        assertNull(second.page)
+        assertTrue(second.error.orEmpty().contains("来源"))
+        state.submit(LIKED, 10)
+        assertEquals(local, state.window?.binding)
+        state.submit(CATALOG)
+        assertEquals(web, state.window?.binding)
     }
 
     @Test fun likedFilterChecksTitleAndArtistInOnePageEvenIfNoRowsMatch() {

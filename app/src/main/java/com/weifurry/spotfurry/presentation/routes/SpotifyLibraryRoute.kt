@@ -62,6 +62,7 @@ import com.google.android.horologist.media.ui.material3.components.controls.Play
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
 import com.google.android.horologist.media.ui.material3.components.display.TextMediaDisplay
 import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
+import com.weifurry.spotfurry.data.spotify.LibraryRead
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
 import com.weifurry.spotfurry.data.spotify.spotifyAlbumHint
@@ -80,6 +81,7 @@ import com.weifurry.spotfurry.data.spotify.connectDeviceHint
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
 import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 import com.weifurry.spotfurry.diagnostics.WatchDrmReport
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.playback.ActivePlayback
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.Readiness
@@ -237,7 +239,7 @@ internal fun WatchQueuePage.matchesPlayback(
 
 @Composable
 internal fun SpotifyLibraryRoute(
-    initialSource: SpotifyLibrarySource,
+    initial: SpotifyLibraryQuery,
     searchMode: SearchSource?,
     playingUrl: String?,
     playingSlot: Pair<String, Int>? = null,
@@ -259,24 +261,42 @@ internal fun SpotifyLibraryRoute(
     val account = session.accountChanges.collectAsStateWithLifecycle().value
     val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val playPlayLibraryKey = playPlayState.libraryRevision
+    // Do not even draw a stale collection header during the account-change transition.
+    if (!client.accounts(session).accepts(initial)) {
+        MessageMediaDisplay(message = "音乐库来源已变化，请重新打开")
+        return
+    }
+    val initialSource = initial.source
     val rootSource = if (initialSource == SavedAlbums || initialSource is SpotifyLibraryAlbum) SavedAlbums else Playlists
     // A player-login change invalidates a song choice, not the Web account's album list.
     val browsingKey = playPlayLibraryKey.takeUnless { rootSource == SavedAlbums }
-    fun newRoot() = LibraryWindow(SpotifyLibraryQuery(rootSource))
-    var root by remember(session, client, account, browsingKey, initialSource) {
+    fun newRoot() = LibraryWindow(client.bind(session,
+        if (initialSource == rootSource) initial else SpotifyLibraryQuery(rootSource)))
+    var root by remember(session, client, account, browsingKey, initial) {
         mutableStateOf(newRoot())
     }
-    var detail by remember(session, client, account, browsingKey, initialSource) {
-        mutableStateOf(initialSource.takeUnless { it.isLibraryIndex() }?.let { LibraryWindow(SpotifyLibraryQuery(it)) })
+    var detail by remember(session, client, account, browsingKey, initial) {
+        mutableStateOf(initial.takeUnless { initialSource.isLibraryIndex() }?.let { LibraryWindow(client.bind(session, it)) })
     }
-    var selected by remember(session, client, account, playPlayLibraryKey, initialSource) {
+    var selected by remember(session, client, account, playPlayLibraryKey, initial) {
         mutableStateOf<SongSelection?>(null)
     }
     var leaving by remember(session, client) { mutableStateOf(false) }
     val window = detail ?: root
     // The existing library destination owns search and the same song/device chooser.
     // Only the generic screen kind survives recreation; never persist queries or results.
-    val search = searchMode?.let { mode -> remember(root, mode) { MusicSearchState(mode) } }
+    val search = searchMode?.let { mode ->
+        remember(root, mode) {
+            val owner = client.accounts(session)
+            MusicSearchState(mode) { target ->
+                owner.binding(when (target) {
+                    SearchSource.LIKED -> LibraryRead.LIKES
+                    SearchSource.CATALOG -> LibraryRead.TRACK_SEARCH
+                    SearchSource.ALBUM -> LibraryRead.ALBUM_SEARCH
+                })
+            }
+        }
+    }
     val searchRoot = search != null && window === root
     val selection = selected
     val song = selection?.song
@@ -301,7 +321,8 @@ internal fun SpotifyLibraryRoute(
 
     fun show(query: SpotifyLibraryQuery) {
         if (!current()) return
-        if (query.source == rootSource) root = LibraryWindow(query) else detail = LibraryWindow(query)
+        val next = LibraryWindow(client.bind(session, query))
+        if (query.source == rootSource) root = next else detail = next
     }
 
     fun leave(action: () -> Unit) {
@@ -411,9 +432,9 @@ internal fun SpotifyLibraryRoute(
         if (search != null && searchRoot) {
             MusicSearchRoute(
                 state = search, column = rootScroll, session = session, library = client,
-                api = playbackClient, visible = visible, current = ::stillCurrent,
+                visible = visible, current = ::stillCurrent,
                 playingUrl = playingUrl, playingSlot = playingSlot,
-                onSong = ::select, onCollection = { show(SpotifyLibraryQuery(it)) },
+                onSong = ::select, onCollection = ::show,
                 onAccount = { leave(onAccount) }, onBack = ::back
             )
             return
@@ -694,7 +715,7 @@ private fun CatalogRoute(
             } else if (source == Playlists) {
                 item { DefaultEntityScreenHeader("歌单") }
                 item {
-                    Chip("已点赞的歌曲", { show(SpotifyLibraryQuery(LikedSongs)) },
+                    Chip("已点赞的歌曲", { show(SpotifyLibraryQuery(LikedSongs, binding = query.binding)) },
                         icon = Icons.Filled.Favorite.asPaintable(), colors = colors)
                 }
             } else {
@@ -773,12 +794,12 @@ private fun CatalogRoute(
                     item(key = slot) {
                         when (entry) {
                             is SpotifyLibraryAlbum -> AlbumRow(entry, column.state, slot, visible) {
-                                show(SpotifyLibraryQuery(entry))
+                                show(SpotifyLibraryQuery(entry, binding = page.binding))
                             }
                             is SpotifyLibraryPlaylist -> {
                                 val image = rememberSpotifyArtwork(entry.coverUrl)
                                 Chip(
-                                    label = entry.name, onClick = { show(SpotifyLibraryQuery(entry)) },
+                                    label = entry.name, onClick = { show(SpotifyLibraryQuery(entry, binding = page.binding)) },
                                     colors = colors, largeIcon = true,
                                     icon = {
                                         if (image != null) key(image) {
@@ -803,6 +824,9 @@ private fun CatalogRoute(
                         }
                     }
                 }
+            }
+            if (page?.limited == true) item {
+                MessageMediaDisplay(message = "只显示部分歌单 · 已达扫描上限")
             }
             page?.next?.let { next ->
                 item { Chip("下一页", { show(next) }, icon = Icons.AutoMirrored.Filled.KeyboardArrowRight.asPaintable(), colors = colors) }

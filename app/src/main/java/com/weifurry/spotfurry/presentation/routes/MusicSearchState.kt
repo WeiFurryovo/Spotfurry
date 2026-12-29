@@ -3,6 +3,7 @@ package com.weifurry.spotfurry.presentation.routes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
 import com.weifurry.spotfurry.data.spotify.AlbumSearchPage
 import com.weifurry.spotfurry.data.spotify.Denial
 import com.weifurry.spotfurry.data.spotify.LAST_SEARCH_OFFSET
@@ -11,8 +12,6 @@ import com.weifurry.spotfurry.data.spotify.MusicSearchPage
 import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyApiException
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
-import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
-import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.data.spotify.TrackSearchPage
 import com.weifurry.spotfurry.data.spotify.spotifyHint
@@ -26,7 +25,10 @@ internal enum class SearchSource(val title: String) {
 }
 
 // One in-memory page per explicit submission. Identity, not text equality, fences late results.
-internal class SearchWindow(val source: SearchSource, val term: String, val offset: Int) {
+internal class SearchWindow(
+    val source: SearchSource, val term: String, val offset: Int, private val expected: LibraryBinding? = null
+) {
+    val binding get() = result?.binding ?: expected
     private var result by mutableStateOf<MusicSearchPage?>(null)
     val page get() = result as? TrackSearchPage
     val albumPage get() = result as? AlbumSearchPage
@@ -47,7 +49,8 @@ internal class SearchWindow(val source: SearchSource, val term: String, val offs
         currentCoroutineContext().ensureActive()
         if (!current() || !loading) return
         result.onSuccess { value ->
-            if ((value is AlbumSearchPage) == (source == SearchSource.ALBUM)) this.result = value
+            if (expected != null && value.binding != expected) error = "搜索来源已变化，请重新打开"
+            else if ((value is AlbumSearchPage) == (source == SearchSource.ALBUM)) this.result = value
             else error = "搜索结果格式异常，请重试"
         }.onFailure { failure ->
             error = when {
@@ -65,7 +68,10 @@ internal class SearchWindow(val source: SearchSource, val term: String, val offs
     }
 }
 
-internal class MusicSearchState(initialSource: SearchSource = SearchSource.CATALOG) {
+internal class MusicSearchState(
+    initialSource: SearchSource = SearchSource.CATALOG,
+    private val resolve: (SearchSource) -> LibraryBinding? = { null }
+) {
     var catalogSource by mutableStateOf(initialSource)
         private set
     var text by mutableStateOf("")
@@ -99,15 +105,7 @@ internal class MusicSearchState(initialSource: SearchSource = SearchSource.CATAL
         if (term.isEmpty()) return
         val prior = window
         if (prior?.loading == true && prior.source == source && prior.offset == offset) return
-        window = SearchWindow(source, term, offset)
+        val inherited = prior?.takeIf { it.source == source && it.term == term }?.binding
+        window = SearchWindow(source, term, offset, inherited ?: resolve(source))
     }
-}
-
-// The existing library transport receives only a page number, never the search term.
-internal fun SpotifyLibraryPage.matchLikedSongs(term: String): TrackSearchPage {
-    val words = term.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val songs = entries.filterIsInstance<SpotifyLibrarySong>().filter { song ->
-        words.all { song.name.contains(it, ignoreCase = true) || song.artists.contains(it, ignoreCase = true) }
-    }
-    return TrackSearchPage(songs, next?.offset)
 }

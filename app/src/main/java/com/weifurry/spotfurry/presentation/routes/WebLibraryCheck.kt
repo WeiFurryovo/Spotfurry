@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 internal class WebLibraryCheck(private val session: SpotifySession, private val generation: Long) {
     class Request
     data class Status(val text: String, val failed: Boolean = false)
-    data class Report(val albums: Status, val playlists: Status?)
+    data class Report(val albums: Status, val playlists: Status?, val sharedDenial: Boolean = false)
 
     var pending by mutableStateOf<Request?>(null)
         private set
@@ -73,16 +73,22 @@ internal class WebLibraryCheck(private val session: SpotifySession, private val 
             currentCoroutineContext().ensureActive()
             if (!current()) return
             val albums = first.getOrElse { Status(it.spotifyAlbumHint(), failed = true) }
-            val playlists = if (first.exceptionOrNull().canCheckPlaylists()) {
-                read(SpotifyLibraryQuery(Playlists)).getOrElse { Status(it.spotifyLibraryHint(), failed = true) }
-            } else null
+            val second = if (first.exceptionOrNull().canCheckPlaylists()) read(SpotifyLibraryQuery(Playlists)) else null
             currentCoroutineContext().ensureActive()
-            if (current()) report = Report(albums, playlists)
+            if (!current()) return
+            // Compare typed failures from this single check, not localized strings or cached results.
+            // Two refusals do not prove an allowlist issue or a particular account state.
+            val shared = first.exceptionOrNull().unknownForbidden() && second?.exceptionOrNull().unknownForbidden()
+            val playlists = second?.getOrElse { Status(it.spotifyLibraryHint(), failed = true) }
+            report = Report(albums, playlists, sharedDenial = shared)
         } finally {
             if (pending === request) pending = null
         }
     }
 }
+
+private fun Throwable?.unknownForbidden() =
+    this is SpotifyApiException && statusCode == 403 && denial == Denial.UNKNOWN
 
 // Only endpoint-specific failures warrant a second request. Stop on session,
 // transport, rate limit, app allowlist and other service-wide failures.

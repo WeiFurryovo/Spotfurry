@@ -1,6 +1,9 @@
 package com.weifurry.spotfurry.data.spotify
 
-import com.weifurry.spotfurry.playplay.PlayPlayLibraryClient
+import com.weifurry.spotfurry.playplay.PlaylistScanReason
+import com.weifurry.spotfurry.playplay.PlaylistScanStats
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -76,7 +79,8 @@ internal data class SpotifyLibrarySong(
 
 internal data class SpotifyLibraryQuery(
     val source: SpotifyLibrarySource = SpotifyLibrarySource.Playlists,
-    val offset: Int = 0
+    val offset: Int = 0,
+    val binding: LibraryBinding? = null
 ) {
     // Saved albums embed track pages in each row; bound the watch's JSON working set.
     val pageSize = if (source == SpotifyLibrarySource.SavedAlbums) 5 else PAGE_SIZE
@@ -108,25 +112,96 @@ internal data class SpotifyLibraryPage(
     // Keep the original slots, including removed items and repeated songs.
     val entries: List<SpotifyLibraryEntry?>,
     val total: Int?,
-    val next: SpotifyLibraryQuery?
+    val next: SpotifyLibraryQuery?,
+    val binding: LibraryBinding? = null,
+    val scan: PlaylistScanStats? = null
 ) {
-    // Only a first page with no rows or evidence of more items can describe an
-    // empty library. A page of unavailable entries is still a successful read.
-    val emptyFirstPage get() = entries.isEmpty() && next == null && (total == null || total == 0)
+    // An incomplete scan or a page of unavailable entries is not an empty library.
+    val emptyFirstPage get() = entries.isEmpty() && next == null && (total == null || total == 0) && scan?.complete != false
+    val limited get() = scan?.reason == PlaylistScanReason.PAGE_LIMIT
 }
 
 internal class SpotifyLibraryClient(
-    private val playPlayLibrary: PlayPlayLibraryClient? = null,
-    private val api: SpotifyPlaybackClient = SpotifyPlaybackClient()
+    private val local: LocalLibrarySource? = null,
+    private val api: WebLibraryApi = SpotifyPlaybackClient()
 ) {
-    suspend fun load(session: SpotifySession, query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> {
-        // Saved albums and their catalog track pages must use the same Web account,
-        // including when the independent watch player is also enabled.
-        if (!query.albumQuery && playPlayLibrary?.canUse() == true) return playPlayLibrary.load(query)
-        return session.authorized(query.requiredScope) { accessToken ->
-            val body = api.libraryGet(accessToken, query)
-                .getOrElse { return@authorized Result.failure(it) }
-            withContext(Dispatchers.Default) { decodeResult(query, body) }
+    val diagnostics = LibraryDiagnostics()
+    fun accounts(session: SpotifySession) = LibraryAccounts(session.accountGeneration(), local?.generation)
+
+    fun bind(session: SpotifySession, query: SpotifyLibraryQuery) = if (query.binding != null) query
+        else query.copy(binding = accounts(session).binding(query.source.read))
+
+    // Select once, never on a failure. Check the same binding on entry, after any
+    // Web renewal and before publication. An unrelated local change doesn't break Web albums.
+    private suspend fun <T> routed(
+        session: SpotifySession, read: LibraryRead, expected: LibraryBinding?, current: () -> Boolean,
+        send: suspend (LibraryBinding, () -> Boolean) -> Result<T>
+    ): Result<T> {
+        currentCoroutineContext().ensureActive()
+        val owner = accounts(session)
+        val binding = owner.binding(read)
+        fun valid() = current() && accounts(session).binding(read) == binding
+        if ((expected != null && binding != expected) || !valid()) return changed()
+        val ticket = diagnostics.begin(owner, read)
+        val result = send(binding, ::valid)
+        currentCoroutineContext().ensureActive()
+        val failure = result.exceptionOrNull()
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        if (!valid()) return changed()
+        diagnostics.finish(ticket, accounts(session), result)
+        return result
+    }
+
+    private fun <T> changed(): Result<T> = Result.failure(SpotifySessionException("CHANGED"))
+
+    suspend fun load(
+        session: SpotifySession, query: SpotifyLibraryQuery, current: () -> Boolean = { true }
+    ): Result<SpotifyLibraryPage> = routed(session, query.source.read, query.binding, current) { binding, valid ->
+        val request = query.copy(binding = binding)
+        val result = when (binding.origin) {
+            LibraryOrigin.LOCAL -> checkNotNull(local).load(request)
+            LibraryOrigin.WEB -> session.authorized(request.requiredScope) { accessToken ->
+                if (!valid()) return@authorized changed()
+                val body = api.libraryGet(accessToken, request).getOrElse { return@authorized Result.failure(it) }
+                withContext(Dispatchers.Default) { decodeResult(request, body) }
+            }
+        }
+        result.map { page ->
+            if ((page.binding != null && page.binding != binding) ||
+                (page.next?.binding != null && page.next.binding != binding)) return@routed changed()
+            val next = page.next?.copy(binding = binding)
+            if (next != null && next != request.next()) return@routed Result.failure(SpotifySessionException("DATA"))
+            page.copy(binding = binding, next = next)
+        }
+    }
+
+    suspend fun searchTracks(
+        session: SpotifySession, term: String, offset: Int, liked: Boolean,
+        binding: LibraryBinding?, current: () -> Boolean = { true }
+    ): Result<TrackSearchPage> {
+        if (liked) return load(session, SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, offset, binding), current)
+            .map { it.matchLikedSongs(term) }
+        return routed(session, LibraryRead.TRACK_SEARCH, binding, current) { actual, valid ->
+            session.authorized("") { token ->
+                if (!valid()) return@authorized changed()
+                api.searchTracks(token, term, offset).map { page ->
+                    if (page.binding != null && page.binding != actual) return@authorized changed()
+                    page.copy(binding = actual)
+                }
+            }
+        }
+    }
+
+    suspend fun searchAlbums(
+        session: SpotifySession, term: String, offset: Int,
+        binding: LibraryBinding?, current: () -> Boolean = { true }
+    ): Result<AlbumSearchPage> = routed(session, LibraryRead.ALBUM_SEARCH, binding, current) { actual, valid ->
+        session.authorized("") { token ->
+            if (!valid()) return@authorized changed()
+            api.searchAlbums(token, term, offset).map { page ->
+                if (page.binding != null && page.binding != actual) return@authorized changed()
+                page.copy(binding = actual)
+            }
         }
     }
 

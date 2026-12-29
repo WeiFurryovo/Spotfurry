@@ -22,7 +22,7 @@ internal class SpotifyPlaybackClient(
             ignoreUnknownKeys = true
         },
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
-) {
+) : WebLibraryApi {
     suspend fun currentPlayback(accessToken: String): Result<SpotifyPlaybackSnapshot?> =
         runCatching {
             require(accessToken.isNotBlank()) { "缺少 Spotify access token" }
@@ -39,7 +39,7 @@ internal class SpotifyPlaybackClient(
             decodePlayback(response.body)
         }.mapFailure("无法读取 Spotify 当前播放")
 
-    internal suspend fun libraryGet(
+    override suspend fun libraryGet(
         accessToken: String,
         query: SpotifyLibraryQuery
     ): Result<String> =
@@ -48,13 +48,13 @@ internal class SpotifyPlaybackClient(
             requestSpotifyApi(accessToken, "GET", query.pathAndQuery).body
         }.mapFailure("无法读取音乐库")
 
-    internal suspend fun searchTracks(
+    override suspend fun searchTracks(
         accessToken: String,
         text: String,
         offset: Int
     ): Result<TrackSearchPage> = searchCatalog(accessToken, text, offset, ::trackSearchPath, ::decodeTrackSearch)
 
-    internal suspend fun searchAlbums(
+    override suspend fun searchAlbums(
         accessToken: String,
         text: String,
         offset: Int

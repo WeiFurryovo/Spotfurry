@@ -230,4 +230,171 @@ class PlayPlayLibraryParserTest {
         assertFalse(map[t2]?.playable == true)
         assertNull(map["missing"])
     }
+
+    @Test
+    fun scanInheritsLengthAfterAShortFirstBatchWithNoFlag() {
+        val id = "P".repeat(22)
+        val offsets = mutableListOf<Int>()
+        val result = scanPlaylists(SpotifyLibraryQuery(), maxPages = 3) { offset ->
+            offsets += offset
+            val body = when (offset) {
+                0 -> """{"length":4,"contents":{"items":[{"uri":"spotify:playlist:$id"}]}}"""
+                1 -> """{"contents":{"items":[{"uri":"spotify:start-group:1:F"}],"truncated":false}}"""
+                2 -> """{"contents":{"items":[{"uri":"spotify:user:u:playlist:$id"},{"uri":"spotify:end-group:1"}]}}"""
+                else -> error("Unexpected read")
+            }
+            PlayPlayLibraryClient.parseRootlistChunk(body, offset)
+        }
+        assertEquals(listOf(0, 1, 2), offsets)
+        assertEquals(listOf(id, id), result.rows.map { it.id })
+        assertEquals(2, result.total)
+        assertNull(result.next)
+        assertEquals(PlaylistScanStats(4, 2, 3, 4, PlaylistScanReason.TOTAL), result.stats)
+    }
+
+    @Test
+    fun scanContinuesAfterFirstFolderOnlyBatchWithFalseFlag() {
+        val list = syntheticPlaylists(1)
+        val result = scanPlaylists(SpotifyLibraryQuery(), 2) { offset ->
+            when (offset) {
+                0 -> chunk(raw = 2, length = 3, truncated = false)
+                2 -> chunk(list)
+                else -> error("Unexpected read")
+            }
+        }
+        assertEquals(list, result.rows)
+        assertEquals(1, result.total)
+        assertTrue(result.stats.complete)
+    }
+
+    @Test
+    fun scanKeepsOnlyRequestedRowsAndStopsAtFirstVisibleLookahead() {
+        val lists = syntheticPlaylists(21)
+        val result = scanPlaylists(SpotifyLibraryQuery(offset = 10), 10) { offset ->
+            when (offset) {
+                0 -> chunk(lists.take(12), raw = 14, length = 100)
+                14 -> chunk(lists.subList(12, 20), raw = 9)
+                23 -> chunk(raw = 2)
+                25 -> chunk(lists.takeLast(1))
+                else -> error("Unexpected read")
+            }
+        }
+        assertEquals(lists.subList(10, 20), result.rows)
+        assertNull(result.total)
+        assertEquals(20, result.next?.offset)
+        assertEquals(PlaylistScanStats(26, 21, 4, 100, PlaylistScanReason.LOOKAHEAD), result.stats)
+    }
+
+    @Test
+    fun scanWithoutLengthUsesFlagsAndCountsFinalBatchEvenWithLookahead() {
+        val lists = syntheticPlaylists(12)
+        fun page(start: Int) = scanPlaylists(SpotifyLibraryQuery(offset = start), 3) { offset ->
+            when (offset) {
+                0 -> chunk(lists.take(4), raw = 6, truncated = true)
+                6 -> chunk(lists.drop(4), truncated = false)
+                else -> error("Unexpected read")
+            }
+        }
+        val first = page(0)
+        assertEquals(lists.take(10), first.rows)
+        assertEquals(10, first.next?.offset)
+        assertEquals(12, first.total)
+        assertEquals(PlaylistScanReason.NOT_TRUNCATED, first.stats.reason)
+        val last = page(10)
+        assertEquals(lists.drop(10), last.rows)
+        assertNull(last.next)
+        assertEquals(12, last.total)
+        assertTrue(page(20).rows.isEmpty())
+    }
+
+    @Test
+    fun scanAcceptsGenuineEmptyAndCompleteFolderOnlyDirectories() {
+        for (batch in listOf(chunk(), chunk(length = 0), chunk(raw = 2, length = 2))) {
+            val result = scanPlaylists(SpotifyLibraryQuery(), 1) { batch }
+            assertTrue(result.rows.isEmpty())
+            assertEquals(0, result.total)
+            assertNull(result.next)
+            assertTrue(result.stats.complete)
+        }
+    }
+
+    @Test
+    fun scanAtCapKeepsUsableRowsWithoutClaimingAnEndOrSkippingMissingSlots() {
+        for (count in listOf(1, 10)) {
+            val lists = syntheticPlaylists(count)
+            val result = scanPlaylists(SpotifyLibraryQuery(), 1) { chunk(lists, truncated = true) }
+            assertEquals(lists, result.rows)
+            assertNull(result.total)
+            assertNull(result.next)
+            assertFalse(result.stats.complete)
+            assertEquals(PlaylistScanReason.PAGE_LIMIT, result.stats.reason)
+        }
+    }
+
+    @Test
+    fun scanAtCapNeverConfusesFoldersOrEarlierRowsWithAnEmptyRequestedPage() {
+        for (start in listOf(0, 10)) {
+            val failure = assertThrows(PlaylistScanException::class.java) {
+                scanPlaylists(SpotifyLibraryQuery(offset = start), 2) { offset ->
+                    if (offset == 0) chunk(syntheticPlaylists(start), raw = 10, length = 30) else chunk(raw = 2)
+                }
+            }
+            assertEquals(PlaylistScanStats(12, start, 2, 30, PlaylistScanReason.PAGE_LIMIT), failure.stats)
+        }
+    }
+
+    @Test
+    fun scanRejectsConflictingLengthsAndTruncationAtDeclaredEnd() {
+        for (batch in listOf(chunk(raw = 1, length = 4), chunk(raw = 3), chunk(raw = 2, truncated = true))) {
+            val failure = assertThrows(PlaylistScanException::class.java) {
+                scanPlaylists(SpotifyLibraryQuery(), 2) { offset ->
+                    if (offset == 0) chunk(raw = 1, length = 3) else batch
+                }
+            }
+            assertEquals(PlaylistScanStats(1, 0, 2, 3, PlaylistScanReason.LENGTH_CONFLICT), failure.stats)
+        }
+    }
+
+    @Test
+    fun scanRejectsEmptyContinuationAndChecksRawOffsetOverflow() {
+        for (first in listOf(chunk(raw = 2, length = 3), chunk(raw = 2, truncated = true))) {
+            val failure = assertThrows(PlaylistScanException::class.java) {
+                scanPlaylists(SpotifyLibraryQuery(), 10) { if (it == 0) first else chunk() }
+            }
+            assertEquals(PlaylistScanReason.NO_PROGRESS, failure.stats.reason)
+            assertEquals(2, failure.stats.pages)
+        }
+        val overflow = assertThrows(PlaylistScanException::class.java) {
+            scanPlaylists(SpotifyLibraryQuery(), 3) { chunk(raw = if (it == 0) Int.MAX_VALUE else 1, truncated = true) }
+        }
+        assertEquals(PlaylistScanReason.OFFSET_OVERFLOW, overflow.stats.reason)
+        assertEquals(Int.MAX_VALUE, overflow.stats.rawCount)
+    }
+
+    @Test
+    fun scanSanitizesParserFailuresButPropagatesCancellation() {
+        val failure = assertThrows(PlaylistScanException::class.java) {
+            scanPlaylists(SpotifyLibraryQuery(), 3) { offset ->
+                if (offset == 0) chunk(syntheticPlaylists(1), length = 3)
+                else throw IllegalArgumentException("Synthetic private metadata")
+            }
+        }
+        assertEquals(PlaylistScanStats(1, 1, 2, 3, PlaylistScanReason.INVALID_CHUNK), failure.stats)
+        assertFalse(failure.toString().contains("Synthetic private metadata"))
+        assertNull(failure.cause)
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            scanPlaylists(SpotifyLibraryQuery(), 1) { throw java.util.concurrent.CancellationException() }
+        }
+    }
+
+    private fun syntheticPlaylists(count: Int) = List(count) { index ->
+        SpotifyLibraryPlaylist(index.toString().padStart(22, '0'), "List $index", index)
+    }
+
+    private fun chunk(
+        rows: List<SpotifyLibraryPlaylist> = emptyList(),
+        raw: Int = rows.size,
+        length: Int? = null,
+        truncated: Boolean = false
+    ) = PlayPlayLibraryClient.RootlistChunk(rows, raw, length, truncated)
 }

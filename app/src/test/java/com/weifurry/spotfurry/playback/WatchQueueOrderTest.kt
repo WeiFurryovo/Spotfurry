@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.playback
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
@@ -29,11 +31,12 @@ class WatchQueueOrderTest {
             page(offset)
         }
 
-        fun page(offset: Int): WatchQueuePage {
+        fun page(offset: Int, binding: LibraryBinding? = null): WatchQueuePage {
             val query = SpotifyLibraryQuery(source, offset)
             val end = minOf(offset + query.pageSize, rows.size)
             val next = if (end < rows.size) query.next() else null
-            return WatchQueuePage.library(query, SpotifyLibraryPage(rows.subList(offset, end), rows.size, next))
+            val page = SpotifyLibraryPage(rows.subList(offset, end), rows.size, next, binding = binding)
+            return WatchQueuePage.library(query, page)
         }
     }
 
@@ -155,7 +158,7 @@ class WatchQueueOrderTest {
         assertEquals(listOf(20, 0), sparse.reads)
     }
 
-    private fun search(offset: Int): WatchQueuePage {
+    private fun search(offset: Int, binding: LibraryBinding? = null): WatchQueuePage {
         val songs = when (offset) {
             0 -> listOf(song(0), song(1, playable = false), song(2))
             10 -> emptyList()
@@ -163,7 +166,41 @@ class WatchQueueOrderTest {
             else -> error("Unexpected search offset $offset")
         }
         val next = if (offset == 50) null else offset + 10
-        return WatchQueuePage.search("test", false, offset, TrackSearchPage(songs, next))
+        return WatchQueuePage.search("test", false, offset, TrackSearchPage(songs, next, binding = binding))
+    }
+
+    @Test fun libraryRejectsConflictingQueryAndPageBindings() {
+        val binding = LibraryBinding(LibraryOrigin.LOCAL, 7L)
+        val source = SpotifyLibraryPlaylist("p".repeat(22), "Playlist", 1)
+        val query = SpotifyLibraryQuery(source, binding = binding)
+        val page = SpotifyLibraryPage(listOf(song(0)), 1, null, binding = binding.copy())
+        assertEquals(binding, WatchQueuePage.library(query, page).feed.binding)
+        val other = page.copy(binding = binding.copy(generation = 8L))
+        assertTrue(runCatching { WatchQueuePage.library(query, other) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun samePlaylistOrSearchCannotChangeBindingOnReload() = runBlocking {
+        val web = LibraryBinding(LibraryOrigin.WEB, 7L)
+        val local = web.copy(origin = LibraryOrigin.LOCAL)
+        val conflicts = listOf(web to local, local to local.copy(generation = 8L), web to null, null to local)
+        for (page in listOf(library::page, ::search)) {
+            for ((initial, other) in conflicts) {
+                val first = page(0, initial)
+                val next = first.feed.size
+                var response = page(next, other)
+                assertEquals(first.sourceKey, response.sourceKey)
+                val pages = QueuePages(first) { feed, offset, _ ->
+                    assertEquals(initial, feed.binding)
+                    assertEquals(next, offset)
+                    response
+                }
+                assertTrue(runCatching { pages.get(next) { true } }.exceptionOrNull() is IllegalStateException)
+                assertNull(pages.cached(next))
+                response = page(next, initial?.copy())
+                assertSame(response, pages.get(next) { true })
+                assertSame(response, pages.cached(next))
+            }
+        }
     }
 
     @Test fun unknownTotalFollowsNextAcrossShortAndEmptyPagesEvenAfterEviction() = runBlocking {

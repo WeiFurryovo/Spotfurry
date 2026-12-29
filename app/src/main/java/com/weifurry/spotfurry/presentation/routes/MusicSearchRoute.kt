@@ -36,9 +36,7 @@ import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
-import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifySession
-import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.playback.WatchQueuePage
 import com.weifurry.spotfurry.playback.WatchQueueSeed
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
@@ -51,13 +49,12 @@ internal fun MusicSearchRoute(
     column: ScalingLazyColumnState,
     session: SpotifySession,
     library: SpotifyLibraryClient,
-    api: SpotifyPlaybackClient,
     visible: Boolean,
     current: () -> Boolean,
     playingUrl: String?,
     playingSlot: Pair<String, Int>?,
     onSong: (WatchQueueSeed) -> Unit,
-    onCollection: (SpotifyLibrarySource) -> Unit,
+    onCollection: (SpotifyLibraryQuery) -> Unit,
     onAccount: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -98,16 +95,11 @@ internal fun MusicSearchRoute(
     LaunchedEffect(window, visible) {
         if (!visible || window == null || !window.loading) return@LaunchedEffect
         window.load(::valid) {
-            when (window.source) {
-                SearchSource.CATALOG, SearchSource.ALBUM -> session.authorized(requiredScope = "") { token ->
-                    // Public catalog metadata needs no additional scope. Never reuse a local player login.
-                    if (!valid()) Result.failure(SpotifySessionException("CHANGED"))
-                    else if (window.source == SearchSource.ALBUM) api.searchAlbums(token, window.term, window.offset)
-                    else api.searchTracks(token, window.term, window.offset)
-                }
-                SearchSource.LIKED -> library.load(session,
-                    SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, window.offset)
-                ).map { it.matchLikedSongs(window.term) }
+            if (window.source == SearchSource.ALBUM) {
+                library.searchAlbums(session, window.term, window.offset, window.binding, ::valid)
+            } else {
+                library.searchTracks(session, window.term, window.offset,
+                    window.source == SearchSource.LIKED, window.binding, ::valid)
             }
         }
     }
@@ -147,7 +139,9 @@ internal fun MusicSearchRoute(
             }
             if (shelf.available) {
                 item(key = "liked") {
-                    if (term.isEmpty()) LikedSongsChip { onCollection(SpotifyLibrarySource.LikedSongs) }
+                    if (term.isEmpty()) LikedSongsChip {
+                        if (valid()) onCollection(SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, binding = shelf.binding))
+                    }
                     else Chip("搜索已点赞", { submit(SearchSource.LIKED) },
                         secondaryLabel = "每次查 10 首", enabled = window?.loading != true,
                         icon = Icons.Filled.Favorite.asPaintable(), colors = colors)
@@ -171,7 +165,7 @@ internal fun MusicSearchRoute(
                     albums != null -> items(count = albums.size, key = { "result-album-${albums[it].id}" }) { index ->
                         val album = albums[index]
                         AlbumRow(album, column.state, "result-album-${album.id}", visible) {
-                            if (valid()) onCollection(album)
+                            if (valid()) onCollection(SpotifyLibraryQuery(album, binding = window.binding))
                         }
                     }
                     page == null || queuePage == null -> item(key = "loading") { MessageMediaDisplay(message = "搜索中…") }
@@ -204,7 +198,7 @@ internal fun MusicSearchRoute(
             if (shelf.available) {
                 item(key = "playlists") { SearchNote("已加载的歌单 · ${matches.size}") }
                 playlistRows(matches, column.state, visible, showDetails = true) {
-                    if (valid() && term == state.text.trim()) onCollection(it)
+                    if (valid() && term == state.text.trim()) onCollection(SpotifyLibraryQuery(it, binding = shelf.binding))
                 }
                 when {
                     shelf.requested != null -> item { SearchNote("正在加载歌单…") }

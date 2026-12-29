@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.data.spotify
 
+import com.weifurry.spotfurry.playplay.PlaylistScanException
+import com.weifurry.spotfurry.playplay.PlaylistScanReason
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,6 +45,10 @@ internal fun Throwable.spotifyAlbumHint(): String = when {
 }
 
 internal fun Throwable.spotifyLibraryHint(): String = when {
+    this is PlaylistScanException ->
+        if (stats.reason == PlaylistScanReason.PAGE_LIMIT) "歌单扫描已达上限，未能确认本页"
+        else "歌单目录不完整，请刷新或查看音乐库诊断"
+    this is SpotifySessionException && reason == "LOCAL_UNAVAILABLE" -> "本机音乐库不可用，请检查本机授权"
     this is SpotifySessionException && reason == "DATA" -> "音乐库数据格式异常，请稍后刷新"
     this is SpotifyApiException && statusCode == 404 -> "音乐库内容不存在或已不可用"
     this is SpotifyApiException && statusCode == 403 && denial == Denial.UNKNOWN ->

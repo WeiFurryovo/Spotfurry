@@ -33,12 +33,13 @@ import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
 import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
-import com.weifurry.spotfurry.playplay.PlayPlayToggleSnapshot
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.presentation.components.HomePlaylistShelf
 import com.weifurry.spotfurry.presentation.components.HomePlaylistStore
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
@@ -48,7 +49,6 @@ import kotlinx.coroutines.ensureActive
 
 internal val likedGradient = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E88DC), Color(0xFFC4EFD9)))
 private val artworkSize = Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))
-internal val PlayPlayToggleSnapshot.libraryRevision get() = revision.takeIf { enabled && authorized }
 
 // Home and the full-screen search entry share one source-bound shelf. Only the visible
 // screen may finish a requested page; filtering never fetches a successor.
@@ -74,7 +74,7 @@ internal fun rememberPlaylistShelf(
         val requested = pending.query
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (!current() || shelf.pending !== pending) return@repeatOnLifecycle
-            val result = client.load(session, requested)
+            val result = client.load(session, requested, ::current)
             currentCoroutineContext().ensureActive()
             if (current()) shelf.complete(requested, result)
         }
@@ -91,7 +91,7 @@ internal fun HomeRoute(
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
     onPlayer: () -> Unit,
-    onOpen: (SpotifyLibrarySource) -> Unit,
+    onOpen: (SpotifyLibraryQuery) -> Unit,
     playingTitle: String?,
     visible: Boolean
 ) {
@@ -110,7 +110,7 @@ internal fun HomeRoute(
         ScalingLazyColumn(column) {
             item(key = "home") { Icon(Icons.Filled.Home.asPaintable(), "主页", Modifier.size(20.dp), tint = Color.White) }
             item(key = "actions") { HomeActions(onSearch = { onSearch(SearchSource.CATALOG) }, onLibrary = onLibrary) }
-            item(key = "liked") { LikedSongsChip { if (current()) onOpen(SpotifyLibrarySource.LikedSongs) } }
+            item(key = "liked") { LikedSongsChip { if (current()) onOpen(SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, binding = shelf.binding)) } }
             if (!playingTitle.isNullOrBlank()) {
                 item(key = "playing") {
                     Chip(playingTitle, onPlayer, icon = Icons.Filled.GraphicEq.asPaintable(), colors = browseColors(true))
@@ -119,7 +119,7 @@ internal fun HomeRoute(
             albumPreviewRows(albums, column.state, foreground, onAccount, onSearch, onOpen)
             item(key = "heading") { BrowseHeading("你的歌单") }
             playlistRows(shelf.playlists, column.state, foreground, showDetails = false) {
-                if (current()) onOpen(it)
+                if (current()) onOpen(SpotifyLibraryQuery(it, binding = shelf.binding))
             }
             when {
                 !shelf.available -> item {
@@ -143,6 +143,9 @@ internal fun HomeRoute(
 
 internal fun ScalingLazyListScope.playlistRefresh(shelf: HomePlaylistShelf, current: () -> Boolean) {
     if (!shelf.available || shelf.requested != null || shelf.error != null) return
+    if (shelf.limited) item(key = "scan-limit") {
+        MessageMediaDisplay(message = "只显示部分歌单 · 已达扫描上限")
+    }
     item(key = "refresh-playlists") {
         Chip("刷新歌单", { if (current()) shelf.refresh() },
             icon = Icons.Filled.Refresh.asPaintable(), colors = browseColors())

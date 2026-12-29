@@ -25,6 +25,7 @@ import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playback.playbackAccess
@@ -77,7 +78,7 @@ internal fun LibraryRoute(
     onAccount: () -> Unit,
     onSearch: (SearchSource) -> Unit,
     onOpenNowPlaying: () -> Unit,
-    onOpen: (SpotifyLibrarySource) -> Unit,
+    onOpen: (SpotifyLibraryQuery) -> Unit,
     onOpenLocalFile: () -> Unit,
     onOpenOnlineAudio: () -> Unit,
     onSettings: () -> Unit
@@ -89,8 +90,8 @@ internal fun LibraryRoute(
         ScalingLazyColumn(column) {
             item { Icon(Icons.Filled.LibraryMusic.asPaintable(), null, Modifier.size(20.dp), tint = Color.White) }
             item { BrowseHeading("音乐库") }
-            item { Chip("歌单", { onOpen(SpotifyLibrarySource.Playlists) }, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
-            item { LikedSongsChip { onOpen(SpotifyLibrarySource.LikedSongs) } }
+            item { Chip("歌单", { onOpen(SpotifyLibraryQuery()) }, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
+            item { LikedSongsChip { onOpen(SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs)) } }
             albumPreviewRows(albums, column.state, visible, onAccount, onSearch, onOpen)
             item { Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.FolderOpen.asPaintable(), colors = colors) }
             item { Chip("在线音频", onOpenOnlineAudio, icon = Icons.Filled.Public.asPaintable(), colors = colors) }
@@ -103,6 +104,7 @@ internal fun LibraryRoute(
 @Composable
 internal fun SettingsRoute(
     session: SpotifySession,
+    library: SpotifyLibraryClient,
     onOpenSpotifyAccount: () -> Unit,
     onOpenPlayPlaySettings: () -> Unit,
     onOpenLocalFile: () -> Unit,
@@ -110,6 +112,7 @@ internal fun SettingsRoute(
 ) {
     val playPlay by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val account by session.accountChanges.collectAsStateWithLifecycle()
+    val diagnostics = rememberLibraryDiagnostics(session, library, account, playPlay)
     val column = rememberBrowseColumn()
     val colors = browseColors()
     ScreenScaffold(scrollState = column.state, timeText = {}) {
@@ -135,6 +138,7 @@ internal fun SettingsRoute(
                     }
                 )
             }
+            libraryDiagnosticRows(diagnostics)
             item { Chip("开发者选项", onOpenLabTools, icon = Icons.Filled.Tune.asPaintable(), colors = colors) }
         }
     }

@@ -12,9 +12,25 @@ internal const val MAX_SEARCH_TEXT = 80
 internal const val SEARCH_LIMIT = 10
 internal const val LAST_SEARCH_OFFSET = 1000 - SEARCH_LIMIT
 
-internal sealed interface MusicSearchPage { val nextOffset: Int? }
-internal data class TrackSearchPage(val songs: List<SpotifyLibrarySong>, override val nextOffset: Int?) : MusicSearchPage
-internal data class AlbumSearchPage(val albums: List<SpotifyLibraryAlbum>, override val nextOffset: Int?) : MusicSearchPage
+internal sealed interface MusicSearchPage {
+    val nextOffset: Int?
+    val binding: LibraryBinding?
+}
+internal data class TrackSearchPage(
+    val songs: List<SpotifyLibrarySong>, override val nextOffset: Int?, override val binding: LibraryBinding? = null
+) : MusicSearchPage
+internal data class AlbumSearchPage(
+    val albums: List<SpotifyLibraryAlbum>, override val nextOffset: Int?, override val binding: LibraryBinding? = null
+) : MusicSearchPage
+
+// The liked-songs transport receives only a page number, never the search term.
+internal fun SpotifyLibraryPage.matchLikedSongs(term: String): TrackSearchPage {
+    val words = term.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val songs = entries.filterIsInstance<SpotifyLibrarySong>().filter { song ->
+        words.all { song.name.contains(it, ignoreCase = true) || song.artists.contains(it, ignoreCase = true) }
+    }
+    return TrackSearchPage(songs, next?.offset, binding)
+}
 
 private fun checkSearchOffset(offset: Int) {
     require(offset in 0..LAST_SEARCH_OFFSET && offset % SEARCH_LIMIT == 0)

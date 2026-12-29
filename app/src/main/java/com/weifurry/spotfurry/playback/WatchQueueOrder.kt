@@ -1,5 +1,6 @@
 package com.weifurry.spotfurry.playback
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
 import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
@@ -14,16 +15,20 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** In-memory catalog coordinates only. Never serialize searches, names, or playlist identifiers. */
-internal sealed class QueueFeed(val key: String, val label: String, val size: Int) {
-    class Library(val source: SpotifyLibrarySource) : QueueFeed(source.webUrl, when (source) {
-        is SpotifyLibraryAlbum -> source.name
-        is SpotifyLibraryPlaylist -> source.name
-        SpotifyLibrarySource.LikedSongs -> "已点赞的歌曲"
-        else -> error("A library index is not a song list")
-    }, SpotifyLibraryQuery(source).pageSize)
+internal sealed class QueueFeed(
+    val key: String, val label: String, val size: Int, val binding: LibraryBinding? = null
+) {
+    class Library(val source: SpotifyLibrarySource, binding: LibraryBinding? = null) : QueueFeed(
+        source.webUrl, when (source) {
+            is SpotifyLibraryAlbum -> source.name
+            is SpotifyLibraryPlaylist -> source.name
+            SpotifyLibrarySource.LikedSongs -> "已点赞的歌曲"
+            else -> error("A library index is not a song list")
+        }, SpotifyLibraryQuery(source).pageSize, binding
+    )
 
-    class Search(val term: String, val liked: Boolean) : QueueFeed(
-        "search:$liked:$term", if (liked) "搜索 · 已点赞" else "搜索 · Spotify", SEARCH_LIMIT
+    class Search(val term: String, val liked: Boolean, binding: LibraryBinding? = null) : QueueFeed(
+        "search:$liked:$term", if (liked) "搜索 · 已点赞" else "搜索 · Spotify", SEARCH_LIMIT, binding
     )
 
     class Single : QueueFeed("single", "这只手表", 1)
@@ -55,13 +60,16 @@ internal class WatchQueuePage private constructor(
         item(offset + index)?.let { WatchQueueSeed(this, it, false) }
 
     companion object {
-        fun library(query: SpotifyLibraryQuery, page: SpotifyLibraryPage) = WatchQueuePage(
-            QueueFeed.Library(query.source), query.offset, page.entries.map { it as? SpotifyLibrarySong },
-            page.total, page.next != null
-        )
+        fun library(query: SpotifyLibraryQuery, page: SpotifyLibraryPage): WatchQueuePage {
+            require(query.binding == null || query.binding == page.binding)
+            return WatchQueuePage(
+                QueueFeed.Library(query.source, page.binding), query.offset,
+                page.entries.map { it as? SpotifyLibrarySong }, page.total, page.next != null
+            )
+        }
 
         fun search(term: String, liked: Boolean, offset: Int, page: TrackSearchPage) = WatchQueuePage(
-            QueueFeed.Search(term, liked), offset, page.songs.toList(), null, page.nextOffset != null
+            QueueFeed.Search(term, liked, page.binding), offset, page.songs.toList(), null, page.nextOffset != null
         )
 
         fun single(song: SpotifyLibrarySong) = WatchQueuePage(QueueFeed.Single(), 0, listOf(song), 1, false)
@@ -89,6 +97,8 @@ internal class QueuePages(first: WatchQueuePage, private val load: QueuePageLoad
         val page = load(feed, offset, valid)
         currentCoroutineContext().ensureActive()
         check(valid() && page.sourceKey == feed.key && page.offset == offset)
+        // The same playlist URL or search term can span accounts. Null is not a wildcard.
+        check(page.feed.binding == feed.binding)
         pages[offset] = page
         if (pages.size > 4) pages.remove(pages.keys.first())
         return page

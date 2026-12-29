@@ -95,6 +95,44 @@ class WebLibraryCheckTest {
     }
 
     @Test
+    fun twoUnexplained403sAreShownTogetherWithoutAnotherRequest() = runBlocking {
+        val check = WebLibraryCheck(session(setOf(albums.requiredScope, playlists.requiredScope)), 0)
+        check.start()
+        val calls = mutableListOf<SpotifyLibraryQuery>()
+        check.execute(check.pending!!, active) { _, query ->
+            calls += query
+            Result.failure(IllegalStateException("private response", SpotifyApiException(403)))
+        }
+        val denied = requireNotNull(check.report)
+        assertTrue(denied.sharedDenial)
+        assertFalse(denied.toString().contains("private response"))
+        assertEquals(listOf(albums, playlists), calls)
+        check.start()
+        assertNull(check.report)
+        check.execute(check.pending!!, active) { _, _ -> empty }
+        assertFalse(requireNotNull(check.report).sharedDenial)
+    }
+
+    @Test
+    fun oneDenialOrAnExplicitReasonMustNotTriggerTheSharedHint() = runBlocking {
+        for (other in listOf(null, SpotifyApiException(403, Denial.SCOPE),
+            SpotifyApiException(403, Denial.ALLOWLIST), SpotifyApiException(429), SpotifySessionException("NETWORK"))) {
+            for (deniedQuery in listOf(albums, playlists)) {
+                val check = WebLibraryCheck(session(), 0)
+                check.start()
+                check.execute(check.pending!!, active) { _, query ->
+                    when {
+                        query == deniedQuery -> Result.failure(SpotifyApiException(403))
+                        other != null -> Result.failure(other)
+                        else -> empty
+                    }
+                }
+                assertFalse(requireNotNull(check.report).sharedDenial)
+            }
+        }
+    }
+
+    @Test
     fun globalErrorsStopAfterAlbumsWithoutRetry() = runBlocking {
         for (failure in listOf(
             SpotifyApiException(429), SpotifyApiException(403, Denial.ALLOWLIST), SpotifyApiException(503),

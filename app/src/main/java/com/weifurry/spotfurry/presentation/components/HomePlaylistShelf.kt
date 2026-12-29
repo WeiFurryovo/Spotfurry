@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
@@ -36,12 +38,16 @@ internal class HomePlaylistShelf(val account: Long, val desktopRevision: Long?, 
     var error by mutableStateOf<String?>(null)
         private set
     private var retry: SpotifyLibraryQuery? = null
-    var emptyLabel by mutableStateOf("暂无可用歌单")
+    var emptyLabel by mutableStateOf("尚未确认歌单来源")
+        private set
+    var binding by mutableStateOf<LibraryBinding?>(null)
+        private set
+    var limited by mutableStateOf(false)
         private set
 
     fun requestNext() = request((retry ?: next)?.copy())
 
-    fun refresh() = request(SpotifyLibraryQuery())
+    fun refresh() = request(SpotifyLibraryQuery(binding = binding))
 
     private fun request(query: SpotifyLibraryQuery?) {
         if (!available || pending != null || query == null) return
@@ -54,13 +60,33 @@ internal class HomePlaylistShelf(val account: Long, val desktopRevision: Long?, 
         if (requested !== query) return
         pending = null
         result.onSuccess { page ->
+            val actual = page.binding
+            if ((binding != null && actual != binding) || (query.binding != null && actual != query.binding) ||
+                (actual?.origin == LibraryOrigin.WEB && actual.generation != account) ||
+                (actual?.origin == LibraryOrigin.LOCAL && actual.generation != desktopRevision) ||
+                (page.next?.binding != null && page.next.binding != actual)) {
+                retry = query
+                error = "歌单来源已变化，请重新打开"
+                return
+            }
+            binding = actual
+            limited = page.limited
             val rows = page.entries.filterIsInstance<SpotifyLibraryPlaylist>()
             if (query.offset == 0) {
-                val source = if (desktopRevision != null) "本机账号" else "Web 账号"
-                emptyLabel = if (page.emptyFirstPage) "${source}暂无歌单" else "${source}的歌单暂不可用"
+                val source = when (actual?.origin) {
+                    LibraryOrigin.WEB -> "Web 账号"
+                    LibraryOrigin.LOCAL -> "本机账号"
+                    null -> null
+                }
+                emptyLabel = when {
+                    limited -> "歌单扫描已达上限"
+                    source == null -> "尚未确认歌单来源"
+                    page.emptyFirstPage -> "${source}暂无歌单"
+                    else -> "${source}的歌单暂不可用"
+                }
             }
             playlists = (if (query.offset == 0) rows else playlists + rows).distinctBy { it.id }
-            next = page.next
+            next = page.next?.copy(binding = actual)
         }.onFailure {
             // A failed refresh retries page one without discarding the previous rows or cursor.
             retry = query
