@@ -161,11 +161,16 @@ class SpotifyLibraryTest {
             override fun clear() = Unit
         }
         val session = SpotifySession(store)
-        val query = SpotifyLibraryQuery(LikedSongs)
-        val signedOut = client.load(session, query).exceptionOrNull() as SpotifySessionException
-        assertEquals("LOGIN", signedOut.reason)
+        val queries = listOf(SpotifyLibraryQuery(LikedSongs), SpotifyLibraryQuery(SpotifyLibrarySource.SavedAlbums))
+        val tracks = SpotifyLibraryQuery(SpotifyLibraryAlbum(id, "专辑", "歌手", 3))
+        for (query in queries + tracks) {
+            val signedOut = client.load(session, query).exceptionOrNull() as SpotifySessionException
+            assertEquals("LOGIN", signedOut.reason)
+        }
         session.acceptLegacy("test-only", 3600, "playlist-read-private").getOrThrow()
-        val denied = client.load(session, query).exceptionOrNull() as SpotifySessionException
-        assertEquals("SCOPE", denied.reason)
+        for (query in queries) {
+            val denied = client.load(session, query).exceptionOrNull() as SpotifySessionException
+            assertEquals("SCOPE", denied.reason)
+        }
     }
 }

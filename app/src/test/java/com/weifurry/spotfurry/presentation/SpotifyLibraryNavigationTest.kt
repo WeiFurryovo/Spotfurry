@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.presentation
 
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
@@ -81,6 +83,16 @@ class SpotifyLibraryNavigationTest {
             assertEquals(LibraryBackTarget.SONG_LIST, libraryBackTarget(source, source, true))
             assertEquals(LibraryBackTarget.PARENT, libraryBackTarget(source, source, false))
         }
+    }
+
+    @Test fun directAlbumAndFullAlbumIndexHaveDifferentBackTargets() {
+        val album = SpotifyLibraryAlbum(id, "唱片", "歌手", 12)
+        for (source in listOf(SavedAlbums, album)) {
+            assertEquals(LibraryBackTarget.SONG_LIST, libraryBackTarget(source, album, true))
+        }
+        assertEquals(LibraryBackTarget.PARENT, libraryBackTarget(album, album, false))
+        assertEquals(LibraryBackTarget.ALBUMS, libraryBackTarget(SavedAlbums, album, false))
+        assertEquals(LibraryBackTarget.PARENT, libraryBackTarget(SavedAlbums, SavedAlbums, false))
     }
 
     @Test fun browsingFromPlaylistsKeepsTheIntermediateList() {

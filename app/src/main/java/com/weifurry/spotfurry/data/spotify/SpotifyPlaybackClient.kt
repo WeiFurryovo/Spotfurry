@@ -41,12 +41,11 @@ internal class SpotifyPlaybackClient(
 
     internal suspend fun libraryGet(
         accessToken: String,
-        pathAndQuery: String,
-        extraHeaders: Map<String, String> = emptyMap()
+        query: SpotifyLibraryQuery
     ): Result<String> =
         runCatching {
-            require(LIBRARY_PATH.matches(pathAndQuery))
-            requestSpotifyApi(accessToken, "GET", pathAndQuery, extraHeaders = extraHeaders).body
+            // Only a locally constructed, validated query can supply a library path.
+            requestSpotifyApi(accessToken, "GET", query.pathAndQuery).body
         }.mapFailure("无法读取音乐库")
 
     internal suspend fun searchTracks(
@@ -265,8 +264,7 @@ internal class SpotifyPlaybackClient(
         accessToken: String,
         method: String,
         pathAndQuery: String,
-        payload: String? = null,
-        extraHeaders: Map<String, String> = emptyMap()
+        payload: String? = null
     ): SpotifyApiResponse =
         withContext(dispatcher) {
             cooldown.checkAllowed()
@@ -280,9 +278,6 @@ internal class SpotifyPlaybackClient(
                 connection.readTimeout = CONNECTION_TIMEOUT_MS
                 connection.setRequestProperty("accept", "application/json")
                 connection.setRequestProperty("authorization", "Bearer $accessToken")
-                for ((key, value) in extraHeaders) {
-                    connection.setRequestProperty(key, value)
-                }
 
                 if (payload != null) {
                     val bytes = payload.toByteArray(Charsets.UTF_8)
@@ -330,7 +325,6 @@ internal class SpotifyPlaybackClient(
         )
 
     private companion object {
-        val LIBRARY_PATH = Regex("/(me/(tracks|playlists)|playlists/[a-zA-Z0-9]{22}/items)[?]limit=10&offset=[0-9]{1,10}")
         val TRACK_URI = Regex("spotify:track:[a-zA-Z0-9]{22}")
         val cooldown = PlaybackCooldown()
         const val SPOTIFY_API_BASE = "https://api.spotify.com/v1"

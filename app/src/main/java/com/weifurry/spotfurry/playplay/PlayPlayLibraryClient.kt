@@ -1,6 +1,7 @@
 package com.weifurry.spotfurry.playplay
 
 import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryEntry
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
@@ -56,6 +57,8 @@ internal class PlayPlayLibraryClient(
     fun canUse(): Boolean = desktop.canUseForLibrary()
 
     suspend fun load(query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> = withContext(Dispatchers.IO) {
+        // Albums belong exclusively to the Web library; never start a local login for them.
+        if (query.albumQuery) return@withContext Result.failure(SpotifySessionException("SCOPE"))
         for (attempt in 0..1) {
             val forceRefresh = attempt > 0
             val auth = try {
@@ -80,6 +83,8 @@ internal class PlayPlayLibraryClient(
                     SpotifyLibrarySource.Playlists -> fetchPlaylistsPage(query, accessToken, clientToken)
                     SpotifyLibrarySource.LikedSongs -> fetchLikedSongsPage(query, accessToken, clientToken)
                     is SpotifyLibraryPlaylist -> fetchPlaylistTracksPage(query, source.id, accessToken, clientToken)
+                    SpotifyLibrarySource.SavedAlbums, is SpotifyLibraryAlbum ->
+                        return@withContext Result.failure(SpotifySessionException("SCOPE"))
                 }
                 return@withContext Result.success(page)
             } catch (e: CancellationException) {

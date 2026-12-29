@@ -1,0 +1,78 @@
+package com.weifurry.spotfurry.presentation.components
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
+import com.weifurry.spotfurry.data.spotify.spotifyAlbumHint
+
+// Only the first album page is shared by Home, Library and the full album index.
+// No collection metadata is persisted in navigation or on disk.
+internal class SavedAlbumStore : ViewModel() {
+    private var current: SavedAlbumPreview? = null
+
+    fun forAccount(account: Long, access: AlbumAccess): SavedAlbumPreview {
+        val existing = current
+        if (existing != null && existing.account == account && existing.access == access) return existing
+        return SavedAlbumPreview(account, access).also { current = it }
+    }
+}
+
+internal enum class AlbumAccess { LOGIN, PERMISSION, READ }
+
+internal fun albumAccess(signedIn: Boolean, scopes: Set<String>?): AlbumAccess = when {
+    !signedIn -> AlbumAccess.LOGIN
+    scopes != null && "user-library-read" !in scopes -> AlbumAccess.PERMISSION
+    else -> AlbumAccess.READ // Older sessions with unknown grants can still try the read.
+}
+
+internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess) {
+    var pending by mutableStateOf(if (access == AlbumAccess.READ) SpotifyLibraryQuery(SavedAlbums) else null)
+        private set
+    var page by mutableStateOf<SpotifyLibraryPage?>(null)
+        private set
+    var error by mutableStateOf(when (access) {
+        AlbumAccess.LOGIN -> "登录 Spotify 查看专辑"
+        AlbumAccess.PERMISSION -> "请授权读取音乐库"
+        AlbumAccess.READ -> null
+    })
+        private set
+    private var loadedAt: Long? = null
+
+    val preview get() = page?.entries.orEmpty().filterIsInstance<SpotifyLibraryAlbum>().distinctBy { it.id }.take(3)
+
+    fun refreshIfStale(now: Long) {
+        // Recheck on return, never poll while the user browses or listens.
+        val last = loadedAt ?: return
+        if (now - last >= 60_000L) refresh()
+    }
+
+    fun refresh() {
+        if (access != AlbumAccess.READ || pending != null) return
+        error = null
+        loadedAt = null
+        pending = SpotifyLibraryQuery(SavedAlbums)
+    }
+
+    fun complete(request: SpotifyLibraryQuery, result: Result<SpotifyLibraryPage>, now: Long) {
+        if (pending !== request) return
+        pending = null
+        result.onSuccess {
+            page = it
+            loadedAt = now
+        }.onFailure { cause ->
+            val transient = (cause is SpotifySessionException && cause.reason == "NETWORK") ||
+                (cause is SpotifyApiException && cause.statusCode in 500..599)
+            // A brief disconnect should not erase the preview. Only transient failures
+            // can retry on a later visit; denial or lost access drops the cached rows.
+            if (transient) loadedAt = now else page = null
+            error = cause.spotifyAlbumHint()
+        }
+    }
+}

@@ -62,6 +62,9 @@ import com.google.android.horologist.media.ui.material3.components.controls.Play
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
 import com.google.android.horologist.media.ui.material3.components.display.TextMediaDisplay
 import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
+import com.weifurry.spotfurry.data.spotify.spotifyAlbumHint
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPage
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
@@ -90,6 +93,7 @@ import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playback.readiness
 import com.weifurry.spotfurry.playback.watchPlayback
+import com.weifurry.spotfurry.presentation.components.AlbumAccess
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
 import com.weifurry.spotfurry.presentation.components.artworkAccent
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
@@ -151,7 +155,9 @@ internal fun watchChoiceStatus(
     }
 }
 
-internal enum class LibraryBackTarget { SONG_LIST, PLAYLISTS, PARENT }
+internal enum class LibraryBackTarget { SONG_LIST, PLAYLISTS, ALBUMS, PARENT }
+
+internal fun SpotifyLibrarySource.isLibraryIndex() = this == Playlists || this == SavedAlbums
 
 internal fun libraryBackTarget(
     initialSource: SpotifyLibrarySource,
@@ -159,6 +165,7 @@ internal fun libraryBackTarget(
     songOpen: Boolean
 ): LibraryBackTarget = when {
     songOpen -> LibraryBackTarget.SONG_LIST
+    initialSource == SavedAlbums && source is SpotifyLibraryAlbum -> LibraryBackTarget.ALBUMS
     initialSource == Playlists && source != Playlists -> LibraryBackTarget.PLAYLISTS
     else -> LibraryBackTarget.PARENT
 }
@@ -188,11 +195,15 @@ internal fun SpotifyLibraryRoute(
     val account = session.accountChanges.collectAsStateWithLifecycle().value
     val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val playPlayLibraryKey = playPlayState.libraryRevision
-    var root by remember(session, client, account, playPlayLibraryKey, initialSource) {
-        mutableStateOf(LibraryWindow(SpotifyLibraryQuery()))
+    val rootSource = if (initialSource == SavedAlbums || initialSource is SpotifyLibraryAlbum) SavedAlbums else Playlists
+    // A player-login change invalidates a song choice, not the Web account's album list.
+    val browsingKey = playPlayLibraryKey.takeUnless { rootSource == SavedAlbums }
+    fun newRoot() = LibraryWindow(SpotifyLibraryQuery(rootSource))
+    var root by remember(session, client, account, browsingKey, initialSource) {
+        mutableStateOf(newRoot())
     }
-    var detail by remember(session, client, account, playPlayLibraryKey, initialSource) {
-        mutableStateOf(initialSource.takeUnless { it == Playlists }?.let { LibraryWindow(SpotifyLibraryQuery(it)) })
+    var detail by remember(session, client, account, browsingKey, initialSource) {
+        mutableStateOf(initialSource.takeUnless { it.isLibraryIndex() }?.let { LibraryWindow(SpotifyLibraryQuery(it)) })
     }
     var selected by remember(session, client, account, playPlayLibraryKey, initialSource) {
         mutableStateOf<SongSelection?>(null)
@@ -226,7 +237,7 @@ internal fun SpotifyLibraryRoute(
 
     fun show(query: SpotifyLibraryQuery) {
         if (!current()) return
-        if (query.source == Playlists) root = LibraryWindow(query) else detail = LibraryWindow(query)
+        if (query.source == rootSource) root = LibraryWindow(query) else detail = LibraryWindow(query)
     }
 
     fun leave(action: () -> Unit) {
@@ -235,7 +246,7 @@ internal fun SpotifyLibraryRoute(
         leaving = true
         selected = null
         detail = null
-        root = LibraryWindow(SpotifyLibraryQuery())
+        root = newRoot()
         action()
     }
 
@@ -246,21 +257,26 @@ internal fun SpotifyLibraryRoute(
                 window.returnedRequest = selection?.takeIf { it.startingWatch }
                 selected = null
             }
-            LibraryBackTarget.PLAYLISTS -> detail = null
+            LibraryBackTarget.PLAYLISTS, LibraryBackTarget.ALBUMS -> detail = null
             LibraryBackTarget.PARENT -> leave(onBack)
         }
     }
 
-    // A shelf opened from home has no intermediate playlists screen to pop.
+    // A collection opened from a preview has no intermediate index to pop.
     BackHandler(enabled = backTarget != LibraryBackTarget.PARENT, onBack = ::back)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { leaving = false }
-    LaunchedEffect(lifecycle, window, leaving, searchRoot) {
-        if (leaving || searchRoot || window.page != null || window.error != null) return@LaunchedEffect
+    val firstAlbums = if (source == SavedAlbums && window.query.offset == 0 && !leaving) {
+        rememberAlbumPreview(session, client, interactive).model
+    } else null
+    LaunchedEffect(lifecycle, window, leaving, searchRoot, firstAlbums) {
+        if (leaving || searchRoot || firstAlbums != null || window.page != null || window.error != null) return@LaunchedEffect
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         val result = client.load(session, window.query)
         currentCoroutineContext().ensureActive()
-        if (leaving || window !== (detail ?: root)) return@LaunchedEffect
-        result.onSuccess { window.page = it }.onFailure { window.error = it.spotifyLibraryHint() }
+        if (leaving || window !== (detail ?: root) || account != session.accountGeneration()) return@LaunchedEffect
+        result.onSuccess { window.page = it }.onFailure {
+            window.error = if (window.query.albumQuery) it.spotifyAlbumHint() else it.spotifyLibraryHint()
+        }
     }
 
     if (leaving) return
@@ -338,8 +354,16 @@ internal fun SpotifyLibraryRoute(
             return
         }
         CatalogRoute(
-            window = window, column = detailScroll ?: rootScroll, playingUrl = playingUrl,
-            show = ::show, select = ::select,
+            query = window.query, page = firstAlbums?.page ?: window.page,
+            error = firstAlbums?.error ?: window.error, refreshing = firstAlbums?.pending != null,
+            column = detailScroll ?: rootScroll, playingUrl = playingUrl, visible = visible,
+            show = { query ->
+                if (firstAlbums != null && query == window.query) {
+                    if (stillCurrent()) {
+                        if (firstAlbums.access == AlbumAccess.READ) firstAlbums.refresh() else leave(onAccount)
+                    }
+                } else show(query)
+            }, select = ::select,
             onBack = ::back, onAccount = { leave(onAccount) },
             onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
             onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }
@@ -515,9 +539,13 @@ internal fun SpotifyLibraryRoute(
 
 @Composable
 private fun CatalogRoute(
-    window: LibraryWindow,
+    query: SpotifyLibraryQuery,
+    page: SpotifyLibraryPage?,
+    error: String?,
+    refreshing: Boolean,
     column: ScalingLazyColumnState,
     playingUrl: String?,
+    visible: Boolean,
     show: (SpotifyLibraryQuery) -> Unit,
     select: (SpotifyLibrarySong) -> Unit,
     onBack: () -> Unit,
@@ -526,17 +554,15 @@ private fun CatalogRoute(
     playerEnabled: Boolean,
     onOpenSpotify: () -> Unit
 ) {
-    val query = window.query
     val source = query.source
-    val page = window.page
-    val error = window.error
     val playlist = source as? SpotifyLibraryPlaylist
+    val album = source as? SpotifyLibraryAlbum
     val songs = page?.entries.orEmpty().filterIsInstance<SpotifyLibrarySong>()
     val playable = songs.filter { it.playable }
-    val cover = rememberSpotifyArtwork(playlist?.let { it.coverUrl ?: songs.firstOrNull()?.coverUrl })
+    val cover = rememberSpotifyArtwork(album?.coverUrl ?: playlist?.let { it.coverUrl ?: songs.firstOrNull()?.coverUrl })
     val accent = remember(cover, source) {
         when {
-            source == Playlists -> Color.Black
+            source.isLibraryIndex() -> Color.Black
             source == LikedSongs -> Color(0xFF6943C9)
             else -> cover?.let(::artworkAccent) ?: Color(0xFF484848)
         }
@@ -558,7 +584,14 @@ private fun CatalogRoute(
                 0f to accent.copy(alpha = .45f), .62f to Color.Black, 1f to Color.Black
             ))
         ) {
-            if (source == Playlists) {
+            if (source == SavedAlbums) {
+                item(key = "albums") { DefaultEntityScreenHeader("已收藏的专辑") }
+                if (query.offset == 0 && page != null && error == null) item(key = "refresh-albums") {
+                    Chip(if (refreshing) "正在刷新…" else "刷新专辑", { show(query) },
+                        secondaryLabel = page.total?.let { "共 $it 张" }, enabled = !refreshing,
+                        icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
+                }
+            } else if (source == Playlists) {
                 item { DefaultEntityScreenHeader("歌单") }
                 item {
                     Chip("已点赞的歌曲", { show(SpotifyLibraryQuery(LikedSongs)) },
@@ -586,8 +619,11 @@ private fun CatalogRoute(
                             )
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(playlist?.name ?: "已点赞的歌曲", color = Color.White, fontWeight = FontWeight.Bold,
+                            Text(album?.name ?: playlist?.name ?: "已点赞的歌曲", color = Color.White, fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (album != null && album.artists.isNotBlank()) Text(album.artists,
+                                color = SpotfurryColors.TextSecondary, fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
                             if (description != null) Text(description, color = SpotfurryColors.TextSecondary,
                                 fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -616,13 +652,22 @@ private fun CatalogRoute(
                     item { MessageMediaDisplay(message = error) }
                     item { Chip("重试", { show(query) }, icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
                     item { Chip("账号 / 重新授权", onAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
-                    if (playerEnabled) item { Chip("本机播放设置", onPlayerSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors) }
+                    if (playerEnabled && !query.albumQuery) item {
+                        Chip("本机播放设置", onPlayerSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors)
+                    }
                 }
                 page == null -> item { MessageMediaDisplay(message = "正在加载…") }
-                page.entries.isEmpty() -> item { MessageMediaDisplay(message = "本页暂无内容") }
+                page.entries.isEmpty() -> item {
+                    val emptyAlbums = source == SavedAlbums && query.offset == 0 && (page.total ?: 0) == 0
+                    MessageMediaDisplay(message = if (emptyAlbums) "尚未收藏专辑" else "本页暂无内容")
+                }
                 else -> page.entries.forEachIndexed { index, entry ->
-                    item(key = "slot-${query.offset + index}") {
+                    val slot = "slot-${query.offset + index}"
+                    item(key = slot) {
                         when (entry) {
+                            is SpotifyLibraryAlbum -> AlbumRow(entry, column.state, slot, visible) {
+                                show(SpotifyLibraryQuery(entry))
+                            }
                             is SpotifyLibraryPlaylist -> {
                                 val image = rememberSpotifyArtwork(entry.coverUrl)
                                 Chip(
@@ -639,7 +684,7 @@ private fun CatalogRoute(
                                 val active = entry.matchesPlayback(playingUrl)
                                 val artist = entry.artists.ifBlank { "Spotify" }
                                 Chip(
-                                    label = entry.name, onClick = { select(entry) },
+                                    label = entry.name, onClick = { if (entry.playable) select(entry) }, enabled = entry.playable,
                                     secondaryLabel = if (entry.playable) artist else "暂不可播放 · $artist",
                                     colors = if (active) playingColors else colors,
                                     modifier = if (active) Modifier.semantics { stateDescription = "正在播放" } else Modifier
@@ -653,7 +698,7 @@ private fun CatalogRoute(
             page?.next?.let { next ->
                 item { Chip("下一页", { show(next) }, icon = Icons.AutoMirrored.Filled.KeyboardArrowRight.asPaintable(), colors = colors) }
             }
-            if (page != null) {
+            if (page != null && !(source == SavedAlbums && query.offset == 0)) {
                 item { Chip("刷新本页", { show(query) }, secondaryLabel = "第 ${query.pageNumber} 页",
                     icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
             }

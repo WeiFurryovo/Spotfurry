@@ -27,9 +27,26 @@ internal sealed interface SpotifyLibrarySource {
     data object LikedSongs : SpotifyLibrarySource {
         override val webUrl = "$OPEN_SPOTIFY/collection/tracks"
     }
+
+    data object SavedAlbums : SpotifyLibrarySource {
+        override val webUrl = "$OPEN_SPOTIFY/collection/albums"
+    }
 }
 
 internal sealed interface SpotifyLibraryEntry
+
+internal data class SpotifyLibraryAlbum(
+    val id: String,
+    val name: String,
+    val artists: String,
+    val itemCount: Int?,
+    val coverUrl: String? = null,
+    val restricted: Boolean = false
+) : SpotifyLibrarySource, SpotifyLibraryEntry {
+    init { require(catalogId.matches(id)) }
+
+    override val webUrl = "$OPEN_SPOTIFY/album/$id"
+}
 
 internal data class SpotifyLibraryPlaylist(
     val id: String,
@@ -61,22 +78,30 @@ internal data class SpotifyLibraryQuery(
     val source: SpotifyLibrarySource = SpotifyLibrarySource.Playlists,
     val offset: Int = 0
 ) {
+    // Saved albums embed track pages in each row; bound the watch's JSON working set.
+    val pageSize = if (source == SpotifyLibrarySource.SavedAlbums) 5 else PAGE_SIZE
     private val maxOffset = if (source == SpotifyLibrarySource.Playlists) MAX_PLAYLIST_OFFSET
-        else Int.MAX_VALUE - PAGE_SIZE
+        else Int.MAX_VALUE - pageSize
 
-    init { require(offset in 0..maxOffset && offset % PAGE_SIZE == 0) }
+    init { require(offset in 0..maxOffset && offset % pageSize == 0) }
 
-    val requiredScope = if (source == SpotifyLibrarySource.LikedSongs) "user-library-read"
-        else "playlist-read-private"
+    val albumQuery = source == SpotifyLibrarySource.SavedAlbums || source is SpotifyLibraryAlbum
+    val requiredScope = when (source) {
+        SpotifyLibrarySource.LikedSongs, SpotifyLibrarySource.SavedAlbums -> "user-library-read"
+        is SpotifyLibraryAlbum -> "" // Catalog metadata, still requires the Web session.
+        SpotifyLibrarySource.Playlists, is SpotifyLibraryPlaylist -> "playlist-read-private"
+    }
     val pathAndQuery = when (source) {
         SpotifyLibrarySource.Playlists -> "/me/playlists"
         SpotifyLibrarySource.LikedSongs -> "/me/tracks"
+        SpotifyLibrarySource.SavedAlbums -> "/me/albums"
+        is SpotifyLibraryAlbum -> "/albums/${source.id}/tracks"
         is SpotifyLibraryPlaylist -> "/playlists/${source.id}/items"
-    } + "?limit=$PAGE_SIZE&offset=$offset"
+    } + "?limit=$pageSize&offset=$offset"
 
-    val pageNumber: Int get() = offset / PAGE_SIZE + 1
-    fun previous() = if (offset == 0) null else copy(offset = offset - PAGE_SIZE)
-    fun next() = if (offset + PAGE_SIZE > maxOffset) null else copy(offset = offset + PAGE_SIZE)
+    val pageNumber: Int get() = offset / pageSize + 1
+    fun previous() = if (offset == 0) null else copy(offset = offset - pageSize)
+    fun next() = if (offset + pageSize > maxOffset) null else copy(offset = offset + pageSize)
 }
 
 internal data class SpotifyLibraryPage(
@@ -91,12 +116,11 @@ internal class SpotifyLibraryClient(
     private val api: SpotifyPlaybackClient = SpotifyPlaybackClient()
 ) {
     suspend fun load(session: SpotifySession, query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> {
-        val desktop = playPlayLibrary?.takeIf { it.canUse() }
-        if (desktop != null) {
-            return desktop.load(query)
-        }
+        // Saved albums and their catalog track pages must use the same Web account,
+        // including when the independent watch player is also enabled.
+        if (!query.albumQuery && playPlayLibrary?.canUse() == true) return playPlayLibrary.load(query)
         return session.authorized(query.requiredScope) { accessToken ->
-            val body = api.libraryGet(accessToken, query.pathAndQuery)
+            val body = api.libraryGet(accessToken, query)
                 .getOrElse { return@authorized Result.failure(it) }
             withContext(Dispatchers.Default) { decodeResult(query, body) }
         }
@@ -113,11 +137,21 @@ internal class SpotifyLibraryClient(
     internal fun decodePage(query: SpotifyLibraryQuery, body: String): SpotifyLibraryPage {
         val page = Json.parseToJsonElement(body).jsonObject
         val items = requireNotNull(page["items"] as? JsonArray)
-        require(items.size <= PAGE_SIZE)
+        require(items.size <= query.pageSize)
         require("offset" !in page || page.count("offset") == query.offset)
+        if (query.albumQuery) require("limit" !in page || page.count("limit") == query.pageSize)
         val entries = items.map { element ->
             val row = element as? JsonObject ?: return@map null
-            if (query.source == SpotifyLibrarySource.Playlists) row.playlist() else row.song()
+            when (val source = query.source) {
+                SpotifyLibrarySource.Playlists -> row.playlist()
+                SpotifyLibrarySource.SavedAlbums -> row.savedAlbum()
+                is SpotifyLibraryAlbum -> row.asCatalogSong()?.let { song ->
+                    // Album tracks are direct, simplified tracks, not saved-track wrappers.
+                    song.copy(artists = song.artists.ifBlank { source.artists },
+                        coverUrl = source.coverUrl ?: song.coverUrl, playable = song.playable && !source.restricted)
+                }
+                SpotifyLibrarySource.LikedSongs, is SpotifyLibraryPlaylist -> row.song()
+            }
         }
         val total = page.count("total")
         // Never request a response-supplied URL. Page by the requested window, not
@@ -128,6 +162,23 @@ internal class SpotifyLibraryClient(
         }
         return SpotifyLibraryPage(entries, total, next)
     }
+}
+
+private fun JsonObject.artistNames() = (get("artists") as? JsonArray).orEmpty()
+    .mapNotNull { (it as? JsonObject)?.string("name")?.takeIf(String::isNotBlank) }
+    .joinToString(" / ")
+
+private fun JsonObject.savedAlbum(): SpotifyLibraryAlbum? {
+    val album = get("album") as? JsonObject ?: return null
+    val id = album.string("id")?.takeIf(catalogId::matches) ?: return null
+    if ("type" in album && album.string("type") != "album") return null
+    if ("uri" in album && album.string("uri") != "spotify:album:$id") return null
+    val name = album.string("name")?.takeIf(String::isNotBlank) ?: return null
+    val count = album.count("total_tracks") ?: (album["tracks"] as? JsonObject)?.count("total")
+    // Embedded tracks need not be complete. Keep no raw album, nested items or next URLs.
+    return SpotifyLibraryAlbum(id, name, album.artistNames(), count, spotifyAlbumCover(album),
+        restricted = !(album["restrictions"] as? JsonObject).isNullOrEmpty() ||
+            ("is_playable" in album && !album.flag("is_playable")))
 }
 
 private fun JsonObject.playlist(): SpotifyLibraryPlaylist? {
@@ -156,9 +207,7 @@ internal fun JsonObject.asCatalogSong(): SpotifyLibrarySong? {
     if ("type" in song && song.string("type") != "track") return null
     if (song.string("type") != "track" && song.string("uri") != expectedUri) return null
     val name = song.string("name")?.takeIf(String::isNotBlank) ?: return null
-    val artists = (song["artists"] as? JsonArray).orEmpty()
-        .mapNotNull { (it as? JsonObject)?.string("name")?.takeIf(String::isNotBlank) }
-        .joinToString(" / ")
+    val artists = song.artistNames()
     val playable = ("is_playable" !in song || song.flag("is_playable")) &&
         (song["restrictions"] as? JsonObject).isNullOrEmpty()
     return SpotifyLibrarySong(

@@ -28,6 +28,14 @@ internal fun Throwable.connectDeviceHint(): String =
         "Spotify 拒绝读取设备列表（403）"
     } else spotifyHint()
 
+internal fun Throwable.spotifyAlbumHint(): String = when {
+    this is SpotifySessionException && reason == "LOGIN" -> "请登录 Spotify 账号查看收藏专辑"
+    this is SpotifySessionException && reason == "SCOPE" -> "缺少音乐库读取权限，请重新授权"
+    this is SpotifyApiException && statusCode == 403 && denial == Denial.UNKNOWN -> "Spotify 拒绝读取专辑（403）"
+    this is SpotifyApiException && statusCode == 404 -> "专辑不存在或已不可用"
+    else -> spotifyLibraryHint()
+}
+
 internal fun Throwable.spotifyLibraryHint(): String = when {
     this is SpotifySessionException && reason == "DATA" -> "音乐库数据格式异常，请稍后刷新"
     this is SpotifyApiException && statusCode == 404 -> "音乐库内容不存在或已不可用"

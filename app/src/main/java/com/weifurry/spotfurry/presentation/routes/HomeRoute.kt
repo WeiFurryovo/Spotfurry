@@ -86,6 +86,7 @@ internal fun HomeRoute(
     session: SpotifySession,
     client: SpotifyLibraryClient,
     onSearch: () -> Unit,
+    onAccount: () -> Unit,
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
     onPlayer: () -> Unit,
@@ -96,6 +97,7 @@ internal fun HomeRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val shelf = rememberPlaylistShelf(session, client, visible)
+    val albums = rememberAlbumPreview(session, client, visible)
     val foreground = visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val pageVisible by rememberUpdatedState(visible)
     fun current() = pageVisible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -113,6 +115,7 @@ internal fun HomeRoute(
                     Chip(playingTitle, onPlayer, icon = Icons.Filled.GraphicEq.asPaintable(), colors = browseColors(true))
                 }
             }
+            albumPreviewRows(albums, column.state, foreground, onAccount, onOpen)
             item(key = "heading") { BrowseHeading("你的歌单") }
             playlistRows(shelf.playlists, column.state, foreground, showDetails = false) {
                 if (current()) onOpen(it)

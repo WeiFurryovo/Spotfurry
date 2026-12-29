@@ -24,6 +24,8 @@ import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.playback.playbackAccess
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
@@ -69,21 +71,26 @@ internal fun BrowseSettingsButton(onSettings: () -> Unit) {
 
 @Composable
 internal fun LibraryRoute(
+    session: SpotifySession,
+    client: SpotifyLibraryClient,
+    visible: Boolean,
+    onAccount: () -> Unit,
     onOpenNowPlaying: () -> Unit,
-    onOpenSpotifyLibrary: () -> Unit,
-    onOpenLiked: () -> Unit,
+    onOpen: (SpotifyLibrarySource) -> Unit,
     onOpenLocalFile: () -> Unit,
     onOpenOnlineAudio: () -> Unit,
     onSettings: () -> Unit
 ) {
     val column = rememberBrowseColumn()
     val colors = browseColors()
+    val albums = rememberAlbumPreview(session, client, visible)
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column) {
             item { Icon(Icons.Filled.LibraryMusic.asPaintable(), null, Modifier.size(20.dp), tint = Color.White) }
             item { BrowseHeading("音乐库") }
-            item { Chip("歌单", onOpenSpotifyLibrary, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
-            item { LikedSongsChip(onOpenLiked) }
+            item { Chip("歌单", { onOpen(SpotifyLibrarySource.Playlists) }, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
+            item { LikedSongsChip { onOpen(SpotifyLibrarySource.LikedSongs) } }
+            albumPreviewRows(albums, column.state, visible, onAccount, onOpen)
             item { Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.FolderOpen.asPaintable(), colors = colors) }
             item { Chip("在线音频", onOpenOnlineAudio, icon = Icons.Filled.Public.asPaintable(), colors = colors) }
             item { Chip("正在播放", onOpenNowPlaying, icon = Icons.Filled.GraphicEq.asPaintable(), colors = colors) }
