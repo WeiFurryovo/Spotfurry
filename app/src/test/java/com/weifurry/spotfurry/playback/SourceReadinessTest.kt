@@ -2,7 +2,10 @@ package com.weifurry.spotfurry.playback
 
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
+import com.weifurry.spotfurry.data.spotify.Denial
+import com.weifurry.spotfurry.data.spotify.SpotifyApiException
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
+import com.weifurry.spotfurry.data.spotify.connectDeviceHint
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
 import com.weifurry.spotfurry.presentation.player.RemoteCommandQueue
@@ -30,8 +33,19 @@ class SourceReadinessTest {
         assertEquals(Readiness.NO_DEVICE, readiness(Access.GRANTED, false, true, DeviceCheck.Inactive))
     }
 
+    @Test fun choosingASongDoesNotRequestConnectOrRequireItsLogin() {
+        for (access in Access.entries) {
+            assertEquals(Readiness.ON_DEMAND, readiness(access, false, true, null))
+        }
+        assertEquals(Readiness.SIGN_IN, readiness(Access.SIGN_IN, false, true, DeviceCheck.Checking))
+        assertEquals(Readiness.AUTHORIZE, readiness(Access.AUTHORIZE, false, true, DeviceCheck.Checking))
+        assertEquals(Readiness.CHECKING, readiness(Access.GRANTED, false, true, DeviceCheck.Checking))
+        assertEquals(Readiness.BUSY, readiness(Access.GRANTED, true, true, DeviceCheck.Checking))
+        assertEquals(Readiness.UNAVAILABLE, readiness(Access.GRANTED, false, false, null))
+    }
+
     @Test fun everyGateMustBeOpenEvenAfterSuccessfulDeviceDiscovery() {
-        val statuses = listOf(ready, DeviceCheck.Inactive, DeviceCheck.Unconfirmed, DeviceCheck.Restricted,
+        val statuses = listOf(null, ready, DeviceCheck.Inactive, DeviceCheck.Unconfirmed, DeviceCheck.Restricted,
             DeviceCheck.Checking, DeviceCheck.Failed("Offline"))
         for (access in Access.entries) for (check in statuses) for (local in listOf(false, true)) {
             for (playable in listOf(false, true)) {
@@ -39,6 +53,17 @@ class SourceReadinessTest {
                 assertEquals(access == Access.GRANTED && check === ready && !local && playable, allowed)
             }
         }
+    }
+
+    @Test fun deviceDenialIsNotLabeledAsFailureOfWatchPlayback() {
+        val hint = SpotifyApiException(403).connectDeviceHint()
+        assertTrue(hint.contains("设备列表"))
+        assertTrue(hint.contains("403"))
+        assertFalse(hint.contains("Premium"))
+        val status = readiness(Access.GRANTED, false, true, DeviceCheck.Failed(hint))
+        assertTrue(status.label.contains("遥控"))
+        assertTrue(SpotifyApiException(403, Denial.SCOPE).connectDeviceHint().contains("授权"))
+        assertTrue(SpotifyApiException(429).connectDeviceHint().contains("请求过多"))
     }
 
     @Test fun inactiveOrMissingDeviceNeverPasses() {

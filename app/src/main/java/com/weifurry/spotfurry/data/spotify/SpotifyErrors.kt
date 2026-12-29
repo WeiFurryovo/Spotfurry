@@ -23,6 +23,11 @@ internal fun denialFor(body: String, challenge: String?): Denial {
     }
 }
 
+internal fun Throwable.connectDeviceHint(): String =
+    if (this is SpotifyApiException && statusCode == 403 && denial == Denial.UNKNOWN) {
+        "Spotify 拒绝读取设备列表（403）"
+    } else spotifyHint()
+
 internal fun Throwable.spotifyLibraryHint(): String = when {
     this is SpotifySessionException && reason == "DATA" -> "音乐库数据格式异常，请稍后刷新"
     this is SpotifyApiException && statusCode == 404 -> "音乐库内容不存在或已不可用"

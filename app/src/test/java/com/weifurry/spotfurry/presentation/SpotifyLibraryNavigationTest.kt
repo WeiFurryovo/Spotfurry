@@ -9,7 +9,11 @@ import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.WatchStartResult
 import com.weifurry.spotfurry.playback.WatchTrack
+import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import com.weifurry.spotfurry.playback.DeviceCheck
+import com.weifurry.spotfurry.presentation.routes.ConnectLookup
 import com.weifurry.spotfurry.presentation.routes.watchChoiceStatus
+import kotlinx.coroutines.runBlocking
 import com.weifurry.spotfurry.presentation.routes.LibraryBackTarget
 import com.weifurry.spotfurry.presentation.routes.libraryBackTarget
 import com.weifurry.spotfurry.presentation.routes.matchesPlayback
@@ -22,6 +26,27 @@ class SpotifyLibraryNavigationTest {
     private val id = "0123456789AaBbCcDdEeFf"
     private val playlist = SpotifyLibraryPlaylist(id, "List", 2)
     private val song = SpotifyLibrarySong(id, "Song", "Artist", true)
+
+    @Test fun lateConnectFailureCannotOverwriteANewChoiceOrALocalStart() = runBlocking {
+        val lookup = ConnectLookup()
+        var selected = true
+        lookup.load({ selected }) {
+            selected = false
+            Result.failure(SpotifyApiException(403))
+        }
+        assertEquals(DeviceCheck.Checking, lookup.check)
+        lookup.load({ selected }) { error("no request after leaving Connect") }
+        val other = ConnectLookup()
+        other.load({ true }) { Result.success(DeviceCheck.Inactive) }
+        assertEquals(DeviceCheck.Inactive, other.check)
+    }
+
+    @Test fun rejectedConnectCheckWaitsForAnotherExplicitTap() = runBlocking {
+        val lookup = ConnectLookup()
+        lookup.load({ true }) { Result.failure(SpotifyApiException(403)) }
+        lookup.load({ true }) { error("automatic retry") }
+        assertTrue((lookup.check as DeviceCheck.Failed).message.contains("设备列表（403）"))
+    }
 
     @Test fun onlyTheReportedTrackIsHighlighted() {
         val other = song.copy(id = id.reversed())

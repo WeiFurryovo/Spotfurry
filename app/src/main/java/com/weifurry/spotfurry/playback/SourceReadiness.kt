@@ -36,7 +36,8 @@ internal sealed interface DeviceCheck {
 }
 
 internal enum class Readiness(val label: String, val hint: String) {
-    SIGN_IN("等待登录", "打开账号页完成授权"),
+    ON_DEMAND("遥控其他设备", "Spotify Connect · 点按检查"),
+    SIGN_IN("遥控需要登录", "打开账号页完成授权"),
     AUTHORIZE("遥控权限不足", "重新授权后再试，音乐库可单独使用"),
     BUSY("本机正在使用", "请先停止本机播放"),
     UNAVAILABLE("曲目不可用", "请在 Spotify 中查看"),
@@ -44,15 +45,17 @@ internal enum class Readiness(val label: String, val hint: String) {
     NO_DEVICE("没有活跃设备", "请先在 Spotify 中选择播放设备"),
     RESTRICTED("当前设备不支持遥控", "请在 Spotify 中更换设备"),
     UNCONFIRMED("无法确定播放设备", "请确认设备后再检查"),
-    FAILED("设备检查失败", "检查网络后重试"),
+    FAILED("遥控设备检查失败", "检查网络后重试"),
     READY("可以发送遥控指令", "声音由所选设备输出")
 }
 
-internal fun readiness(access: Access, watchActive: Boolean, available: Boolean, check: DeviceCheck): Readiness = when {
+/** null means no Connect request for this selection. Never treat it as an in-flight lookup. */
+internal fun readiness(access: Access, watchActive: Boolean, available: Boolean, check: DeviceCheck?): Readiness = when {
     !available -> Readiness.UNAVAILABLE
+    watchActive -> Readiness.BUSY
+    check == null -> Readiness.ON_DEMAND
     access == Access.SIGN_IN -> Readiness.SIGN_IN
     access != Access.GRANTED -> Readiness.AUTHORIZE
-    watchActive -> Readiness.BUSY
     check is DeviceCheck.Active -> Readiness.READY
     check is DeviceCheck.Failed -> Readiness.FAILED
     check == DeviceCheck.Restricted -> Readiness.RESTRICTED

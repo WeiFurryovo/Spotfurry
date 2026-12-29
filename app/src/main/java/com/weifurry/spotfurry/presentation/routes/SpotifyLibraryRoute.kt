@@ -72,7 +72,8 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.LikedSongs
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.Playlists
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifySession
-import com.weifurry.spotfurry.data.spotify.spotifyHint
+import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
+import com.weifurry.spotfurry.data.spotify.connectDeviceHint
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
 import com.weifurry.spotfurry.diagnostics.WatchDrmProbe
 import com.weifurry.spotfurry.diagnostics.WatchDrmReport
@@ -109,6 +110,19 @@ private class LibraryWindow(val query: SpotifyLibraryQuery) {
     var returnedRequest by mutableStateOf<SongSelection?>(null)
 }
 
+// Each explicit Connect tap owns one result. A late response cannot populate a new chooser.
+internal class ConnectLookup {
+    var check by mutableStateOf<DeviceCheck>(DeviceCheck.Checking)
+        private set
+
+    suspend fun load(current: () -> Boolean, query: suspend () -> Result<DeviceCheck>) {
+        if (check != DeviceCheck.Checking || !current()) return
+        val result = query()
+        currentCoroutineContext().ensureActive()
+        if (current()) check = result.getOrElse { DeviceCheck.Failed(it.connectDeviceHint()) }
+    }
+}
+
 // Each opening gets a new identity, even when the user reselects the same row.
 private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
     val request = SpotifySelection(song, account)
@@ -119,8 +133,8 @@ private class SongSelection(val song: SpotifyLibrarySong, account: Long) {
     val pending get() = sending || startingWatch
     var showWidevine by mutableStateOf(false)
     var drmReport by mutableStateOf<WatchDrmReport?>(null)
-    var check by mutableStateOf<DeviceCheck>(DeviceCheck.Checking)
-    var refresh by mutableStateOf(0)
+    // A song choice is not a request to look up Spotify Connect devices.
+    var remote by mutableStateOf<ConnectLookup?>(null)
 }
 
 /** After resume, only the same session can complete this choice. null means still waiting. */
@@ -248,15 +262,24 @@ internal fun SpotifyLibraryRoute(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val live by watchPlayback.active.collectAsStateWithLifecycle()
     val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    val access = remember(session, account, selection, selection?.refresh, visible) { session.playbackAccess() }
-    val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
-    LaunchedEffect(selection, selection?.refresh, visible, eligible, account) {
-        if (selection == null) return@LaunchedEffect
-        selection.check = DeviceCheck.Checking
-        if (!visible || eligible != Readiness.CHECKING) return@LaunchedEffect
-        val result = session.authorized(com.weifurry.spotfurry.data.spotify.READ_PLAYBACK, playbackClient::checkDevice)
-        currentCoroutineContext().ensureActive()
-        if (current()) selection.check = result.getOrElse { DeviceCheck.Failed(it.spotifyHint()) }
+    val lookup = selection?.remote
+    val access = remember(session, account, lookup, visible) { session.playbackAccess() }
+    val check = lookup?.check
+    val status = readiness(access, live != null, song?.remoteUri != null, check)
+    LaunchedEffect(selection, lookup, visible, status) {
+        if (selection == null || lookup == null) return@LaunchedEffect
+        val epoch = watchPlayback.remoteEpoch
+        if (!visible || epoch == null) {
+            if (selection.remote === lookup) selection.remote = null
+            return@LaunchedEffect
+        }
+        if (status != Readiness.CHECKING) return@LaunchedEffect
+        lookup.load(current = {
+            stillCurrent() && selection.remote === lookup && !selection.pending && watchPlayback.remoteEpoch == epoch
+        }) {
+            session.authorized(READ_PLAYBACK, playbackClient::checkDevice)
+        }
+        if (selection.remote === lookup && epoch != watchPlayback.remoteEpoch) selection.remote = null
     }
     LaunchedEffect(selection, selection?.showWidevine, visible, live?.id, access, account) {
         if (selection == null) return@LaunchedEffect
@@ -313,9 +336,12 @@ internal fun SpotifyLibraryRoute(
         )
         val colors = browseColors()
         val uri = song.remoteUri
-        val check = selection.check
         val device = (check as? DeviceCheck.Active)?.device
-        val status = readiness(access, live != null, uri != null, check)
+        fun requestDevices() {
+            if (stillCurrent() && !selection.pending && selection.remote === lookup && watchPlayback.remoteEpoch != null) {
+                selection.remote = ConnectLookup()
+            }
+        }
         val localAccess = router.watchAccess(selection.request)
         val localSession = live?.takeIf { it.source == WatchSource.PLAYPLAY && it.track.catalogTrackId == song.id }
         val watchResult = selection.watchResult
@@ -365,6 +391,7 @@ internal fun SpotifyLibraryRoute(
                                 secondaryLabel = "Spotify · 手表本机", icon = Icons.Filled.Watch.asPaintable(), colors = colors,
                                 onClick = {
                                     if (!selection.pending && stillCurrent()) {
+                                        selection.remote = null
                                         selection.startingWatch = true
                                         selection.watchResult = null
                                         watchScope.launch {
@@ -391,29 +418,36 @@ internal fun SpotifyLibraryRoute(
                             title = if (selection.sending) "正在确认点播设备" else status.label,
                             subtitle = "Spotify 遥控 · 手表不出声"
                         )
+                    } else if (status == Readiness.ON_DEMAND) {
+                        Chip(
+                            label = status.label, secondaryLabel = status.hint,
+                            icon = Icons.Filled.Cast.asPaintable(), colors = colors, onClick = ::requestDevices
+                        )
                     } else if (status == Readiness.READY && device != null && uri != null) {
                         Chip(
                             label = "在${device.name}上点播", secondaryLabel = "Spotify 遥控 · 手表不出声",
                             icon = Icons.Filled.Cast.asPaintable(), colors = colors,
                             onClick = {
-                                if (stillCurrent() && !selection.pending && selection.check === check) {
+                                if (stillCurrent() && !selection.pending && selection.remote === lookup) {
                                     selection.sending = true
                                     selection.watchResult = null
                                     detailScope.launch {
                                         try {
-                                            val accepted = onPlayRemote(selection.request, device, ::stillCurrent)
+                                            val accepted = onPlayRemote(selection.request, device) {
+                                                stillCurrent() && selection.remote === lookup
+                                            }
                                             currentCoroutineContext().ensureActive()
                                             finishChoice(accepted)
                                         } finally {
                                             selection.sending = false
-                                            if (current()) selection.refresh++
+                                            if (selection.remote === lookup) selection.remote = null
                                         }
                                     }
                                 }
                             }
                         )
                     } else {
-                        val hint = (check as? DeviceCheck.Failed)?.message ?: status.hint
+                        val hint = if (check is DeviceCheck.Failed && status == Readiness.FAILED) check.message else status.hint
                         ResponsiveListHeader {
                             Text("${status.label}\n$hint", color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
                         }
@@ -423,9 +457,9 @@ internal fun SpotifyLibraryRoute(
                     item(key = "account") {
                         Chip("遥控账号与授权", { leave(onAccount) }, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors)
                     }
-                } else if (status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
+                } else if (lookup != null && status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
                     item(key = "refresh-device") {
-                        Chip("重新检查设备", { if (stillCurrent()) selection.refresh++ },
+                        Chip("重新检查遥控设备", ::requestDevices,
                             icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
                     }
                 }
