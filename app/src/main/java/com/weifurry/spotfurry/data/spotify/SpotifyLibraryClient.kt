@@ -1,5 +1,8 @@
 package com.weifurry.spotfurry.data.spotify
 
+import com.weifurry.spotfurry.playplay.PlayPlayConstants
+import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -82,15 +85,69 @@ internal data class SpotifyLibraryPage(
     val next: SpotifyLibraryQuery?
 )
 
-internal class SpotifyLibraryClient {
-    private val api = SpotifyPlaybackClient()
-
-    suspend fun load(session: SpotifySession, query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> =
-        session.authorized(query.requiredScope) { accessToken ->
+internal class SpotifyLibraryClient(
+    private val playPlayClient: PlayPlayDesktopClient? = null,
+    private val api: SpotifyPlaybackClient = SpotifyPlaybackClient()
+) {
+    suspend fun load(session: SpotifySession, query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> {
+        val desktop = playPlayClient?.takeIf { it.canUseForLibrary() }
+        if (desktop != null) {
+            return loadWithDesktop(desktop, query)
+        }
+        return session.authorized(query.requiredScope) { accessToken ->
             val body = api.libraryGet(accessToken, query.pathAndQuery)
                 .getOrElse { return@authorized Result.failure(it) }
             withContext(Dispatchers.Default) { decodeResult(query, body) }
         }
+    }
+
+    private suspend fun loadWithDesktop(
+        desktop: PlayPlayDesktopClient,
+        query: SpotifyLibraryQuery
+    ): Result<SpotifyLibraryPage> {
+        val headers = mapOf("User-Agent" to PlayPlayConstants.DESKTOP_USER_AGENT)
+        for (attempt in 0..1) {
+            val accessToken = try {
+                desktop.ensureAccessToken(forceRefresh = attempt > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                desktop.clearCredentialsIfInvalid(e.message)
+                return Result.failure(
+                    if (attempt > 0 || e.message?.contains("invalid_grant", ignoreCase = true) == true) {
+                        SpotifySessionException("EXPIRED")
+                    } else {
+                        SpotifySessionException("NETWORK")
+                    }
+                )
+            }
+            val result = api.libraryGet(accessToken, query.pathAndQuery, extraHeaders = headers)
+            if (result.isSuccess) {
+                return withContext(Dispatchers.Default) { decodeResult(query, result.getOrThrow()) }
+            }
+            val failure = result.exceptionOrNull()
+            val apiError = failure.findApiException()
+            if (apiError?.statusCode == 401 && attempt == 0) {
+                continue
+            }
+            if (apiError?.statusCode == 401) {
+                return Result.failure(SpotifySessionException("EXPIRED"))
+            }
+            return Result.failure(apiError ?: failure ?: SpotifySessionException("NETWORK"))
+        }
+        return Result.failure(SpotifySessionException("EXPIRED"))
+    }
+
+    private fun Throwable?.findApiException(): SpotifyApiException? {
+        var current = this
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (current is SpotifyApiException) return current
+            current = current.cause
+            depth++
+        }
+        return null
+    }
 
     internal fun decodeResult(query: SpotifyLibraryQuery, body: String): Result<SpotifyLibraryPage> =
         try {

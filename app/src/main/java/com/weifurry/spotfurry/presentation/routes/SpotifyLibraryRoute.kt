@@ -105,6 +105,7 @@ internal fun SpotifyLibraryRoute(
     client: SpotifyLibraryClient,
     onBack: () -> Unit,
     onAccount: () -> Unit,
+    onPlayPlaySettings: () -> Unit = onAccount,
     playbackClient: SpotifyPlaybackClient,
     interactive: Boolean,
     router: SpotifyTrackRouter,
@@ -115,9 +116,11 @@ internal fun SpotifyLibraryRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Capture this composition's value; old callbacks must not follow a replacement account.
     val account = session.accountChanges.collectAsStateWithLifecycle().value
-    var root by remember(session, client, account) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
-    var detail by remember(session, client, account) { mutableStateOf<LibraryWindow?>(null) }
-    var selected by remember(session, client, account) { mutableStateOf<SongSelection?>(null) }
+    val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
+    val playPlayLibraryKey = playPlayState.enabled && playPlayState.authorized
+    var root by remember(session, client, account, playPlayLibraryKey) { mutableStateOf(LibraryWindow(SpotifyLibraryQuery())) }
+    var detail by remember(session, client, account, playPlayLibraryKey) { mutableStateOf<LibraryWindow?>(null) }
+    var selected by remember(session, client, account, playPlayLibraryKey) { mutableStateOf<SongSelection?>(null) }
     var leaving by remember(session, client) { mutableStateOf(false) }
     val window = detail ?: root
     val selection = selected
@@ -166,7 +169,6 @@ internal fun SpotifyLibraryRoute(
     if (leaving) return
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val live by watchPlayback.active.collectAsStateWithLifecycle()
-    val playPlayState by com.weifurry.spotfurry.playplay.PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val visible = interactive && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val access = remember(session, account, selection, selection?.refresh, visible) { session.playbackAccess() }
     val eligible = readiness(access, live != null, song?.remoteUri != null, DeviceCheck.Checking)
@@ -232,6 +234,19 @@ internal fun SpotifyLibraryRoute(
                     val check = selection.check
                     val device = (check as? DeviceCheck.Active)?.device
                     val status = readiness(access, live != null, uri != null, check)
+                    val localAccess = router.watchAccess(selection.request)
+                    if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
+                        item(key = "spotify-watch") {
+                            MenuTile(
+                                title = localAccess.label, subtitle = "Spotify · PlayPlay v5 本机", icon = Icons.Filled.MusicNote,
+                                tone = TileTone.PRIMARY, onClick = {
+                                    if (current() && visible && !selection.sending) {
+                                        onPlayOnWatch(selection.request, ::current)
+                                    }
+                                }, transformationSpec = spec
+                            )
+                        }
+                    }
                     item(key = "remote") {
                         if (selection.sending || status == Readiness.CHECKING) {
                             InfoBanner(if (selection.sending) "正在确认点播设备" else status.label, "Spotify 遥控 · 手表不出声")
@@ -262,26 +277,13 @@ internal fun SpotifyLibraryRoute(
                     }
                     if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
                         item(key = "account") {
-                            MenuTile(title = "账号与授权", icon = Icons.Filled.AccountCircle,
+                            MenuTile(title = "遥控账号与授权", icon = Icons.Filled.AccountCircle,
                                 onClick = { leave(onAccount) }, transformationSpec = spec)
                         }
                     } else if (status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
                         item(key = "refresh-device") {
                             MenuTile(title = "重新检查设备", icon = Icons.Filled.Refresh,
                                 onClick = { if (current()) selection.refresh++ }, transformationSpec = spec)
-                        }
-                    }
-                    val localAccess = router.watchAccess(selection.request)
-                    if (localAccess == SpotifyWatchAccess.READY && !selection.sending) {
-                        item(key = "spotify-watch") {
-                            MenuTile(
-                                title = localAccess.label, subtitle = "Spotify · PlayPlay v5 本机", icon = Icons.Filled.MusicNote,
-                                tone = TileTone.PRIMARY, onClick = {
-                                    if (current() && visible && !selection.sending) {
-                                        onPlayOnWatch(selection.request, ::current)
-                                    }
-                                }, transformationSpec = spec
-                            )
                         }
                     }
                     item(key = "widevine-access") {
@@ -306,7 +308,15 @@ internal fun SpotifyLibraryRoute(
                         }
                     }
                 } else {
-                    libraryItems(window, spec, ::show, { if (current()) selected = SongSelection(it, account) }, { leave(onAccount) })
+                    libraryItems(
+                        window = window,
+                        spec = spec,
+                        show = ::show,
+                        select = { if (current()) selected = SongSelection(it, account) },
+                        account = { leave(onAccount) },
+                        playPlaySettings = { leave(onPlayPlaySettings) },
+                        playPlayEnabled = playPlayState.enabled
+                    )
                 }
                 item(key = "spotify-link") {
                     MenuTile(
@@ -330,7 +340,9 @@ private fun TransformingLazyColumnScope.libraryItems(
     spec: TransformationSpec,
     show: (SpotifyLibraryQuery) -> Unit,
     select: (SpotifyLibrarySong) -> Unit,
-    account: () -> Unit
+    account: () -> Unit,
+    playPlaySettings: () -> Unit,
+    playPlayEnabled: Boolean
 ) {
     val query = window.query
     val source = query.source
@@ -377,12 +389,24 @@ private fun TransformingLazyColumnScope.libraryItems(
                 tone = BannerTone.ERROR
             )
         }
+        if (playPlayEnabled) {
+            item(key = "playplay-auth") {
+                MenuTile(
+                    title = "PlayPlay v5 授权",
+                    subtitle = "重新扫码授权或导入凭据",
+                    icon = Icons.Filled.MusicNote,
+                    tone = TileTone.PRIMARY,
+                    onClick = playPlaySettings,
+                    transformationSpec = spec
+                )
+            }
+        }
         item(key = "account") {
             MenuTile(
                 title = "账号 / 重新授权",
                 subtitle = "登录或更新音乐库权限",
                 icon = Icons.Filled.AccountCircle,
-                tone = TileTone.PRIMARY,
+                tone = if (playPlayEnabled) TileTone.DEFAULT else TileTone.PRIMARY,
                 onClick = account,
                 transformationSpec = spec
             )

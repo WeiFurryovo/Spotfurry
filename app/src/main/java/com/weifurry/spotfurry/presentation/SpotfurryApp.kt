@@ -36,6 +36,7 @@ import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.CONTROL_PLAYBACK
 import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
+import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
 import com.weifurry.spotfurry.playplay.PlayPlayWatchPlayer
 import com.weifurry.spotfurry.presentation.navigation.PlayPlaySettingsScreen
@@ -95,10 +96,11 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val context = LocalContext.current
     val spotifySession = remember(context) { SpotifySession(SpotifyTokenStore(context)) }
     val playPlayStore = remember(context) { AndroidPlayPlayDesktopStore(context) }
+    val playPlayClient = remember(playPlayStore) { PlayPlayDesktopClient(playPlayStore) }
     val playPlayPlayer = remember(context, playPlayStore) { PlayPlayWatchPlayer(context, playPlayStore) }
     LaunchedEffect(playPlayStore) { PlayPlayStateBus.sync(playPlayStore) }
     val effectivePlayer = authorizedPlayer ?: playPlayPlayer
-    val libraryClient = remember { SpotifyLibraryClient() }
+    val libraryClient = remember(playPlayClient) { SpotifyLibraryClient(playPlayClient) }
     val trackRouter = remember(spotifySession, effectivePlayer) {
         SpotifyTrackRouter(spotifySession::accountGeneration, spotifySession::playbackAccess, watchPlayback, effectivePlayer)
     }
@@ -427,6 +429,10 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 onAccount = {
                                     backStack.backFrom(SpotifyLibraryScreen)
                                     navigateTo(SpotifyAccountScreen)
+                                },
+                                onPlayPlaySettings = {
+                                    backStack.backFrom(SpotifyLibraryScreen)
+                                    navigateTo(PlayPlaySettingsScreen)
                                 },
                                 playbackClient = spotifyPlaybackClient,
                                 interactive = interactive,

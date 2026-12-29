@@ -125,6 +125,22 @@ class SpotifyTrackRouterTest {
         assertTrue(expired.isFailure)
     }
 
+    @Test fun standalonePlayerCanStartWithoutWebSession() {
+        access = Access.SIGN_IN
+        val standalone = object : AuthorizedSpotifyPlayer {
+            override val requiresWebSession: Boolean = false
+            override fun canStart(trackId: String, account: Long) = permitted && trackId == track.id && account == selection.account
+            override fun requestStart(trackId: String, account: Long): Boolean {
+                starts += trackId
+                return acceptRequest
+            }
+        }
+        val standaloneRouter = SpotifyTrackRouter({ account }, { access }, hub, standalone)
+        assertEquals(SpotifyWatchAccess.READY, standaloneRouter.watchAccess(selection))
+        assertTrue(standaloneRouter.requestOnWatch(selection) { true })
+        assertEquals(listOf(track.id), starts)
+    }
+
     @Test fun cancellationDoesNotFallbackToAnotherPlayer() {
         assertThrows(CancellationException::class.java) {
             runBlocking {

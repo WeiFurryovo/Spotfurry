@@ -204,15 +204,27 @@ internal class PlayPlayDesktopClient(
         )
     }
 
-    internal suspend fun ensureAccessToken(): String = tokenMutex.withLock {
+    internal suspend fun ensureAccessToken(forceRefresh: Boolean = false): String = tokenMutex.withLock {
         val current = store.loadCredentials()
             ?: throw PlayPlayException("尚未完成 Desktop PlayPlay 授权")
-        if (current.hasValidAccessToken(nowMs())) {
+        if (!forceRefresh && current.hasValidAccessToken(nowMs())) {
             return@withLock current.accessToken
         }
         val refreshed = refreshTokenWithDpop(current)
         store.saveCredentials(refreshed)
         refreshed.accessToken
+    }
+
+    internal fun canUseForLibrary(): Boolean {
+        if (!store.isEnabled()) return false
+        val creds = runCatching { store.loadCredentials() }.getOrNull() ?: return false
+        return creds.refreshToken.isNotBlank() && creds.dpopPrivateKeyPem.isNotBlank()
+    }
+
+    internal fun clearCredentialsIfInvalid(message: String? = null) {
+        if (message != null && (message.contains("invalid_grant", ignoreCase = true) || message.contains("HTTP 400"))) {
+            runCatching { store.clearCredentials() }
+        }
     }
 
     private suspend fun ensureClientToken(): String = clientTokenMutex.withLock {

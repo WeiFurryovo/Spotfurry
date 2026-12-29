@@ -23,6 +23,8 @@ internal class PlayPlayWatchPlayer(
     private val appContext = context.applicationContext
     private val metadataCache = ConcurrentHashMap<String, Pair<String, String>>()
 
+    override val requiresWebSession: Boolean get() = false
+
     fun rememberMetadata(trackId: String, title: String, artist: String) {
         if (metadataCache.size > 128) metadataCache.clear()
         metadataCache[trackId] = title to artist

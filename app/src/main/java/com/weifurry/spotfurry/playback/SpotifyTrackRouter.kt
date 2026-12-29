@@ -12,6 +12,7 @@ internal class SpotifySelection(val song: SpotifyLibrarySong, val account: Long)
  * non-blocking. The SDK owns account binding, playback authorization and media controls.
  * Acceptance is NOT evidence of audio output. No web sessions, tokens or media bytes cross here. */
 internal interface AuthorizedSpotifyPlayer {
+    val requiresWebSession: Boolean get() = true
     fun canStart(trackId: String, account: Long): Boolean
     fun requestStart(trackId: String, account: Long): Boolean
 }
@@ -33,7 +34,8 @@ internal class SpotifyTrackRouter(
     private val player: AuthorizedSpotifyPlayer? = null
 ) {
     fun watchAccess(selection: SpotifySelection): SpotifyWatchAccess = when {
-        selection.account != generation() || access() == Access.SIGN_IN -> SpotifyWatchAccess.SIGNED_OUT
+        selection.account != generation() -> SpotifyWatchAccess.SIGNED_OUT
+        player?.requiresWebSession != false && access() == Access.SIGN_IN -> SpotifyWatchAccess.SIGNED_OUT
         !selection.song.playable -> SpotifyWatchAccess.UNAVAILABLE
         player == null -> SpotifyWatchAccess.NO_PROVIDER
         watch.active.value != null -> SpotifyWatchAccess.BUSY

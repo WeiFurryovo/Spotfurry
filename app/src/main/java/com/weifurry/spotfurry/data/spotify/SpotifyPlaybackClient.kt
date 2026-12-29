@@ -39,10 +39,14 @@ internal class SpotifyPlaybackClient(
             decodePlayback(response.body)
         }.mapFailure("无法读取 Spotify 当前播放")
 
-    internal suspend fun libraryGet(accessToken: String, pathAndQuery: String): Result<String> =
+    internal suspend fun libraryGet(
+        accessToken: String,
+        pathAndQuery: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Result<String> =
         runCatching {
             require(LIBRARY_PATH.matches(pathAndQuery))
-            requestSpotifyApi(accessToken, "GET", pathAndQuery).body
+            requestSpotifyApi(accessToken, "GET", pathAndQuery, extraHeaders = extraHeaders).body
         }.mapFailure("无法读取音乐库")
 
     suspend fun checkDevice(accessToken: String): Result<DeviceCheck> = runCatching {
@@ -216,7 +220,8 @@ internal class SpotifyPlaybackClient(
         accessToken: String,
         method: String,
         pathAndQuery: String,
-        payload: String? = null
+        payload: String? = null,
+        extraHeaders: Map<String, String> = emptyMap()
     ): SpotifyApiResponse =
         withContext(dispatcher) {
             cooldown.checkAllowed()
@@ -230,6 +235,9 @@ internal class SpotifyPlaybackClient(
                 connection.readTimeout = CONNECTION_TIMEOUT_MS
                 connection.setRequestProperty("accept", "application/json")
                 connection.setRequestProperty("authorization", "Bearer $accessToken")
+                for ((key, value) in extraHeaders) {
+                    connection.setRequestProperty(key, value)
+                }
 
                 if (payload != null) {
                     val bytes = payload.toByteArray(Charsets.UTF_8)
