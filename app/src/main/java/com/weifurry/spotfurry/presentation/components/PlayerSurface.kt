@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -61,12 +60,10 @@ internal fun PlayerSurface(
     durationMs: Long,
     timeLabel: String,
     onVolume: (() -> Unit)?,
-    onMore: () -> Unit,
+    endAction: PlayerAction,
     playing: Boolean?,
     trackControls: Boolean = false,
-    coverUrl: String? = null,
-    endAction: PlayerAction? = null,
-    selected: Boolean = false
+    coverUrl: String? = null
 ) {
     val config = LocalConfiguration.current
     val layout = remember(config.screenWidthDp, config.screenHeightDp) {
@@ -79,10 +76,8 @@ internal fun PlayerSurface(
     val position = progress?.takeIf { it.isFinite() && durationMs > 0 }?.coerceIn(0f, 1f)?.let {
         TrackPositionUiModel.Actual(it, durationMs.milliseconds, durationMs.milliseconds * it.toDouble())
     } ?: TrackPositionUiModel.Hidden
-    val more = PlayerAction(Icons.Filled.MoreHoriz, "更多操作", click = onMore)
     val left = onVolume?.let { PlayerAction(Icons.AutoMirrored.Filled.VolumeUp, "音量", click = it) } ?: header
-    val right = endAction ?: more
-    val actions = if (layout.large) listOf(left, shortcut, right) else listOf(left, right)
+    val actions = if (layout.large) listOf(left, shortcut, endAction) else listOf(left, endAction)
     ScreenScaffold { _ ->
         PlayerScreen(
             background = {
@@ -158,9 +153,7 @@ internal fun PlayerSurface(
                         MediaButton(
                             onClick = action.click, icon = action.icon, contentDescription = action.label,
                             enabled = action.enabled, iconSize = if (layout.large) 30.dp else 24.dp,
-                            colors = if (action === endAction && selected) {
-                                IconButtonDefaults.iconButtonColors(contentColor = SpotfurryColors.Emerald)
-                            } else light,
+                            colors = light,
                             modifier = Modifier.weight(1f).height(48.dp)
                                 .offset(y = layout.utilityOffset(actions.size, i).dp)
                         )

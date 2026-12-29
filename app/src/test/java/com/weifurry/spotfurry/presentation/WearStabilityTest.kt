@@ -6,6 +6,11 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.presentation.model.Playlist
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
+import com.weifurry.spotfurry.presentation.navigation.HomeScreen
+import com.weifurry.spotfurry.presentation.navigation.LibraryScreen
+import com.weifurry.spotfurry.presentation.navigation.NowPlayingScreen
+import com.weifurry.spotfurry.presentation.navigation.SpotfurryScreen
+import com.weifurry.spotfurry.presentation.navigation.SpotifyLibraryScreen
 import com.weifurry.spotfurry.presentation.navigation.backFrom
 import com.weifurry.spotfurry.presentation.navigation.openOnce
 import com.weifurry.spotfurry.presentation.player.RemoteCommand
@@ -27,6 +32,21 @@ class WearStabilityTest {
     private fun remote() = SpotfurryState.preview().apply {
         syncSpotifyPlayback(Track("remote", "Song", "Artist", 180), 0.5f, true,
             false, RepeatMode.Off, 30, "Device")
+    }
+
+    @Test fun browsingAndChoosingMusicReturnsToTheSingleRootPlayer() {
+        val stack = mutableListOf<SpotfurryScreen>(NowPlayingScreen)
+        stack.openOnce(HomeScreen)
+        stack.backFrom(HomeScreen)
+        assertEquals(listOf(NowPlayingScreen), stack)
+        repeat(3) {
+            stack.openOnce(HomeScreen)
+            stack.openOnce(LibraryScreen)
+            stack.openOnce(SpotifyLibraryScreen)
+            stack.backFrom(SpotifyLibraryScreen)
+            stack.openOnce(NowPlayingScreen)
+            assertEquals(listOf(NowPlayingScreen), stack)
+        }
     }
 
     @Test fun returningToExistingDestinationDoesNotGrowStack() {

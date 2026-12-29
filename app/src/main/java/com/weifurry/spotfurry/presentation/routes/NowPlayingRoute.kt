@@ -30,12 +30,25 @@ internal fun NowPlayingRoute(
     onExitDemo: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenLibrary: () -> Unit
+    onBrowse: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onSettings: () -> Unit
 ) {
     val track = state.currentTrack
+    val browse = PlayerAction(Icons.Filled.Home, "浏览音乐", click = onBrowse)
+    val library = PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onOpenLibrary)
     if (state.isSpotifyNotice || state.queue.isEmpty()) {
-        if (state.queue.isEmpty()) PlayerNotice("Spotfurry", "打开音乐库，选择播放来源", onOpenLibrary)
-        else PlayerNotice(track.title, track.artist, onOpenLibrary)
+        // Keep the actual transport on screen while idle. Selecting music is not a play command.
+        val detail = if (state.queue.isEmpty()) "点播放按钮选歌" else track.artist
+        PlayerSurface(
+            title = track.title, subtitle = detail, header = browse,
+            previous = PlayerAction(Icons.Filled.SkipPrevious, "上一首", enabled = false) {},
+            primary = PlayerAction(Icons.Filled.PlayArrow, "浏览并选择歌曲", click = onBrowse),
+            next = PlayerAction(Icons.Filled.SkipNext, "下一首", enabled = false) {},
+            trackControls = true, playing = null, progress = null, durationMs = 0L,
+            timeLabel = detail, shortcut = library, onVolume = null,
+            endAction = PlayerAction(Icons.Filled.Settings, "设置", click = onSettings)
+        )
         return
     }
     val remote = state.isSpotifyPlayback
@@ -43,7 +56,6 @@ internal fun NowPlayingRoute(
     var showMore by remember(remote) { mutableStateOf(false) }
     var showVolume by remember(remote) { mutableStateOf(false) }
     val playing = state.isPlaying
-    val library = PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onOpenLibrary)
     val queue = PlayerAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", click = onOpenQueue)
     PlayerSurface(
         title = track.title,
@@ -52,21 +64,16 @@ internal fun NowPlayingRoute(
         playing = playing,
         durationMs = track.durationSeconds * 1_000L,
         coverUrl = track.coverUrl.takeIf { remote && track.webUrl != null },
-        header = if (remote) library else PlayerAction(Icons.Filled.MoreHoriz, "播放选项") { showMore = true },
+        header = browse,
         previous = PlayerAction(Icons.Filled.SkipPrevious, "上一首", !Tap.Previous.blockedBy(state), onSkipPrevious),
         primary = PlayerAction(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
             if (playing) "暂停" else "播放", !Tap.PlayPause.blockedBy(state), onTogglePlayPause),
         next = PlayerAction(Icons.Filled.SkipNext, "下一首", !Tap.Next.blockedBy(state), onSkipNext),
         shortcut = queue,
-        endAction = if (remote) null else PlayerAction(
-            if (state.isLiked) Icons.Filled.CheckCircle else Icons.Filled.AddCircleOutline,
-            if (state.isLiked) "取消喜欢（演示）" else "喜欢这首歌（演示）", click = state::toggleLike
-        ),
-        selected = state.isLiked,
         progress = state.progress.takeIf { state.hasProgress },
         timeLabel = "$source · ${state.timeRangeLabel}",
         onVolume = if (state.volumePercent != null) ({ showVolume = true }) else null,
-        onMore = { showMore = true }
+        endAction = PlayerAction(Icons.Filled.MoreHoriz, "更多操作") { showMore = true }
     )
     VolumePanel(showVolume, if (state.volumePercent == null) "音量不可调" else "${source}音量",
         state.volumePercent, { showVolume = false }) { onVolumeChange(it * 5) }
@@ -81,6 +88,12 @@ internal fun NowPlayingRoute(
         }
         item(key = "details") {
             InfoBanner(title = track.title, body = "${track.artist}\n${state.playbackSummary}")
+        }
+        item(key = "browse") {
+            MenuTile(title = browse.label, icon = browse.icon, onClick = {
+                showMore = false
+                onBrowse()
+            }, transformationSpec = spec)
         }
         item(key = "library") {
             MenuTile(title = "音乐库", icon = library.icon, onClick = {

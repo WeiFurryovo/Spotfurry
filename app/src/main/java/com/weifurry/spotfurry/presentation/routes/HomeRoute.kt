@@ -94,14 +94,14 @@ internal fun HomeRoute(
     )
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column) {
-            item { Icon(Icons.Filled.Home.asPaintable(), "首页", Modifier.size(20.dp), tint = Color.White) }
+            item { Icon(Icons.Filled.Home.asPaintable(), "浏览音乐", Modifier.size(20.dp), tint = Color.White) }
             item {
                 Row(Modifier.fillMaxWidth(.67f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MediaButton(
                         onClick = {
                             val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
                             RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(
-                                RemoteInput.Builder(SEARCH).setLabel("搜索首页歌单").build()
+                                RemoteInput.Builder(SEARCH).setLabel("搜索当前页歌单").build()
                             ))
                             try {
                                 input.launch(intent)
@@ -109,7 +109,7 @@ internal fun HomeRoute(
                                 Toast.makeText(context, "手表不支持文字输入", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        icon = Icons.Filled.Search, contentDescription = "搜索首页歌单",
+                        icon = Icons.Filled.Search, contentDescription = "搜索当前页歌单",
                         modifier = Modifier.weight(1f).height(48.dp), buttonPadding = PaddingValues(vertical = 4.dp),
                         iconSize = 26.dp, colors = buttons, shape = RoundedCornerShape(50)
                     )
@@ -163,7 +163,7 @@ internal fun HomeRoute(
                 !available -> item { Chip("登录 Spotify", onSettings, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
                 error != null -> item { Chip("查看音乐库", { onOpen(SpotifyLibrarySource.Playlists) }, secondaryLabel = error, colors = colors) }
                 page == null -> item { MessageMediaDisplay(message = "正在加载歌单…") }
-                entries.isEmpty() && filter.isNotEmpty() -> item { MessageMediaDisplay(message = "首页没有匹配的歌单") }
+                entries.isEmpty() && filter.isNotEmpty() -> item { MessageMediaDisplay(message = "当前页没有匹配的歌单") }
                 page?.next != null -> item { Chip("全部歌单", { onOpen(SpotifyLibrarySource.Playlists) }, colors = colors) }
             }
             if (playingTitle == null || filter.isNotEmpty()) {

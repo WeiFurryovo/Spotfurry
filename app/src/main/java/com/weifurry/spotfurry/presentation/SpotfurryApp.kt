@@ -122,7 +122,10 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
         SpotfurryState.initial(spotifySession.hasSession())
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val backStack = rememberNavBackStack(HomeScreen)
+    // Restore player-first stacks, not the previous version's browse-first stack.
+    val backStack = androidx.compose.runtime.key(NowPlayingScreen) {
+        rememberNavBackStack(NowPlayingScreen)
+    }
     val spotifyPlaybackClient = remember { SpotifyPlaybackClient() }
     val commands = remember(appState) { RemoteCommandQueue { watchPlayback.remoteEpoch } }
     val coroutineScope = rememberCoroutineScope()
@@ -348,6 +351,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 onBack = { navigateTo(LibraryScreen) },
                                 interactive = interactive,
                                 fromHome = true,
+                                onBrowse = { navigateTo(HomeScreen) },
                                 coverUrl = watchSelection?.takeIf { it.account == account }?.song
                                     ?.takeIf { song ->
                                         session.source == com.weifurry.spotfurry.playback.WatchSource.PLAYPLAY &&
@@ -365,7 +369,9 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                             onExitDemo = { appState.leaveDemo(spotifySession.hasSession()) },
                             onVolumeChange = ::changeVolume,
                             onOpenQueue = { navigateTo(QueueScreen) },
-                            onOpenLibrary = { navigateTo(LibraryScreen) }
+                            onBrowse = { navigateTo(HomeScreen) },
+                            onOpenLibrary = { navigateTo(LibraryScreen) },
+                            onSettings = { navigateTo(SettingsScreen) }
                         )
                     }
                     entryProvider<NavKey> {

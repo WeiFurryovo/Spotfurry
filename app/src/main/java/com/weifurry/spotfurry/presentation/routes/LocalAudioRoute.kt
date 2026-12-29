@@ -15,6 +15,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -62,6 +64,7 @@ internal fun LocalAudioRoute(
     onBack: () -> Unit,
     interactive: Boolean,
     fromHome: Boolean = false,
+    onBrowse: (() -> Unit)? = null,
     coverUrl: String? = null,
     document: LocalDocument? = null,
     widevine: WidevineInput? = null,
@@ -354,7 +357,7 @@ internal fun LocalAudioRoute(
             fileMode -> "文件 · $detail"
             else -> "试听 · $detail"
         },
-        header = if (fromHome) PlayerAction(Icons.Filled.LibraryMusic, "音乐库", click = onBack)
+        header = if (onBrowse != null) PlayerAction(Icons.Filled.Home, "浏览音乐", click = onBrowse)
             else PlayerAction(Icons.Filled.GraphicEq, "查看播放详情") { showReport = true },
         previous = PlayerAction(Icons.Filled.Stop, "停止播放", ready && snapshot.active && primary != TrialCommand.STOP) {
             sendTrialCommand(TrialCommand.STOP)
@@ -388,7 +391,7 @@ internal fun LocalAudioRoute(
         },
         timeLabel = if (detail == progress) progress else "$detail · $progress",
         onVolume = { showVolume = true },
-        onMore = { showMore = true }
+        endAction = PlayerAction(Icons.Filled.MoreHoriz, "更多操作") { showMore = true }
     )
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
     val menuTitle = when {
@@ -403,6 +406,14 @@ internal fun LocalAudioRoute(
         showReport = false
     }) { spec ->
         if (!showReport) {
+            if (onBrowse != null) {
+                item(key = "browse") {
+                    MenuTile(title = "浏览音乐", icon = Icons.Filled.Home, onClick = {
+                        showMore = false
+                        onBrowse()
+                    }, transformationSpec = spec)
+                }
+            }
             item(key = "return") {
                 MenuTile(title = if (fromHome || (fileMode && !drmMode)) "音乐库" else "返回开发者选项", icon = Icons.AutoMirrored.Filled.ArrowBack,
                     onClick = {
