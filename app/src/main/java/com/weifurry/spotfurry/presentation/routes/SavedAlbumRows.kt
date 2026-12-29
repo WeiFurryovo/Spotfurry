@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +78,7 @@ internal fun ScalingLazyListScope.albumPreviewRows(
     list: ScalingLazyListState,
     visible: Boolean,
     onAccount: () -> Unit,
+    onSearch: (SearchSource) -> Unit,
     onOpen: (SpotifyLibrarySource) -> Unit
 ) {
     val model = ui.model
@@ -85,8 +87,8 @@ internal fun ScalingLazyListScope.albumPreviewRows(
     val subtitle = when {
         model.error != null -> model.error
         model.pending != null -> "正在加载专辑…"
-        page?.entries?.isEmpty() == true && (page.total ?: 0) > 0 -> "本页暂无专辑 · 点此刷新"
-        page?.entries?.isEmpty() == true -> "尚未收藏 · 点此刷新"
+        page?.emptyFirstPage == true -> "尚未收藏 · 点此刷新"
+        page?.entries?.isEmpty() == true -> "本页暂无专辑 · 点此刷新"
         rows.isEmpty() -> "本页专辑不可用"
         page?.total != null -> "查看全部 · ${page.total} 张"
         else -> "查看全部专辑"
@@ -100,6 +102,11 @@ internal fun ScalingLazyListScope.albumPreviewRows(
                 }
             }
         }, secondaryLabel = subtitle, icon = Icons.Filled.Album.asPaintable(), colors = browseColors())
+    }
+    if (model.offerCatalogSearch) item(key = "search-albums") {
+        Chip("搜索专辑", {
+            if (ui.current() && model.offerCatalogSearch) onSearch(SearchSource.ALBUM)
+        }, secondaryLabel = "公开目录 · 非个人收藏", icon = Icons.Filled.Search.asPaintable(), colors = browseColors())
     }
     items(count = rows.size, key = { "album-${rows[it].id}" }) { index ->
         val album = rows[index]

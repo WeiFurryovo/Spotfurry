@@ -32,6 +32,7 @@ import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
@@ -67,6 +68,8 @@ internal fun MusicSearchRoute(
     val matches = remember(shelf.playlists, term) { shelf.search(term) }
     val window = state.window
     val page = window?.page
+    val albums = window?.albumPage?.albums
+    // Only songs form a queue. An album must first open its own track page.
     val queuePage = remember(window, page) {
         if (window == null || page == null) null
         else WatchQueuePage.search(window.term, window.source == SearchSource.LIKED, window.offset, page)
@@ -91,14 +94,15 @@ internal fun MusicSearchRoute(
     }
 
     // Changing the text just filters loaded playlist names. Only a deliberate submission
-    // searches tracks. A previous screen, account or request cannot publish here.
+    // searches Spotify. A previous screen, account or request cannot publish here.
     LaunchedEffect(window, visible) {
         if (!visible || window == null || !window.loading) return@LaunchedEffect
         window.load(::valid) {
             when (window.source) {
-                SearchSource.CATALOG -> session.authorized(requiredScope = "") { token ->
+                SearchSource.CATALOG, SearchSource.ALBUM -> session.authorized(requiredScope = "") { token ->
                     // Public catalog metadata needs no additional scope. Never reuse a local player login.
                     if (!valid()) Result.failure(SpotifySessionException("CHANGED"))
+                    else if (window.source == SearchSource.ALBUM) api.searchAlbums(token, window.term, window.offset)
                     else api.searchTracks(token, window.term, window.offset)
                 }
                 SearchSource.LIKED -> library.load(session,
@@ -112,7 +116,12 @@ internal fun MusicSearchRoute(
         ScalingLazyColumn(column) {
             item(key = "heading") { BrowseHeading("搜索") }
             item(key = "input") {
-                SearchField(state.text, state::edit) {
+                val placeholder = when {
+                    web && state.catalogSource == SearchSource.ALBUM -> "专辑名或歌手"
+                    web -> "歌名、歌手或歌单"
+                    else -> "已点赞或歌单"
+                }
+                SearchField(state.text, placeholder, state::edit) {
                     // Some keyboards commit the last character and press Search in the
                     // same frame. Use the live text, not the previous composition's query.
                     if (current()) {
@@ -123,9 +132,17 @@ internal fun MusicSearchRoute(
             }
             if (web) {
                 item(key = "catalog") {
-                    Chip("搜索 Spotify", { submit(SearchSource.CATALOG) },
-                        enabled = term.isNotEmpty() && window?.loading != true,
-                        secondaryLabel = "按歌名或歌手", icon = { SpotifyAttribution() }, colors = colors)
+                    // Before input, choose the keyboard target. With text, submit it immediately.
+                    Row(Modifier.fillMaxWidth(.92f), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SpotifyAttribution()
+                        Chip("搜歌曲", { submit(SearchSource.CATALOG) }, modifier = Modifier.weight(1f),
+                            colors = browseColors(state.catalogSource == SearchSource.CATALOG),
+                            enabled = window?.loading != true || window.source != SearchSource.CATALOG)
+                        Chip("搜专辑", { submit(SearchSource.ALBUM) }, modifier = Modifier.weight(1f),
+                            colors = browseColors(state.catalogSource == SearchSource.ALBUM),
+                            enabled = window?.loading != true || window.source != SearchSource.ALBUM)
+                    }
                 }
             }
             if (shelf.available) {
@@ -138,7 +155,7 @@ internal fun MusicSearchRoute(
             }
             if (window != null) {
                 item(key = "source") {
-                    SearchNote("${window.source.title} · 第 ${window.offset / 10 + 1} 页")
+                    SearchNote("${window.source.title} · 第 ${window.offset / SEARCH_LIMIT + 1} 页")
                 }
                 when {
                     error != null -> {
@@ -146,6 +163,15 @@ internal fun MusicSearchRoute(
                         item(key = "retry") {
                             Chip("重试搜索", { submit(window.source, window.offset) },
                                 icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
+                        }
+                    }
+                    albums != null && albums.isEmpty() -> item(key = "empty") {
+                        SearchNote(if (window.nextOffset != null || window.offset > 0) "本页没有匹配的专辑" else "没有匹配的专辑")
+                    }
+                    albums != null -> items(count = albums.size, key = { "result-album-${albums[it].id}" }) { index ->
+                        val album = albums[index]
+                        AlbumRow(album, column.state, "result-album-${album.id}", visible) {
+                            if (valid()) onCollection(album)
                         }
                     }
                     page == null || queuePage == null -> item(key = "loading") { MessageMediaDisplay(message = "搜索中…") }
@@ -162,9 +188,9 @@ internal fun MusicSearchRoute(
                     }
                 }
                 if (!window.loading && window.offset > 0) item(key = "prev") {
-                    Chip("上一页", { submit(window.source, window.offset - 10) }, colors = colors)
+                    Chip("上一页", { submit(window.source, window.offset - SEARCH_LIMIT) }, colors = colors)
                 }
-                page?.nextOffset?.let { next ->
+                window.nextOffset?.let { next ->
                     item(key = "next") { Chip("下一页", { submit(window.source, next) }, colors = colors) }
                 }
             }
@@ -186,23 +212,24 @@ internal fun MusicSearchRoute(
                         Chip("重试加载歌单", shelf::requestNext, secondaryLabel = shelf.error, colors = colors)
                     }
                     shelf.next != null -> item { Chip("加载更多歌单", shelf::requestNext, colors = colors) }
-                    matches.isEmpty() -> item { SearchNote(if (term.isBlank()) "暂无歌单" else "没有匹配的歌单") }
+                    matches.isEmpty() -> item { SearchNote(if (shelf.playlists.isEmpty()) shelf.emptyLabel else "没有匹配的歌单") }
                 }
+                playlistRefresh(shelf, ::valid)
             }
             item(key = "back") {
-                Chip("返回主页", onBack, colors = colors, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable())
+                Chip("返回", onBack, colors = colors, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable())
             }
         }
     }
 }
 
 @Composable
-private fun SearchField(text: String, edit: (String) -> Unit, submit: () -> Unit) {
+private fun SearchField(text: String, placeholder: String, edit: (String) -> Unit, submit: () -> Unit) {
     BasicTextField(
         value = text, onValueChange = edit, singleLine = true,
         modifier = Modifier.fillMaxWidth(.92f).heightIn(min = 48.dp)
             .background(SpotfurryColors.SurfaceElevated, RoundedCornerShape(24.dp))
-            .semantics { contentDescription = "搜索歌名、歌手或歌单" },
+            .semantics { contentDescription = "搜索$placeholder" },
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
         cursorBrush = SolidColor(SpotfurryColors.Emerald),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
@@ -212,7 +239,7 @@ private fun SearchField(text: String, edit: (String) -> Unit, submit: () -> Unit
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.Search.asPaintable(), null, Modifier.size(18.dp), tint = Color.White)
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (text.isEmpty()) Text("歌名、歌手或歌单", color = SpotfurryColors.TextSecondary,
+                    if (text.isEmpty()) Text(placeholder, color = SpotfurryColors.TextSecondary,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                     field()
                 }

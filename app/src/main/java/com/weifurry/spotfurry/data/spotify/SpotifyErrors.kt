@@ -6,11 +6,17 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal const val READ_PLAYBACK = "user-read-playback-state"
 internal const val CONTROL_PLAYBACK = "user-modify-playback-state"
-internal enum class Denial { SCOPE, DEVICE, PREMIUM, CONTEXT, UNKNOWN }
+internal enum class Denial { SCOPE, ALLOWLIST, DEVICE, PREMIUM, CONTEXT, UNKNOWN }
+
+// Spotify User Management documents a plain-text 403, not a JSON API error.
+// Match the whole message only. A generic denial does not identify an account problem.
+private const val ALLOWLIST_ERROR =
+    "Check settings on https://developer.spotify.com/dashboard, the user may not be registered."
 
 // Only return an allowlisted category. Never keep the raw endpoint error text.
 internal fun denialFor(body: String, challenge: String?): Denial {
     if (challenge?.contains("insufficient_scope", true) == true) return Denial.SCOPE
+    if (body.trim().equals(ALLOWLIST_ERROR, ignoreCase = true)) return Denial.ALLOWLIST
     val obj = runCatching { (Json.parseToJsonElement(body) as? JsonObject)?.get("error") as? JsonObject }.getOrNull()
     val reason = (obj?.get("reason") as? JsonPrimitive)?.content.orEmpty().uppercase()
     val message = (obj?.get("message") as? JsonPrimitive)?.content.orEmpty().lowercase()
@@ -58,6 +64,7 @@ internal fun Throwable.spotifyHint(): String {
         session?.reason == "RATE_LIMIT" || api?.statusCode == 429 -> "请求过多，请稍后重试"
         api?.statusCode == 404 -> "未找到目标或没有活跃设备"
         api?.statusCode == 403 -> when (api.denial) {
+            Denial.ALLOWLIST -> "请核对应用的用户允许名单（403）"
             Denial.PREMIUM -> "Spotify 要求 Premium，请确认登录账号"
             Denial.CONTEXT -> "当前播放内容不支持此操作"
             Denial.DEVICE -> "当前设备不支持此操作"

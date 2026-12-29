@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,6 +47,74 @@ class PlayPlayLibraryParserTest {
         assertEquals(2, chunk.playlists.size)
         assertEquals(SpotifyLibraryPlaylist(id1, "通勤歌单", 42), chunk.playlists[0])
         assertEquals(SpotifyLibraryPlaylist(id2, "歌单", 7), chunk.playlists[1])
+    }
+
+    @Test
+    fun legacyPlaylistUsesOriginalMetadataSlotEvenWithUnreadableNeighbors() {
+        val id = "x9".repeat(11)
+        val chunk = PlayPlayLibraryClient.parseRootlistChunk("""
+            {"length":4,"contents":{
+              "items":[null,{"uri":"spotify:playlist:bad"},{"uri":"spotify:user:a%20b:playlist:$id"}],
+              "metaItems":[{}, {"length":99}, {"length":2,"attributes":{"name":"Legacy"}}],
+              "truncated":true
+            }}
+        """.trimIndent())
+        assertEquals(3, chunk.rawCount)
+        assertEquals(4, chunk.totalRawLength)
+        assertTrue(chunk.truncated)
+        assertEquals(listOf(SpotifyLibraryPlaylist(id, "Legacy", 2)), chunk.playlists)
+    }
+
+    @Test
+    fun acceptsExplicitEmptyPagesAndFoldersOnly() {
+        for (body in listOf(
+            """{"length":0}""",
+            """{"length":0,"contents":{}}""",
+            """{"contents":{"items":[]}}""",
+            """{"length":0,"contents":{"items":[],"truncated":false}}"""
+        )) {
+            val chunk = PlayPlayLibraryClient.parseRootlistChunk(body)
+            assertTrue(chunk.playlists.isEmpty())
+            assertEquals(0, chunk.rawCount)
+            assertFalse(chunk.truncated)
+        }
+        val folders = PlayPlayLibraryClient.parseRootlistChunk("""
+            {"length":2,"contents":{"items":[{"uri":"spotify:start-group:1:Folder"},{"uri":"spotify:end-group:1"}]}}
+        """.trimIndent())
+        assertTrue(folders.playlists.isEmpty())
+        assertEquals(2, folders.rawCount)
+        val end = PlayPlayLibraryClient.parseRootlistChunk("""{"length":2,"contents":{"items":[]}}""", rawOffset = 2)
+        assertEquals(0, end.rawCount)
+    }
+
+    @Test
+    fun incompleteOrMalformedRootlistsAreNotEmptyLibraries() {
+        for (body in listOf(
+            "", "[]", "{}", """{"length":1}""", """{"contents":{}}""",
+            """{"length":0,"contents":null}""",
+            """{"length":0,"contents":{"items":{}}}""",
+            """{"length":-1,"contents":{"items":[]}}""",
+            """{"length":2,"contents":{"items":[]}}""",
+            """{"contents":{"items":[],"truncated":true}}""",
+            """{"contents":{"items":[],"truncated":42}}""",
+            """{"contents":{"items":[],"metaItems":[{}]}}""",
+            """{"contents":{"items":[],"metaItems":{}}}""",
+            """{"contents":{"items":[null,{}, {"uri":5}]}}"""
+        )) {
+            assertThrows(body, IllegalArgumentException::class.java) { PlayPlayLibraryClient.parseRootlistChunk(body) }
+        }
+    }
+
+    @Test
+    fun unknownOrMalformedPlaylistUrisAreNotFolderMarkers() {
+        val id = "Z".repeat(22)
+        for (uri in listOf(
+            "spotify:playlist:short", "spotify:user::playlist:$id", "spotify:user:a:b:playlist:$id",
+            "spotify:user:a:playlist:$id:extra", "spotify:other:$id", "spotify:playlist:$id?extra"
+        )) {
+            val body = """{"contents":{"items":[{"uri":"spotify:end-group:1"},{"uri":"$uri"}]}}"""
+            assertThrows(uri, IllegalArgumentException::class.java) { PlayPlayLibraryClient.parseRootlistChunk(body) }
+        }
     }
 
     @Test

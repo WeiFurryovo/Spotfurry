@@ -51,6 +51,8 @@ import com.weifurry.spotfurry.data.spotify.SpotifyPairingClient
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingStartResponse
 import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import com.weifurry.spotfurry.data.spotify.spotifyAlbumHint
 import com.weifurry.spotfurry.data.spotify.SpotifyPkce
 import com.weifurry.spotfurry.data.spotify.loginHint
 import com.weifurry.spotfurry.data.spotify.offerShortLogin
@@ -106,45 +108,35 @@ internal fun SpotifyAccountRoute(
                     )
         )
         if (signedIn && !reauthorize) {
+            val generation by account.accountChanges.collectAsState()
+            val check = remember(account, generation, LocalLifecycleOwner.current) { WebLibraryCheck(account, generation) }
             Column(
                 modifier = Modifier.fillMaxWidth(0.75f).verticalScroll(rememberScrollState())
                     .padding(vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Caption("Spotify 遥控", emphasis = true, color = SpotfurryColors.TextPrimary)
-                StatusPill(
-                    text = if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期",
-                    active = account.canRefresh()
-                )
-                val scopes = account.grantedScopes()
-                val scopesIncomplete =
-                    scopes == null || "playlist-read-private" !in scopes || "user-library-read" !in scopes
-                Caption(
-                    text =
-                        when {
-                            scopes == null -> "旧登录 · 权限待验证"
-                            "playlist-read-private" !in scopes || "user-library-read" !in scopes -> "音乐库权限不完整"
-                            else -> "歌单和收藏读取已授权"
-                        },
-                    color = if (scopesIncomplete) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
-                )
-                if (scopes != null) {
-                    val likes = if ("user-library-modify" in scopes) "可写" else "无写权限"
-                    val lists = if ("playlist-modify-private" in scopes || "playlist-modify-public" in scopes) {
-                        "部分可写"
-                    } else "无写权限"
-                    Caption("收藏$likes · 歌单$lists", color = SpotfurryColors.TextSecondary)
+                Caption("Spotify 账号", emphasis = true, color = SpotfurryColors.TextPrimary)
+                if (account.hasSession()) {
+                    StatusPill(
+                        text = if (account.canRefresh()) "自动续期已启用" else "短期登录 · 不可续期",
+                        active = account.canRefresh()
+                    )
+                    WebLibraryControls(check, account.grantedScopes())
+                    val access = account.playbackAccess()
+                    Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
+                    AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {
+                        check.cancel()
+                        signedIn = account.hasSession()
+                        if (signedIn) onUseRemote()
+                    }
+                } else {
+                    // A 401 can expire this session. Don't start a pairing request on its own.
+                    Caption(SpotifySessionException("EXPIRED").spotifyAlbumHint(), color = SpotfurryColors.Amber)
                 }
-                val access = account.playbackAccess()
-                Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
-                AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {
-                    signedIn = account.hasSession()
-                    if (signedIn) onUseRemote()
-                }
-                AccountButton("重新授权", tone = AccountButtonTone.SECONDARY) { reauthorize = true }
-                AccountButton("清除手表登录", tone = AccountButtonTone.DANGER, onClick = onDisconnect)
-                AccountButton("返回", tone = AccountButtonTone.SECONDARY, onClick = onBack)
+                AccountButton("重新授权") { check.cancel(); reauthorize = true }
+                AccountButton("清除手表登录", tone = AccountButtonTone.DANGER) { check.cancel(); onDisconnect() }
+                AccountButton("返回") { check.cancel(); onBack() }
             }
         } else {
             SpotifyPairingRoute(config, account, onUseRemote, {
@@ -152,6 +144,61 @@ internal fun SpotifyAccountRoute(
             }, screen.value.toInt())
         }
     }
+}
+
+@Composable
+private fun WebLibraryControls(check: WebLibraryCheck, scopes: Set<String>?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun foreground() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { check.cancel() }
+    val request = check.pending
+    if (request != null) {
+        LaunchedEffect(check, request, lifecycle) { check.execute(request, ::foreground) }
+    }
+
+    val report = check.report
+    if (report == null && request == null) {
+        val missing = scopes == null || "playlist-read-private" !in scopes || "user-library-read" !in scopes
+        Caption(
+            text = when {
+                scopes == null -> "Web 读取权限未知"
+                missing -> "Web 读取权限不全"
+                else -> "Web 已授权 · 访问未检查"
+            },
+            color = if (missing) SpotfurryColors.Amber else SpotfurryColors.TextSecondary
+        )
+        if (scopes != null) {
+            val likes = "user-library-modify" in scopes
+            val lists = "playlist-modify-private" in scopes || "playlist-modify-public" in scopes
+            Caption(when {
+                likes && lists -> "写入授权：收藏、部分歌单"
+                likes -> "写入授权：仅收藏"
+                lists -> "写入授权：部分歌单"
+                else -> "无写入授权"
+            })
+        }
+    } else {
+        Caption("首页歌单可能来自本机")
+    }
+    AccountButton(if (request == null) "检查音乐库访问" else "正在检查 Web…", enabled = request == null) {
+        if (foreground()) check.start()
+    }
+    if (report != null) {
+        WebReadStatus("收藏专辑", report.albums)
+        WebReadStatus("Web 歌单", report.playlists)
+    }
+}
+
+@Composable
+private fun WebReadStatus(label: String, status: WebLibraryCheck.Status?) {
+    Caption(
+        text = "$label：${status?.text ?: "未检查"}",
+        color = when {
+            status == null -> SpotfurryColors.TextSecondary
+            status.failed -> SpotfurryColors.Amber
+            else -> SpotfurryColors.EmeraldSoft
+        }
+    )
 }
 
 @Composable
@@ -454,6 +501,7 @@ private fun Caption(
 private fun AccountButton(
     text: String,
     tone: AccountButtonTone = AccountButtonTone.SECONDARY,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val bgColor =
@@ -481,7 +529,7 @@ private fun AccountButton(
                 .clip(RoundedCornerShape(50))
                 .background(bgColor)
                 .border(1.dp, borderColor, RoundedCornerShape(50))
-                .clickable(onClick = onClick)
+                .clickable(enabled = enabled, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {

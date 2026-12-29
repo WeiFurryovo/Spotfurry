@@ -238,7 +238,7 @@ internal fun WatchQueuePage.matchesPlayback(
 @Composable
 internal fun SpotifyLibraryRoute(
     initialSource: SpotifyLibrarySource,
-    searchMode: Boolean,
+    searchMode: SearchSource?,
     playingUrl: String?,
     playingSlot: Pair<String, Int>? = null,
     resolveCollection: suspend (WatchQueuePage, Boolean, () -> Boolean) -> WatchQueueSeed?,
@@ -276,7 +276,7 @@ internal fun SpotifyLibraryRoute(
     val window = detail ?: root
     // The existing library destination owns search and the same song/device chooser.
     // Only the generic screen kind survives recreation; never persist queries or results.
-    val search = if (searchMode) remember(root) { MusicSearchState() } else null
+    val search = searchMode?.let { mode -> remember(root, mode) { MusicSearchState(mode) } }
     val searchRoot = search != null && window === root
     val selection = selected
     val song = selection?.song
@@ -380,7 +380,7 @@ internal fun SpotifyLibraryRoute(
     }
     // Keep both positions composed while a song is open, without retaining any page data across accounts.
     val rootScroll = key(root) {
-        if (searchMode) rememberBrowseColumn()
+        if (searchMode != null) rememberBrowseColumn()
         else rememberResponsiveColumnState(contentPadding = { PaddingValues(8.dp, 24.dp) })
     }
     val detailScroll = detail?.let { list ->
@@ -758,14 +758,14 @@ private fun CatalogRoute(
                 error != null -> {
                     item { MessageMediaDisplay(message = error) }
                     item { Chip("重试", { show(query) }, icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
-                    item { Chip("账号 / 重新授权", onAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
+                    item { Chip("检查账号权限", onAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
                     if (playerEnabled && !query.albumQuery) item {
                         Chip("本机播放设置", onPlayerSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors)
                     }
                 }
                 page == null -> item { MessageMediaDisplay(message = "正在加载…") }
                 page.entries.isEmpty() -> item {
-                    val emptyAlbums = source == SavedAlbums && query.offset == 0 && (page.total ?: 0) == 0
+                    val emptyAlbums = source == SavedAlbums && query.offset == 0 && page.emptyFirstPage
                     MessageMediaDisplay(message = if (emptyAlbums) "尚未收藏专辑" else "本页暂无内容")
                 }
                 else -> page.entries.forEachIndexed { index, entry ->

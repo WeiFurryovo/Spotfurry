@@ -68,11 +68,12 @@ internal fun rememberPlaylistShelf(
     val pageVisible by rememberUpdatedState(visible)
     fun current() = pageVisible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
         account == session.accountGeneration() && desktop == PlayPlayStateBus.flow.value.libraryRevision
-    val requested = shelf.requested
-    LaunchedEffect(visible, lifecycle, session, client, shelf, requested) {
-        if (!visible || requested == null) return@LaunchedEffect
+    val pending = shelf.pending
+    LaunchedEffect(visible, lifecycle, session, client, shelf, pending) {
+        if (!visible || pending == null) return@LaunchedEffect
+        val requested = pending.query
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (!current() || shelf.requested != requested) return@repeatOnLifecycle
+            if (!current() || shelf.pending !== pending) return@repeatOnLifecycle
             val result = client.load(session, requested)
             currentCoroutineContext().ensureActive()
             if (current()) shelf.complete(requested, result)
@@ -85,7 +86,7 @@ internal fun rememberPlaylistShelf(
 internal fun HomeRoute(
     session: SpotifySession,
     client: SpotifyLibraryClient,
-    onSearch: () -> Unit,
+    onSearch: (SearchSource) -> Unit,
     onAccount: () -> Unit,
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
@@ -108,14 +109,14 @@ internal fun HomeRoute(
     ScreenScaffold(scrollState = column.state, timeText = {}, scrollIndicator = {}) {
         ScalingLazyColumn(column) {
             item(key = "home") { Icon(Icons.Filled.Home.asPaintable(), "主页", Modifier.size(20.dp), tint = Color.White) }
-            item(key = "actions") { HomeActions(onSearch = onSearch, onLibrary = onLibrary) }
+            item(key = "actions") { HomeActions(onSearch = { onSearch(SearchSource.CATALOG) }, onLibrary = onLibrary) }
             item(key = "liked") { LikedSongsChip { if (current()) onOpen(SpotifyLibrarySource.LikedSongs) } }
             if (!playingTitle.isNullOrBlank()) {
                 item(key = "playing") {
                     Chip(playingTitle, onPlayer, icon = Icons.Filled.GraphicEq.asPaintable(), colors = browseColors(true))
                 }
             }
-            albumPreviewRows(albums, column.state, foreground, onAccount, onOpen)
+            albumPreviewRows(albums, column.state, foreground, onAccount, onSearch, onOpen)
             item(key = "heading") { BrowseHeading("你的歌单") }
             playlistRows(shelf.playlists, column.state, foreground, showDetails = false) {
                 if (current()) onOpen(it)
@@ -132,10 +133,19 @@ internal fun HomeRoute(
                 shelf.next != null -> item {
                     Chip("加载更多歌单", shelf::requestNext, icon = Icons.Filled.ExpandMore.asPaintable(), colors = browseColors())
                 }
-                shelf.playlists.isEmpty() -> item { MessageMediaDisplay(message = "暂无歌单") }
+                shelf.playlists.isEmpty() -> item { MessageMediaDisplay(message = shelf.emptyLabel) }
             }
+            playlistRefresh(shelf, ::current)
             item(key = "settings") { BrowseSettingsButton(onSettings) }
         }
+    }
+}
+
+internal fun ScalingLazyListScope.playlistRefresh(shelf: HomePlaylistShelf, current: () -> Boolean) {
+    if (!shelf.available || shelf.requested != null || shelf.error != null) return
+    item(key = "refresh-playlists") {
+        Chip("刷新歌单", { if (current()) shelf.refresh() },
+            icon = Icons.Filled.Refresh.asPaintable(), colors = browseColors())
     }
 }
 

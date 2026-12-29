@@ -19,7 +19,8 @@ class SavedAlbumPreviewTest {
 
     @Test fun albumsAppearIndependentlyOfEmptyPlaylistsAndOnlyThreeArePreviewed() {
         val playlists = HomePlaylistShelf(1, 42L, true)
-        playlists.complete(SpotifyLibraryQuery(), Result.success(SpotifyLibraryPage(emptyList(), 0, null)))
+        playlists.complete(requireNotNull(playlists.requested), Result.success(SpotifyLibraryPage(emptyList(), 0, null)))
+        assertNull(playlists.requested)
         assertTrue(playlists.playlists.isEmpty())
         assertEquals(first, shelf.pending)
         shelf.complete(requireNotNull(shelf.pending), Result.success(page), 0L)

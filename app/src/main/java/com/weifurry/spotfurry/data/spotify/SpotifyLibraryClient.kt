@@ -109,7 +109,11 @@ internal data class SpotifyLibraryPage(
     val entries: List<SpotifyLibraryEntry?>,
     val total: Int?,
     val next: SpotifyLibraryQuery?
-)
+) {
+    // Only a first page with no rows or evidence of more items can describe an
+    // empty library. A page of unavailable entries is still a successful read.
+    val emptyFirstPage get() = entries.isEmpty() && next == null && (total == null || total == 0)
+}
 
 internal class SpotifyLibraryClient(
     private val playPlayLibrary: PlayPlayLibraryClient? = null,
@@ -168,8 +172,16 @@ private fun JsonObject.artistNames() = (get("artists") as? JsonArray).orEmpty()
     .mapNotNull { (it as? JsonObject)?.string("name")?.takeIf(String::isNotBlank) }
     .joinToString(" / ")
 
-private fun JsonObject.savedAlbum(): SpotifyLibraryAlbum? {
-    val album = get("album") as? JsonObject ?: return null
+private fun JsonObject.savedAlbum() = (get("album") as? JsonObject)?.albumMetadata()
+
+internal fun JsonObject.asCatalogAlbum(): SpotifyLibraryAlbum? {
+    // A direct search row has no saved-album wrapper to identify its kind.
+    if (flag("is_local") || ("type" !in this && "uri" !in this)) return null
+    return albumMetadata()
+}
+
+private fun JsonObject.albumMetadata(): SpotifyLibraryAlbum? {
+    val album = this
     val id = album.string("id")?.takeIf(catalogId::matches) ?: return null
     if ("type" in album && album.string("type") != "album") return null
     if ("uri" in album && album.string("uri") != "spotify:album:$id") return null

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.weifurry.spotfurry.data.spotify.Denial
 import com.weifurry.spotfurry.data.spotify.SpotifyApiException
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
@@ -43,6 +44,10 @@ internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess) {
         AlbumAccess.READ -> null
     })
         private set
+    // An endpoint denial is not an empty collection. Catalog search is a separate,
+    // explicit action, and is unlikely to help if the app itself was denied access.
+    var offerCatalogSearch by mutableStateOf(access == AlbumAccess.PERMISSION)
+        private set
     private var loadedAt: Long? = null
 
     val preview get() = page?.entries.orEmpty().filterIsInstance<SpotifyLibraryAlbum>().distinctBy { it.id }.take(3)
@@ -56,6 +61,7 @@ internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess) {
     fun refresh() {
         if (access != AlbumAccess.READ || pending != null) return
         error = null
+        offerCatalogSearch = false
         loadedAt = null
         pending = SpotifyLibraryQuery(SavedAlbums)
     }
@@ -72,6 +78,9 @@ internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess) {
             // A brief disconnect should not erase the preview. Only transient failures
             // can retry on a later visit; denial or lost access drops the cached rows.
             if (transient) loadedAt = now else page = null
+            offerCatalogSearch = (cause is SpotifySessionException && cause.reason == "SCOPE") ||
+                (cause is SpotifyApiException && cause.statusCode == 403 &&
+                    (cause.denial == Denial.SCOPE || cause.denial == Denial.UNKNOWN))
             error = cause.spotifyAlbumHint()
         }
     }

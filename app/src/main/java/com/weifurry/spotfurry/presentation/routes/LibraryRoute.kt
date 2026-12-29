@@ -75,6 +75,7 @@ internal fun LibraryRoute(
     client: SpotifyLibraryClient,
     visible: Boolean,
     onAccount: () -> Unit,
+    onSearch: (SearchSource) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onOpen: (SpotifyLibrarySource) -> Unit,
     onOpenLocalFile: () -> Unit,
@@ -90,7 +91,7 @@ internal fun LibraryRoute(
             item { BrowseHeading("音乐库") }
             item { Chip("歌单", { onOpen(SpotifyLibrarySource.Playlists) }, icon = Icons.Filled.MusicNote.asPaintable(), colors = colors) }
             item { LikedSongsChip { onOpen(SpotifyLibrarySource.LikedSongs) } }
-            albumPreviewRows(albums, column.state, visible, onAccount, onOpen)
+            albumPreviewRows(albums, column.state, visible, onAccount, onSearch, onOpen)
             item { Chip("本地文件", onOpenLocalFile, icon = Icons.Filled.FolderOpen.asPaintable(), colors = colors) }
             item { Chip("在线音频", onOpenOnlineAudio, icon = Icons.Filled.Public.asPaintable(), colors = colors) }
             item { Chip("正在播放", onOpenNowPlaying, icon = Icons.Filled.GraphicEq.asPaintable(), colors = colors) }

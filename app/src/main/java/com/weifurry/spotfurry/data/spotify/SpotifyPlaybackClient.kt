@@ -52,11 +52,24 @@ internal class SpotifyPlaybackClient(
         accessToken: String,
         text: String,
         offset: Int
-    ): Result<TrackSearchPage> = try {
+    ): Result<TrackSearchPage> = searchCatalog(accessToken, text, offset, ::trackSearchPath, ::decodeTrackSearch)
+
+    internal suspend fun searchAlbums(
+        accessToken: String,
+        text: String,
+        offset: Int
+    ): Result<AlbumSearchPage> = searchCatalog(accessToken, text, offset, ::albumSearchPath, ::decodeAlbumSearch)
+
+    private suspend fun <T> searchCatalog(
+        accessToken: String,
+        text: String,
+        offset: Int,
+        path: (String, Int) -> String,
+        decode: (String, Int) -> T
+    ): Result<T> = try {
         require(accessToken.isNotBlank())
-        val path = trackSearchPath(text, offset)
-        val body = requestSpotifyApi(accessToken, "GET", path).body
-        Result.success(withContext(dispatcher) { decodeTrackSearch(body, offset) })
+        val body = requestSpotifyApi(accessToken, "GET", path(text, offset)).body
+        Result.success(withContext(dispatcher) { decode(body, offset) })
     } catch (error: Exception) {
         // Transport exceptions can contain a query URL. Keep only typed, redacted errors
         // so the session can distinguish a 401, throttling and a malformed response.

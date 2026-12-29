@@ -141,12 +141,16 @@ internal class PlayPlayLibraryClient(
             val url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/playlist/v2/user/$encodedUser/rootlist" +
                 "?decorate=revision,attributes,length,owner&from=$rootOffset&length=$ROOTLIST_CHUNK"
             val body = httpGet(url, desktopHeaders(accessToken, clientToken))
-            val parsed = parseRootlistChunk(body)
+            val parsed = parseRootlistChunk(body, rootOffset)
             allPlaylists.addAll(parsed.playlists)
             if (parsed.rawCount == 0) break
             rootOffset += parsed.rawCount
             pagesFetched++
             val reachedTotal = parsed.totalRawLength != null && rootOffset >= parsed.totalRawLength
+            // A partial scan of folders is not evidence that the entire library is empty.
+            if (allPlaylists.isEmpty() && !reachedTotal && (parsed.truncated || parsed.totalRawLength != null)) {
+                require(parsed.truncated && pagesFetched < MAX_ROOTLIST_PAGES) { "Incomplete rootlist scan" }
+            }
             if (reachedTotal || !parsed.truncated) break
             if (allPlaylists.size >= query.offset + PAGE_SIZE + 1) break
         }
@@ -156,8 +160,7 @@ internal class PlayPlayLibraryClient(
                 emptyList()
             } else {
                 allPlaylists.subList(query.offset, minOf(query.offset + PAGE_SIZE, allPlaylists.size))
-            }.map { entry ->
-                val playlist = entry as? SpotifyLibraryPlaylist ?: return@map entry
+            }.map { playlist ->
                 if (playlist.name != FALLBACK_PLAYLIST_NAME) {
                     playlist
                 } else {
@@ -371,32 +374,51 @@ internal class PlayPlayLibraryClient(
         private const val FALLBACK_PLAYLIST_NAME = "歌单"
         private val CATALOG_ID = Regex("[a-zA-Z0-9]{22}")
 
-        internal fun parseRootlistChunk(body: String): RootlistChunk {
+        private val ROOTLIST_PLAYLIST = Regex("""spotify:(?:user:[^:\s]+:)?playlist:(${CATALOG_ID.pattern})""")
+        private val ROOTLIST_FOLDER = Regex("""spotify:(?:start|end)-group:[^:\s]+(?::.*)?""")
+
+        internal fun parseRootlistChunk(body: String, rawOffset: Int = 0): RootlistChunk {
             val root = Json.parseToJsonElement(body) as? JsonObject
                 ?: throw IllegalArgumentException("rootlist not object")
             val totalRawLength = root.int("length")
-            val contents = root.obj("contents")
-            val items = contents?.arr("items").orEmpty()
-            val metaItems = contents?.arr("metaItems").orEmpty()
-            val truncated = contents?.bool("truncated") ?: false
+            require("length" !in root || totalRawLength != null) { "Invalid rootlist length" }
+            // Only an explicit zero can stand in for omitted contents/items, never malformed fields.
+            if (totalRawLength == 0 && "contents" !in root) return RootlistChunk(emptyList(), 0, 0, false)
+            val contents = requireNotNull(root.obj("contents")) { "Missing rootlist contents" }
+            val items = contents.arr("items")
+            val metaItems = contents.arr("metaItems")
+            val truncated = contents.bool("truncated")
+            require("truncated" !in contents || truncated != null) { "Invalid rootlist truncation" }
+            if (items.isNullOrEmpty()) {
+                require(items != null || (totalRawLength == 0 && "items" !in contents)) { "Missing rootlist items" }
+                require("metaItems" !in contents || metaItems?.isEmpty() == true) { "Unexpected rootlist metadata" }
+                require(truncated != true && (totalRawLength == null || rawOffset >= totalRawLength)) {
+                    "Incomplete rootlist page"
+                }
+                return RootlistChunk(emptyList(), 0, totalRawLength, false)
+            }
             val playlists = ArrayList<SpotifyLibraryPlaylist>()
+            var folders = 0
             for (i in items.indices) {
-                val item = items[i] as? JsonObject ?: continue
-                val uri = item.str("uri") ?: continue
-                if (!uri.startsWith("spotify:playlist:")) continue
-                val id = uri.removePrefix("spotify:playlist:")
-                if (!CATALOG_ID.matches(id)) continue
-                val meta = metaItems.getOrNull(i) as? JsonObject
+                val uri = (items[i] as? JsonObject)?.str("uri") ?: continue
+                if (ROOTLIST_FOLDER.matches(uri)) {
+                    folders++
+                    continue
+                }
+                val id = ROOTLIST_PLAYLIST.matchEntire(uri)?.groupValues?.get(1) ?: continue
+                val meta = metaItems?.getOrNull(i) as? JsonObject
                 val attrs = meta?.obj("attributes")
                 val name = attrs?.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: FALLBACK_PLAYLIST_NAME
                 val count = meta?.int("length")
                 playlists += SpotifyLibraryPlaylist(id = id, name = name, itemCount = count)
             }
+            // Keep readable rows in mixed pages, but never turn unrecognized data into an empty library.
+            require(playlists.isNotEmpty() || folders == items.size) { "Unrecognized rootlist entries" }
             return RootlistChunk(
                 playlists = playlists,
                 rawCount = items.size,
                 totalRawLength = totalRawLength,
-                truncated = truncated
+                truncated = truncated ?: false
             )
         }
 

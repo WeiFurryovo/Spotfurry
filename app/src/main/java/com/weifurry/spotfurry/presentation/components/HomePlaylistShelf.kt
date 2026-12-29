@@ -28,24 +28,44 @@ internal class HomePlaylistShelf(val account: Long, val desktopRevision: Long?, 
         private set
     var next by mutableStateOf(if (available) SpotifyLibraryQuery() else null)
         private set
-    var requested by mutableStateOf(next)
+    // LaunchedEffect compares keys by value. Equal pages still need distinct attempts.
+    class Request(val query: SpotifyLibraryQuery)
+    var pending by mutableStateOf(next?.let(::Request))
         private set
+    val requested get() = pending?.query
     var error by mutableStateOf<String?>(null)
         private set
+    private var retry: SpotifyLibraryQuery? = null
+    var emptyLabel by mutableStateOf("暂无可用歌单")
+        private set
 
-    fun requestNext() {
-        if (requested != null || next == null) return
+    fun requestNext() = request((retry ?: next)?.copy())
+
+    fun refresh() = request(SpotifyLibraryQuery())
+
+    private fun request(query: SpotifyLibraryQuery?) {
+        if (!available || pending != null || query == null) return
         error = null
-        requested = next
+        retry = null
+        pending = Request(query)
     }
 
     fun complete(query: SpotifyLibraryQuery, result: Result<SpotifyLibraryPage>) {
-        if (requested != query) return
-        requested = null
+        if (requested !== query) return
+        pending = null
         result.onSuccess { page ->
-            playlists = (playlists + page.entries.filterIsInstance<SpotifyLibraryPlaylist>()).distinctBy { it.id }
+            val rows = page.entries.filterIsInstance<SpotifyLibraryPlaylist>()
+            if (query.offset == 0) {
+                val source = if (desktopRevision != null) "本机账号" else "Web 账号"
+                emptyLabel = if (page.emptyFirstPage) "${source}暂无歌单" else "${source}的歌单暂不可用"
+            }
+            playlists = (if (query.offset == 0) rows else playlists + rows).distinctBy { it.id }
             next = page.next
-        }.onFailure { error = it.spotifyLibraryHint() }
+        }.onFailure {
+            // A failed refresh retries page one without discarding the previous rows or cursor.
+            retry = query
+            error = it.spotifyLibraryHint()
+        }
     }
 
     fun search(text: String): List<SpotifyLibraryPlaylist> {
