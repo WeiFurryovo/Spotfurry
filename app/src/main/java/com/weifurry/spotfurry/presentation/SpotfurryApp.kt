@@ -155,6 +155,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val account by spotifySession.accountChanges.collectAsStateWithLifecycle()
     // Restore only the generic entry kind. Playlist names and identifiers stay in memory.
     var likedShelf by rememberSaveable { mutableStateOf(false) }
+    var searchShelf by rememberSaveable { mutableStateOf(false) }
     var shelf by remember(spotifySession) { mutableStateOf<Pair<Long, SpotifyLibrarySource>?>(null) }
     val localAccount by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     var watchSelection by remember(spotifySession) { mutableStateOf<WatchSelection?>(null) }
@@ -168,8 +169,9 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
             else appState.disconnectSpotify("Spotify 已退出")
         }
     }
-    fun openShelf(source: SpotifyLibrarySource) {
+    fun openShelf(source: SpotifyLibrarySource, search: Boolean = false) {
         if (backStack.lastOrNull() == SpotifyLibraryScreen) return
+        searchShelf = search
         likedShelf = source == SpotifyLibrarySource.LikedSongs
         shelf = spotifySession.accountGeneration() to source
         navigateTo(SpotifyLibraryScreen)
@@ -454,7 +456,8 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                         onLibrary = { navigateTo(LibraryScreen) },
                                         onSettings = { navigateTo(SettingsScreen) },
                                         onPlayer = ::showPlayer,
-                                        onOpen = ::openShelf,
+                                        onSearch = { openShelf(SpotifyLibrarySource.Playlists, search = true) },
+                                        onOpen = { openShelf(it) },
                                         playingTitle = live?.track?.title ?: appState.currentTrack.title.takeIf {
                                             appState.queue.isNotEmpty() && !appState.isSpotifyNotice
                                         },
@@ -562,6 +565,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         }
                         entry<SpotifyLibraryScreen> {
                             SpotifyLibraryRoute(
+                                searchMode = searchShelf,
                                 initialSource = shelf?.takeIf { it.first == account }?.second
                                     ?: if (likedShelf) SpotifyLibrarySource.LikedSongs else SpotifyLibrarySource.Playlists,
                                 playingUrl = if (live == null) {

@@ -84,6 +84,22 @@ class SpotifySessionTest {
     }
 
     @Test
+    fun catalogMetadataNeedsALoginButNoAdditionalScopesAndKeepsTypedFailures() = runBlocking {
+        val loggedOut = session()
+        assertReason("LOGIN", loggedOut.authorized<Unit>("") { error("must not query without login") })
+        val signedIn = SpotifySession(MemoryStore().apply {
+            saved = SpotifyTokens("test", now + 120_000L, scopes = emptySet())
+        }, nowMillis = { now }, dispatcher = Dispatchers.Unconfined)
+        val empty = TrackSearchPage(emptyList(), null)
+        assertSame(empty, signedIn.authorized("") { Result.success(empty) }.getOrThrow())
+        assertReason("DATA", signedIn.authorized<Unit>("") { Result.failure(SpotifySessionException("DATA")) })
+        val denied = SpotifyApiException(403)
+        assertSame(denied, signedIn.authorized<Unit>("") { Result.failure(denied) }.exceptionOrNull())
+        assertReason("SCOPE", signedIn.authorized<Unit>("user-library-read") { error("missing scope") })
+        assertTrue(forms.isEmpty())
+    }
+
+    @Test
     fun legacyUnknownScopeAndShortLivedAccessAreUsableButNeverRenewed() = runBlocking {
         store.saved = SpotifyTokens("legacy", now + 1000)
         val session = session()

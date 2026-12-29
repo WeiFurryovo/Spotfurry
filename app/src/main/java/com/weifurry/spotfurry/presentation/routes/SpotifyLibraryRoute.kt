@@ -169,6 +169,7 @@ internal fun SpotifyLibrarySong.matchesPlayback(playingUrl: String?): Boolean =
 @Composable
 internal fun SpotifyLibraryRoute(
     initialSource: SpotifyLibrarySource,
+    searchMode: Boolean,
     playingUrl: String?,
     session: SpotifySession,
     client: SpotifyLibraryClient,
@@ -198,6 +199,10 @@ internal fun SpotifyLibraryRoute(
     }
     var leaving by remember(session, client) { mutableStateOf(false) }
     val window = detail ?: root
+    // The existing library destination owns search and the same song/device chooser.
+    // Only the generic screen kind survives recreation; never persist queries or results.
+    val search = if (searchMode) remember(root) { MusicSearchState() } else null
+    val searchRoot = search != null && window === root
     val selection = selected
     val song = selection?.song
     val source = window.query.source
@@ -249,8 +254,8 @@ internal fun SpotifyLibraryRoute(
     // A shelf opened from home has no intermediate playlists screen to pop.
     BackHandler(enabled = backTarget != LibraryBackTarget.PARENT, onBack = ::back)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { leaving = false }
-    LaunchedEffect(lifecycle, window, leaving) {
-        if (leaving || window.page != null || window.error != null) return@LaunchedEffect
+    LaunchedEffect(lifecycle, window, leaving, searchRoot) {
+        if (leaving || searchRoot || window.page != null || window.error != null) return@LaunchedEffect
         lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         val result = client.load(session, window.query)
         currentCoroutineContext().ensureActive()
@@ -294,7 +299,10 @@ internal fun SpotifyLibraryRoute(
         }
     }
     // Keep both positions composed while a song is open, without retaining any page data across accounts.
-    val rootScroll = key(root) { rememberResponsiveColumnState(contentPadding = { PaddingValues(8.dp, 24.dp) }) }
+    val rootScroll = key(root) {
+        if (searchMode) rememberBrowseColumn()
+        else rememberResponsiveColumnState(contentPadding = { PaddingValues(8.dp, 24.dp) })
+    }
     val detailScroll = detail?.let { list ->
         key(list) {
             rememberResponsiveColumnState(
@@ -314,14 +322,24 @@ internal fun SpotifyLibraryRoute(
                 window.returnedRequest = null
             }
         }
+        fun select(track: SpotifyLibrarySong) {
+            if (current()) {
+                window.returnedRequest = null
+                selected = SongSelection(track, account)
+            }
+        }
+        if (search != null && searchRoot) {
+            MusicSearchRoute(
+                state = search, column = rootScroll, session = session, library = client,
+                api = playbackClient, visible = visible, current = ::stillCurrent, playingUrl = playingUrl,
+                onSong = ::select, onCollection = { show(SpotifyLibraryQuery(it)) },
+                onAccount = { leave(onAccount) }, onBack = ::back
+            )
+            return
+        }
         CatalogRoute(
             window = window, column = detailScroll ?: rootScroll, playingUrl = playingUrl,
-            show = ::show, select = {
-                if (current()) {
-                    window.returnedRequest = null
-                    selected = SongSelection(it, account)
-                }
-            },
+            show = ::show, select = ::select,
             onBack = ::back, onAccount = { leave(onAccount) },
             onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
             onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }

@@ -49,6 +49,25 @@ internal class SpotifyPlaybackClient(
             requestSpotifyApi(accessToken, "GET", pathAndQuery, extraHeaders = extraHeaders).body
         }.mapFailure("无法读取音乐库")
 
+    internal suspend fun searchTracks(
+        accessToken: String,
+        text: String,
+        offset: Int
+    ): Result<TrackSearchPage> = try {
+        require(accessToken.isNotBlank())
+        val path = trackSearchPath(text, offset)
+        val body = requestSpotifyApi(accessToken, "GET", path).body
+        Result.success(withContext(dispatcher) { decodeTrackSearch(body, offset) })
+    } catch (error: Exception) {
+        // Transport exceptions can contain a query URL. Keep only typed, redacted errors
+        // so the session can distinguish a 401, throttling and a malformed response.
+        when (error) {
+            is CancellationException -> throw error
+            is SpotifyApiException, is SpotifySessionException -> Result.failure(error)
+            else -> Result.failure(SpotifySessionException("NETWORK"))
+        }
+    }
+
     // Only the active user's queue, never the audio stream. Keep responses off the main thread.
     suspend fun upcoming(accessToken: String): Result<List<SpotifyLibrarySong>> = runCatching {
         val body = requestSpotifyApi(accessToken, "GET", "/me/player/queue").body

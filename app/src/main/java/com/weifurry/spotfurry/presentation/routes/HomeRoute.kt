@@ -2,13 +2,7 @@
 
 package com.weifurry.spotfurry.presentation.routes
 
-import android.app.Activity
-import android.app.RemoteInput
-import android.content.ActivityNotFoundException
-import android.widget.Toast
 import androidx.activity.compose.LocalActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -20,8 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -31,17 +23,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
-import androidx.wear.compose.material.ChipDefaults
-import androidx.wear.compose.material3.Dialog
 import androidx.wear.compose.material3.IconButtonDefaults
-import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.Text
-import androidx.wear.input.RemoteInputIntentHelper
 import com.google.android.horologist.compose.layout.ScalingLazyColumn
 import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
-import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
@@ -60,24 +46,17 @@ import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-private const val SEARCH = "playlist-filter"
 internal val likedGradient = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E88DC), Color(0xFFC4EFD9)))
 private val artworkSize = Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))
 internal val PlayPlayToggleSnapshot.libraryRevision get() = revision.takeIf { enabled && authorized }
 
+// Home and the full-screen search entry share one source-bound shelf. Only the visible
+// screen may finish a requested page; filtering never fetches a successor.
 @Composable
-internal fun HomeRoute(
-    session: SpotifySession,
-    client: SpotifyLibraryClient,
-    onLibrary: () -> Unit,
-    onSettings: () -> Unit,
-    onPlayer: () -> Unit,
-    onOpen: (SpotifyLibrarySource) -> Unit,
-    playingTitle: String?,
-    visible: Boolean
-) {
+internal fun rememberPlaylistShelf(
+    session: SpotifySession, client: SpotifyLibraryClient, visible: Boolean
+): HomePlaylistShelf {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val account = session.accountChanges.collectAsStateWithLifecycle().value
     val desktop = PlayPlayStateBus.flow.collectAsStateWithLifecycle().value.libraryRevision
     val available = desktop != null || session.hasSession()
@@ -86,14 +65,9 @@ internal fun HomeRoute(
         if (owner == null) HomePlaylistStore() else ViewModelProvider(owner)[HomePlaylistStore::class.java]
     }
     val shelf = remember(store, account, desktop, available) { store.forSource(account, desktop, available) }
-    var searching by remember(shelf) { mutableStateOf(false) }
-    val foreground = visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val pageVisible by rememberUpdatedState(visible)
     fun current() = pageVisible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
         account == session.accountGeneration() && desktop == PlayPlayStateBus.flow.value.libraryRevision
-
-    // Off-screen composition is not consent to load. A cancelled request remains
-    // pending; returning to a completed page must not fetch it or its successor.
     val requested = shelf.requested
     LaunchedEffect(visible, lifecycle, session, client, shelf, requested) {
         if (!visible || requested == null) return@LaunchedEffect
@@ -104,13 +78,35 @@ internal fun HomeRoute(
             if (current()) shelf.complete(requested, result)
         }
     }
+    return shelf
+}
+
+@Composable
+internal fun HomeRoute(
+    session: SpotifySession,
+    client: SpotifyLibraryClient,
+    onSearch: () -> Unit,
+    onLibrary: () -> Unit,
+    onSettings: () -> Unit,
+    onPlayer: () -> Unit,
+    onOpen: (SpotifyLibrarySource) -> Unit,
+    playingTitle: String?,
+    visible: Boolean
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val shelf = rememberPlaylistShelf(session, client, visible)
+    val foreground = visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val pageVisible by rememberUpdatedState(visible)
+    fun current() = pageVisible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        shelf.account == session.accountGeneration() && shelf.desktopRevision == PlayPlayStateBus.flow.value.libraryRevision
 
     val column = rememberBrowseColumn()
     // Leave the page indicator and unconsumed scroll at the top to VerticalPagerScreen.
     ScreenScaffold(scrollState = column.state, timeText = {}, scrollIndicator = {}) {
         ScalingLazyColumn(column) {
             item(key = "home") { Icon(Icons.Filled.Home.asPaintable(), "主页", Modifier.size(20.dp), tint = Color.White) }
-            item(key = "actions") { HomeActions(onSearch = { searching = true }, onLibrary = onLibrary) }
+            item(key = "actions") { HomeActions(onSearch = onSearch, onLibrary = onLibrary) }
             item(key = "liked") { LikedSongsChip { if (current()) onOpen(SpotifyLibrarySource.LikedSongs) } }
             if (!playingTitle.isNullOrBlank()) {
                 item(key = "playing") {
@@ -118,14 +114,14 @@ internal fun HomeRoute(
                 }
             }
             item(key = "heading") { BrowseHeading("你的歌单") }
-            playlistRows(shelf.playlists, column.state, foreground && !searching, showDetails = false) {
+            playlistRows(shelf.playlists, column.state, foreground, showDetails = false) {
                 if (current()) onOpen(it)
             }
             when {
-                !available -> item {
+                !shelf.available -> item {
                     Chip("登录 Spotify", onSettings, icon = Icons.Filled.AccountCircle.asPaintable(), colors = browseColors())
                 }
-                requested != null -> item { MessageMediaDisplay(message = "正在加载歌单…") }
+                shelf.requested != null -> item { MessageMediaDisplay(message = "正在加载歌单…") }
                 shelf.error != null -> item {
                     Chip("重试", shelf::requestNext, secondaryLabel = shelf.error,
                         icon = Icons.Filled.Refresh.asPaintable(), colors = browseColors())
@@ -137,14 +133,6 @@ internal fun HomeRoute(
             }
             item(key = "settings") { BrowseSettingsButton(onSettings) }
         }
-    }
-
-    key(shelf) {
-        PlaylistSearchDialog(
-            open = searching && visible, foreground = foreground, shelf = shelf,
-            onDismiss = { searching = false },
-            onOpen = { if (current()) onOpen(it) }
-        )
     }
 }
 
@@ -176,7 +164,7 @@ internal fun LikedSongsChip(onOpen: () -> Unit) {
     )
 }
 
-private fun ScalingLazyListScope.playlistRows(
+internal fun ScalingLazyListScope.playlistRows(
     playlists: List<SpotifyLibraryPlaylist>,
     list: ScalingLazyListState,
     foreground: Boolean,
@@ -202,80 +190,5 @@ private fun ScalingLazyListScope.playlistRows(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun PlaylistSearchDialog(
-    open: Boolean,
-    foreground: Boolean,
-    shelf: HomePlaylistShelf,
-    onDismiss: () -> Unit,
-    onOpen: (SpotifyLibraryPlaylist) -> Unit
-) {
-    val context = LocalContext.current
-    var filter by remember { mutableStateOf("") }
-    val input = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(SEARCH)?.let {
-                filter = it.toString().trim().take(80)
-            }
-        }
-    }
-    fun dismiss() {
-        filter = ""
-        onDismiss()
-    }
-    fun requestText() {
-        val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        val field = RemoteInput.Builder(SEARCH).setLabel("搜索已加载的歌单").build()
-        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(field))
-        try {
-            input.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "手表不支持文字输入", Toast.LENGTH_SHORT).show()
-        }
-    }
-    Dialog(open, ::dismiss) {
-        val column = rememberBrowseColumn()
-        val matches = remember(shelf.playlists, filter) { shelf.search(filter) }
-        ScreenScaffold(scrollState = column.state, timeText = {}) {
-            ScalingLazyColumn(column) {
-                item(key = "magnifier") { Icon(Icons.Filled.Search.asPaintable(), "搜索", Modifier.size(22.dp), tint = Color.White) }
-                item(key = "input") {
-                    Chip(
-                        label = filter.ifEmpty { "搜索" }, onClick = ::requestText, modifier = Modifier.fillMaxWidth(.75f),
-                        colors = ChipDefaults.chipColors(backgroundColor = SpotfurryColors.SurfaceElevated, contentColor = Color.White)
-                    )
-                }
-                item(key = "scope") {
-                    ResponsiveListHeader(contentPadding = PaddingValues(vertical = 4.dp)) {
-                        Text("仅搜索已加载的歌单", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.bodyMedium, color = SpotfurryColors.TextSecondary)
-                    }
-                }
-                playlistRows(matches, column.state, open && foreground, showDetails = true) {
-                    dismiss()
-                    onOpen(it)
-                }
-                if (matches.isEmpty()) {
-                    item {
-                        MessageMediaDisplay(message = when {
-                            !shelf.available -> "请先登录 Spotify"
-                            shelf.requested != null -> "正在加载歌单…"
-                            shelf.error != null && shelf.playlists.isEmpty() -> "加载失败，请回主页重试"
-                            shelf.playlists.isEmpty() -> "暂无歌单"
-                            else -> "没有匹配的歌单"
-                        })
-                    }
-                }
-                if (filter.isNotEmpty()) {
-                    item { Chip("清除搜索", { filter = "" }, icon = Icons.Filled.Close.asPaintable(), colors = browseColors()) }
-                }
-                if (shelf.next != null || !shelf.available) {
-                    item { Chip("返回主页", ::dismiss, colors = browseColors()) }
-                }
-            }
-        }
     }
 }

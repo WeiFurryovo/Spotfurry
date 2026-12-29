@@ -111,7 +111,6 @@ dependencies {
     implementation(libs.horologist.material)
     implementation(libs.horologist.layout)
     implementation(libs.wear.chips)
-    implementation(libs.wear.input)
     implementation(libs.wear.compose.foundation)
     implementation(libs.wear.compose.navigation3)
     implementation(libs.androidx.navigation3.runtime)
