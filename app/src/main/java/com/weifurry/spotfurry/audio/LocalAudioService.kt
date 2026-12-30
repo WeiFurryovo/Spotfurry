@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.audio
 
+import com.weifurry.spotfurry.connect.DesktopConnectTransport
+import com.weifurry.spotfurry.connect.WatchConnectService
 import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.WatchTrack
@@ -110,6 +112,7 @@ class LocalAudioService : MediaSessionService() {
     )
 
     private var publisher = newPublisher(WatchSource.SAMPLE)
+    private var receiver: WatchConnectService? = null
     // Preserve the running foreground service during a synchronous, validated replacement.
     private var replacing = false
     private var internalMutation = false
@@ -309,6 +312,16 @@ class LocalAudioService : MediaSessionService() {
                 onSnapshotChanged = ::publishSnapshot
             )
         engine = coordinator
+        receiver = WatchConnectService(this, { DesktopConnectTransport(playPlayClient) },
+            owner = { publisher.liveId?.takeIf { playplay != null && playplay?.mediaId == player.currentMediaItem?.mediaId } },
+            position = { player.currentPosition.takeIf { it >= 0L } }, advancing = { player.isPlaying },
+            safeOutput = ::hasAllowedMediaOutput,
+            resume = { id ->
+                publisher.liveId == id && coordinator.snapshot.phase == TrialPhase.PAUSED &&
+                    coordinator.dispatch(TrialCommand.RESUME).phase.let {
+                        it == TrialPhase.PLAYING || it == TrialPhase.PREPARING
+                    }
+            })
         ahead = ContinuationPreparer(player, mainHandler, watchPlayback.queue, preload,
             safe = { target ->
                 publisher.liveId == target.owner && coordinator.snapshot.phase == TrialPhase.PLAYING &&
@@ -359,6 +372,7 @@ class LocalAudioService : MediaSessionService() {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    receiver?.outputChanged(player.isPlaying)
                     if (internalMutation) return
                     if (isPlaying && player.isPlaying) {
                         if (!coordinator.snapshot.active) {
@@ -648,6 +662,8 @@ class LocalAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        receiver?.close()
+        receiver = null
         ahead?.close()
         ahead = null
         adopted = null

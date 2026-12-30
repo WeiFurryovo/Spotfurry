@@ -2,6 +2,7 @@
 
 package com.weifurry.spotfurry.presentation.routes
 
+import android.os.Build
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -10,6 +11,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -26,6 +33,8 @@ import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.weifurry.spotfurry.audio.AheadStatus
 import com.weifurry.spotfurry.audio.continuationProbe
+import com.weifurry.spotfurry.connect.ReceiverSettings
+import com.weifurry.spotfurry.connect.ReceiverStatus
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
@@ -112,6 +121,10 @@ internal fun SettingsRoute(
     onOpenLocalFile: () -> Unit,
     onOpenLabTools: () -> Unit
 ) {
+    val context = LocalContext.current.applicationContext
+    val receiver = ReceiverSettings.enabled(context)
+    val receiverEnabled by receiver.collectAsStateWithLifecycle()
+    val receiverStatus by ReceiverSettings.status.collectAsStateWithLifecycle()
     val playPlay by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val account by session.accountChanges.collectAsStateWithLifecycle()
     val diagnostics = rememberLibraryDiagnostics(session, library, account, playPlay)
@@ -139,6 +152,44 @@ internal fun SettingsRoute(
                         playPlay.authorized -> "已开启 · Desktop 已授权"
                         else -> "已开启 · 待扫码授权"
                     }
+                )
+            }
+            item(key = "receiver-toggle") {
+                val toggle = if (receiverEnabled) Icons.Filled.ToggleOn else Icons.Filled.ToggleOff
+                Chip(
+                    label = "允许手机遥控",
+                    secondaryLabel = if (!receiverEnabled) "已关闭" else when (receiverStatus) {
+                        ReceiverStatus.IDLE -> "已开启 · 未连接"
+                        ReceiverStatus.CONNECTING -> "连接中"
+                        ReceiverStatus.ONLINE -> "已连接"
+                        ReceiverStatus.OTHER_ACTIVE -> "其他设备正在播放"
+                        ReceiverStatus.UNCONFIRMED -> "连接未确认"
+                        ReceiverStatus.FAILED -> "连接失败"
+                        ReceiverStatus.DENIED -> "连接被拒绝"
+                        ReceiverStatus.RATE_LIMITED -> "请求受限，请稍后再试"
+                    },
+                    onClick = { ReceiverSettings.setEnabled(context, !receiver.value) },
+                    modifier = Modifier.semantics {
+                        role = Role.Switch
+                        toggleableState = ToggleableState(receiverEnabled)
+                    },
+                    icon = toggle.asPaintable(), colors = browseColors(active = receiverEnabled)
+                )
+            }
+            if (receiverEnabled && receiverStatus == ReceiverStatus.ONLINE) {
+                item(key = "receiver-name") {
+                    val name = Build.MODEL.orEmpty().trim().ifBlank { "Spotfurry" }
+                    Text(
+                        "设备名：$name", modifier = Modifier.fillMaxWidth(.86f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall, color = Color.White
+                    )
+                }
+            }
+            item(key = "receiver-disclosure") {
+                Text(
+                    "实验功能：同账号设备\n可看到手表并控制播放，\n包括恢复播放。",
+                    modifier = Modifier.fillMaxWidth(.86f), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodySmall, color = SpotfurryColors.TextSecondary
                 )
             }
             libraryDiagnosticRows(diagnostics)

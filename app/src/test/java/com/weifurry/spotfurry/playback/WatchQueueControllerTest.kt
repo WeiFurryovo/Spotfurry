@@ -1,5 +1,10 @@
 package com.weifurry.spotfurry.playback
 
+import com.weifurry.spotfurry.connect.ReceiverAction
+import com.weifurry.spotfurry.connect.WatchReceiverPlayback
+import com.weifurry.spotfurry.connect.eligible
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.TrackSearchPage
@@ -16,8 +21,12 @@ import org.junit.Test
 class WatchQueueControllerTest {
     private fun song(n: Int) = SpotifyLibrarySong(n.toString().padStart(22, '0'), "Fixture", "Artist", true)
 
-    private fun page(vararg ids: Int, offset: Int = 0, more: Boolean = false) = WatchQueuePage.search(
-        "fixture", false, offset, TrackSearchPage(ids.map { song(it) }, if (more) offset + SEARCH_LIMIT else null)
+    private val local = LibraryBinding(LibraryOrigin.LOCAL, 4L)
+
+    private fun page(
+        vararg ids: Int, offset: Int = 0, more: Boolean = false, binding: LibraryBinding? = null
+    ) = WatchQueuePage.search(
+        "fixture", false, offset, TrackSearchPage(ids.map { song(it) }, if (more) offset + SEARCH_LIMIT else null, binding)
     )
 
     // The publisher and the command receipt are independent, as they are in the service.
@@ -61,7 +70,17 @@ class WatchQueueControllerTest {
             return receipt(trackId)
         }
 
-        fun selection(index: Int) = checkNotNull(first.select(index)).let { SpotifySelection(it.song, selectedAccount, it) }
+        fun receiver(
+            current: () -> Boolean = { true }, owner: () -> Long? = { publisher.liveId },
+            advancing: () -> Boolean = { true }, safeOutput: () -> Boolean = { true },
+            resume: (Long) -> Boolean = { error("Unexpected resume") }
+        ) = WatchReceiverPlayback(hub, checkNotNull(queue.connectLease.value), current, owner,
+            { 275L }, advancing, safeOutput, resume)
+
+        fun selection(index: Int) = checkNotNull(first.select(index)).let {
+            val binding = first.feed.binding ?: LibraryBinding(LibraryOrigin.WEB, selectedAccount)
+            SpotifySelection(it.song, selectedAccount, it, binding)
+        }
         suspend fun play(index: Int = 0, current: () -> Boolean = { true }) = queue.play(selection(index), ports, current)
         suspend fun start(index: Int = 0): Long {
             assertEquals(WatchStartResult.Playing, play(index))
@@ -74,6 +93,239 @@ class WatchQueueControllerTest {
 
     // Commands launch on runBlocking's event loop and in turn enqueue a preview. No sleeps or Android main.
     private suspend fun settle() { yield(); yield() }
+
+    @Test fun webAndUnboundQueuesCannotBorrowTheSameNumberedLocalAccount() = runBlocking {
+        val web = local.copy(origin = LibraryOrigin.WEB)
+        assertNull(WatchQueueLease(web).eligible(true, local.generation))
+        for (binding in listOf(null, web)) {
+            val f = fixture(page(0, 1, binding = binding))
+            f.start()
+            assertNull(f.queue.connectLease.value)
+        }
+        val f = fixture()
+        val single = SpotifySelection(song(0), f.account, binding = local)
+        assertEquals(WatchStartResult.Playing, f.queue.play(single, f.ports) { true })
+        assertNull(f.queue.connectLease.value) // A chooser binding alone is not a bound queue.
+    }
+
+    @Test fun localLeaseWaitsForConfirmationAndRequiresAnEnabledMatchingRevision() = runBlocking {
+        val binding = local.copy(generation = 71L) // Independent of the Web account in QueuePorts.
+        val f = fixture(page(0, binding = binding))
+        assertNull(f.queue.connectLease.value.eligible(true, binding.generation))
+        f.receipt = { f.publish(it); WatchStartResult.NoStatus }
+        assertEquals(WatchStartResult.NoStatus, f.play())
+        assertNull(f.queue.connectLease.value)
+        f.clear()
+        f.receipt = {
+            f.publish(it, WatchPhase.PAUSED)
+            assertNull(f.queue.connectLease.value)
+            WatchStartResult.Playing
+        }
+        assertEquals(WatchStartResult.Paused, f.play())
+        val lease = checkNotNull(f.queue.connectLease.value)
+        assertEquals(binding, lease.owner)
+        var enabled = true
+        var revision: Long? = binding.generation
+        val receiver = f.receiver(current = { f.queue.connectLease.value.eligible(enabled, revision) === lease })
+        assertEquals(WatchPhase.PAUSED, receiver.snapshot()?.phase)
+        enabled = false
+        assertNull(receiver.snapshot())
+        assertFalse(receiver.execute(f.view.session, ReceiverAction.Resume))
+        enabled = true
+        revision = null
+        assertNull(receiver.snapshot())
+        revision = f.account
+        assertNull(receiver.snapshot())
+        revision = binding.generation
+        assertSame(lease, f.queue.connectLease.value.eligible(enabled, revision))
+        assertEquals(f.view.session, receiver.snapshot()?.session)
+    }
+
+    @Test fun remoteNextAcrossPagesKeepsTheLeaseButNotCommandsForTheSameSongInAnOldSession() = runBlocking {
+        val f = fixture(page(0, more = true, binding = local))
+        f.load = { feed, offset, valid ->
+            assertTrue(valid())
+            assertEquals(local, feed.binding)
+            assertEquals(SEARCH_LIMIT, offset)
+            page(0, 2, offset = offset, binding = local)
+        }
+        val old = f.start()
+        val lease = checkNotNull(f.queue.connectLease.value)
+        val receiver = f.receiver()
+        assertEquals(listOf(song(0), song(2)), receiver.snapshot()?.upcoming)
+        assertFalse(receiver.execute(old, ReceiverAction.Previous))
+        f.receipt = {
+            f.publish(it)
+            // The connection survives the handoff; no commands may act before the new receipt.
+            assertSame(lease, f.queue.connectLease.value)
+            assertNull(receiver.snapshot())
+            assertFalse(receiver.execute(checkNotNull(f.publisher.liveId), ReceiverAction.Pause))
+            WatchStartResult.Playing
+        }
+        assertTrue(receiver.execute(old, ReceiverAction.Next))
+        assertTrue(f.view.busy)
+        assertFalse(receiver.execute(old, ReceiverAction.Next))
+        settle()
+        val fresh = f.view.session
+        assertNotEquals(old, fresh)
+        assertSame(lease, f.queue.connectLease.value)
+        assertEquals(SEARCH_LIMIT, f.view.current.slot)
+        assertEquals(song(0), receiver.snapshot()?.song)
+        assertFalse(receiver.execute(old, ReceiverAction.Pause))
+        assertFalse(receiver.execute(old, ReceiverAction.Next))
+        assertFalse(receiver.execute(old, ReceiverAction.Options(shuffle = true)))
+        assertFalse(f.view.shuffle)
+        assertTrue(f.queue.naturalEnd(fresh))
+        settle()
+        assertSame(lease, f.queue.connectLease.value)
+        assertEquals(song(2), receiver.snapshot()?.song)
+        assertFalse(receiver.execute(f.view.session, ReceiverAction.Next))
+        assertTrue(receiver.execute(f.view.session, ReceiverAction.Previous))
+        settle()
+        assertSame(lease, f.queue.connectLease.value)
+        assertEquals(listOf(0, 0, 2, 0).map { song(it).id }, f.starts)
+    }
+
+    @Test fun explicitReselectionRotatesTheLeaseEvenForTheSameSongAndStopRevokesIt() = runBlocking {
+        val f = fixture(page(0, 1, binding = local))
+        f.start()
+        val old = checkNotNull(f.queue.connectLease.value)
+        val stale = f.receiver()
+        val id = f.start()
+        val fresh = checkNotNull(f.queue.connectLease.value)
+        assertEquals(old.owner, fresh.owner)
+        assertNotSame(old, fresh)
+        assertNull(stale.snapshot())
+        assertFalse(stale.execute(id, ReceiverAction.Pause))
+        val receiver = f.receiver()
+        assertEquals(WatchPhase.PLAYING, receiver.snapshot()?.phase)
+        f.hub.stop(id)
+        assertNull(f.queue.connectLease.value)
+        assertNull(receiver.snapshot())
+        assertFalse(receiver.execute(id, ReceiverAction.Resume))
+    }
+
+    @Test fun accountInvalidationBlocksCommandsBeforeTheQueueIsRetired() = runBlocking {
+        val f = fixture(page(0, 1, binding = local))
+        val id = f.start()
+        val receiver = f.receiver()
+        f.account++
+        assertNull(receiver.snapshot())
+        assertFalse(receiver.execute(id, ReceiverAction.Next))
+        f.queue.accountChanged()
+        assertNull(f.queue.connectLease.value)
+        assertNull(f.queue.view.value)
+        assertEquals(listOf(song(0).id), f.starts)
+    }
+
+    @Test fun revokeDuringRemoteSkipBlocksDispatchButDoesNotDisableTheWatchButtons() = runBlocking {
+        val f = fixture(page(0, 1, binding = local))
+        val id = f.start()
+        val receiver = f.receiver()
+        var permitted = true
+        f.connect = { permitted = false }
+        assertTrue(receiver.execute(id, ReceiverAction.Next) { permitted })
+        settle()
+        assertEquals(listOf(song(0).id), f.starts)
+        assertEquals(id, f.view.session)
+        f.queue.next(id)
+        settle()
+        assertEquals(listOf(song(0).id, song(1).id), f.starts)
+    }
+
+    @Test fun failedHandoffCannotLeaveAReceiverAttachedToAnUnconfirmedReplacement() = runBlocking {
+        val f = fixture(page(0, 1, binding = local))
+        val id = f.start()
+        val receiver = f.receiver()
+        f.receipt = { f.publish(it); WatchStartResult.NoStatus }
+        assertTrue(receiver.execute(id, ReceiverAction.Next))
+        settle()
+        val unconfirmed = checkNotNull(f.publisher.liveId)
+        assertNotEquals(id, unconfirmed)
+        assertNull(f.queue.connectLease.value)
+        assertNull(receiver.snapshot())
+        assertFalse(receiver.execute(unconfirmed, ReceiverAction.Pause))
+    }
+
+    @Test fun remoteTransportRequiresThePlayerOwnerAndNeverStartsAudioBySkippingWhilePaused() = runBlocking {
+        val f = fixture(page(0, 1, 2, binding = local))
+        val id = f.start(1)
+        var owner: Long? = id + 1
+        var safe = true
+        var advancing = true
+        val resumes = mutableListOf<Long>()
+        val receiver = f.receiver(owner = { owner }, advancing = { advancing }, safeOutput = { safe },
+            resume = { resumes += it; f.phase(WatchPhase.PLAYING); true })
+        assertNull(receiver.snapshot())
+        assertFalse(receiver.execute(id, ReceiverAction.Pause))
+        owner = id
+        advancing = false
+        assertEquals(WatchPhase.WAITING, receiver.snapshot()?.phase)
+        assertFalse(receiver.execute(id, ReceiverAction.Next))
+        assertFalse(receiver.execute(id, ReceiverAction.Resume))
+        advancing = true
+        assertEquals(275L, receiver.snapshot()?.positionMs)
+        safe = false
+        assertFalse(receiver.execute(id, ReceiverAction.Next))
+        assertFalse(receiver.execute(id, ReceiverAction.Previous))
+        safe = true
+        assertTrue(receiver.execute(id, ReceiverAction.Pause))
+        assertTrue(receiver.execute(id, ReceiverAction.Pause))
+        assertEquals(WatchPhase.PAUSED, f.hub.active.value?.track?.phase)
+        assertEquals(0L, receiver.snapshot()?.positionMs)
+        assertFalse(receiver.execute(id, ReceiverAction.Next))
+        assertFalse(receiver.execute(id, ReceiverAction.Previous))
+        owner = null
+        assertFalse(receiver.execute(id, ReceiverAction.Resume))
+        owner = id
+        safe = false
+        assertFalse(receiver.execute(id, ReceiverAction.Resume))
+        settle()
+        assertTrue(resumes.isEmpty())
+        assertEquals(listOf(song(1).id), f.starts)
+        safe = true
+        assertTrue(receiver.execute(id, ReceiverAction.Resume))
+        assertTrue(receiver.execute(id, ReceiverAction.Resume))
+        assertEquals(listOf(id), resumes)
+        assertEquals(WatchPhase.PLAYING, receiver.snapshot()?.phase)
+    }
+
+    @Test fun remotePauseCanStillCancelANextThatHasNotDispatched() = runBlocking {
+        val f = fixture(page(0, 1, binding = local))
+        val id = f.start()
+        val receiver = f.receiver()
+        assertTrue(receiver.execute(id, ReceiverAction.Next))
+        assertTrue(f.view.busy)
+        assertTrue(receiver.execute(id, ReceiverAction.Pause))
+        settle()
+        assertEquals(WatchPhase.PAUSED, receiver.snapshot()?.phase)
+        assertFalse(f.view.busy)
+        assertEquals(listOf(song(0).id), f.starts)
+    }
+
+    @Test fun remoteOptionsAreAbsoluteAndRetriesDoNotInvalidateThePlayOrderOrPlan() = runBlocking {
+        val f = fixture(page(0, 1, 2, binding = local))
+        val id = f.start()
+        val receiver = f.receiver()
+        val options = ReceiverAction.Options(shuffle = true, context = true, track = true)
+        assertTrue(receiver.execute(id, options))
+        settle()
+        val before = f.view
+        val plan = checkNotNull(f.queue.ahead.value)
+        assertTrue(before.shuffle)
+        assertEquals(RepeatMode.Track, receiver.snapshot()?.repeat)
+        assertTrue(receiver.execute(id, options))
+        assertFalse(receiver.execute(id, ReceiverAction.Options(context = false, track = true)))
+        settle()
+        assertSame(before, f.view)
+        assertSame(plan, f.queue.ahead.value)
+        assertTrue(receiver.execute(id, ReceiverAction.Options(track = false)))
+        assertEquals(RepeatMode.Queue, f.view.repeat)
+        assertTrue(receiver.execute(id, ReceiverAction.Options(context = false)))
+        assertEquals(RepeatMode.Off, f.view.repeat)
+        assertTrue(f.view.shuffle)
+        assertEquals(listOf(song(0).id), f.starts)
+    }
 
     @Test fun preparationChecksOnlyTheLivePlanAndRechecksAfterProviderAccess() = runBlocking {
         val f = fixture()
@@ -529,14 +781,16 @@ class WatchQueueControllerTest {
     }
 
     @Test fun accountChangeDuringAutomaticDispatchRefusesEvenAnExactHandoff() = runBlocking {
-        val f = fixture()
+        val f = fixture(page(0, 1, 2, binding = local))
         val id = f.start()
         val target = checkNotNull(f.queue.ahead.value)
         f.receipt = { track ->
             assertSame(target, f.queue.handoff(id, track))
+            assertNotNull(f.queue.connectLease.value)
             f.account++
             assertNull(f.queue.handoff(id, track))
             f.queue.accountChanged()
+            assertNull(f.queue.connectLease.value)
             WatchStartResult.Changed
         }
         assertTrue(f.queue.naturalEnd(id))

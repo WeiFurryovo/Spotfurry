@@ -107,6 +107,12 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
     override val events = Channel<ConnectEvent>(8)
     private val alive = AtomicBoolean(true)
     private val pending = AtomicReference<Call?>(null)
+    @Volatile private var commandSession: Long? = null
+
+    override fun connected() = alive.get() && sameAccount()
+    override fun acceptCommandsFor(session: Long?) { commandSession = session }
+    override fun reply(request: ReceiverRequest, success: Boolean) =
+        alive.get() && sameAccount() && socket.send(request.reply(success))
 
     private fun fail(error: Exception = IOException()) {
         if (alive.getAndSet(false)) events.close(error)
@@ -120,7 +126,10 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = fail()
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (!alive.get()) return
+            val session = commandSession
+            val receivedAt = connectClockMs()
             val event = when (val frame = DealerFrame.decode(text)) {
+                is DealerFrame.Request -> ConnectEvent.Command(frame.request, session, receivedAt)
                 null -> return // Other account notifications are not player state.
                 DealerFrame.Ping -> ConnectEvent.Ping
                 DealerFrame.Pong -> ConnectEvent.Pong
@@ -174,7 +183,7 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
                         val result = try {
                             response.use {
                                 if (!it.isSuccessful) throw it.rejected()
-                                Result.success(if (register) readRegistration(it) else null)
+                                Result.success(if (register && it.code != 204) readRegistration(it) else null)
                             }
                         } catch (e: SpotifyApiException) {
                             if (!register && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
@@ -201,7 +210,9 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
         // delayed cleanup cannot remove a replacement session. No heartbeat survives this call.
         if (id != null && sameAccount()) {
             runCatching {
-                call(id, ConnectRequests.unregister(observer)).enqueue(object : Callback {
+                val cleanup = if (observer.startsWith("hobs_")) ConnectRequests.unregister(observer)
+                    else ReceiverDevice.unregister(observer)
+                call(id, cleanup).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) = Unit
                     override fun onResponse(call: Call, response: Response) {
                         response.use { if (it.code == 429) it.rejected() }

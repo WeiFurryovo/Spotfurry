@@ -35,6 +35,9 @@ internal class ConnectCluster private constructor(
     val allowsPlay: Boolean,
     // Not playing can also mean buffering, stopped or missing state. Only a real pause is resumable.
     val explicitlyPaused: Boolean,
+    // A missing/ambiguous device is not permission to displace a playing or buffering session.
+    val allowsActivation: Boolean,
+    val playbackId: String?,
     val upcoming: List<SpotifyLibrarySong>,
     private val reported: SpotifyPlaybackSnapshot?,
     private val durationMs: Long,
@@ -54,6 +57,20 @@ internal class ConnectCluster private constructor(
         if (increment == 0L) return item
         val now = position + increment
         return item.copy(positionMs = now, progress = now.toFloat() / durationMs)
+    }
+
+    val activeId: String? get() = devices.firstOrNull()?.takeIf { it.active }?.id
+
+    /** A just-unregistered receiver can linger in an observer snapshot. Never remote ourselves. */
+    fun forObserver(): ConnectCluster {
+        val others = devices.filterNot { LocalReceiverIds.contains(it.id) }
+        if (others.size == devices.size) return this
+        if (activeId != null && others.none { it.active }) {
+            return ConnectCluster(timestampMs, others, DeviceCheck.Unconfirmed, false, false, false,
+                null, emptyList(), null, 0L, 0L, 0.0)
+        }
+        return ConnectCluster(timestampMs, others, check, allowsPlay, explicitlyPaused, allowsActivation,
+            playbackId, upcoming, reported, durationMs, serverDeltaMs, speed)
     }
 
     override fun toString() = "ConnectCluster"
@@ -94,7 +111,11 @@ internal class ConnectCluster private constructor(
             val allowsPlay = check is DeviceCheck.Active && "playing" !in disallowed &&
                 "interrupting_playback" !in disallowed
             val paused = player?.flag("is_paused") == true && !player.denies("is_buffering")
-            return ConnectCluster(timestamp, devices, check, allowsPlay, paused, upcoming, snapshot, duration, delta, speed)
+            val idle = check == DeviceCheck.Inactive && (player == null ||
+                (!player.denies("is_playing") && !player.denies("is_buffering") && track == null))
+            val allowsActivation = idle || (allowsPlay && paused)
+            return ConnectCluster(timestamp, devices, check, allowsPlay, paused, allowsActivation,
+                player?.text("playback_id"), upcoming, snapshot, duration, delta, speed)
         }
     }
 }

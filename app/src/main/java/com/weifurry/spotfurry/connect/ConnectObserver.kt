@@ -27,6 +27,7 @@ internal fun interface ConnectTransport {
 internal sealed interface ConnectEvent {
     class Hello(val id: String) : ConnectEvent
     class Update(val cluster: ConnectCluster) : ConnectEvent
+    class Command(val request: ReceiverRequest, val session: Long?, val receivedAt: Long) : ConnectEvent
     data object Ping : ConnectEvent
     data object Pong : ConnectEvent
 }
@@ -34,6 +35,10 @@ internal sealed interface ConnectEvent {
 internal interface ConnectLink {
     val events: ReceiveChannel<ConnectEvent>
     fun pulse(reply: Boolean): Boolean
+    // Only the playback service arms a receiver. Observers never accept inbound controls.
+    fun connected(): Boolean = true
+    fun acceptCommandsFor(session: Long?) = Unit
+    fun reply(request: ReceiverRequest, success: Boolean): Boolean = false
     suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster?
     fun close(id: String?, observer: String)
 }
@@ -145,7 +150,8 @@ internal class ConnectObserver(
             connectionId = hello
             val initial = link.exchange(hello, ConnectRequests.register(observer), current) ?: throw IOException()
             if (!current()) return
-            fun updated(cluster: ConnectCluster, previous: ConnectView?): ConnectView {
+            fun updated(raw: ConnectCluster, previous: ConnectView?): ConnectView {
+                val cluster = raw.forObserver()
                 val device = (cluster.check as? DeviceCheck.Active)?.device
                 val target = previous?.target?.takeIf { it.id == device?.id && it.name == device.name } ?: device
                 return ConnectView(owner, "本机账号 · 已连接", cluster, now(), target)
@@ -177,6 +183,7 @@ internal class ConnectObserver(
                 } ?: continue
                 if (!current()) return
                 when (event) {
+                    is ConnectEvent.Command -> Unit // Hidden observers are never remote control targets.
                     is ConnectEvent.Hello -> throw IOException() // Never rebind controls to a replaced connection.
                     ConnectEvent.Ping -> if (!link.pulse(true)) throw IOException()
                     ConnectEvent.Pong -> if (awaitingPong) {

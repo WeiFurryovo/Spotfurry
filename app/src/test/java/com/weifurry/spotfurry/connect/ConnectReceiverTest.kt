@@ -1,0 +1,339 @@
+package com.weifurry.spotfurry.connect
+
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
+import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.playback.DeviceCheck
+import com.weifurry.spotfurry.playback.WatchPhase
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.*
+import org.junit.Test
+
+/** The fake service echoes PUTs as clusters. These tests deliberately need no login or audio. */
+class ConnectReceiverTest {
+    private val account = LibraryBinding(LibraryOrigin.LOCAL, 7)
+    private val statuses = mutableListOf<ReceiverStatus>()
+    private val changes = MutableStateFlow(0)
+    private var current = true
+    private var clock = 1000L
+    private val state = ReceiverState(11, SpotifyLibrarySong("a".repeat(22), "A", "Test", true),
+        WatchPhase.PLAYING, 500, 60_000, canNext = true)
+    private var playing: ReceiverState? = state
+    private val actions = mutableListOf<ReceiverAction>()
+    private var pending: (() -> Boolean)? = null
+    private val player = object : ReceiverPlayback {
+        override fun snapshot() = playing
+        override fun execute(session: Long, action: ReceiverAction, valid: () -> Boolean): Boolean {
+            if (!valid() || playing?.session != session) return false
+            actions += action
+            when (action) {
+                ReceiverAction.Pause -> playing = playing?.copy(phase = WatchPhase.PAUSED)
+                ReceiverAction.Resume -> playing = playing?.copy(phase = WatchPhase.PLAYING)
+                else -> pending = valid
+            }
+            changes.value++
+            return true
+        }
+    }
+    private fun parse(json: String) = ConnectCluster.parse(Json.parseToJsonElement(json).jsonObject)
+    private val empty = parse("""{"devices":{}}""")
+    private fun other(paused: Boolean = false, restricted: Boolean = false, buffering: Boolean = false) =
+        parse("""{"active_device_id":"p","devices":{"p":{"name":"Phone","is_restricted":$restricted,
+        "capabilities":{"is_controllable":true}}},"player_state":{"is_playing":true,
+        "is_buffering":$buffering,"is_paused":$paused,"track":{"uri":"spotify:track:${"b".repeat(22)}"}}}""")
+
+    private inner class Link : ConnectLink {
+        override val events = Channel<ConnectEvent>(16).apply { trySend(ConnectEvent.Hello("conn")) }
+        var closed = false
+        var live = true
+        var device = ""
+        var armed: Long? = null
+        var registered: suspend () -> ConnectCluster = { empty }
+        var response: suspend (JsonObject) -> ConnectCluster? = { echo(it) }
+        val puts = mutableListOf<JsonObject>()
+        val replies = mutableListOf<Boolean>()
+        val pulses = mutableListOf<Boolean>()
+        fun echo(body: JsonObject = puts.last()): ConnectCluster {
+            val info = body.getValue("device").jsonObject
+            return parse("""{"active_device_id":"$device","devices":{"$device":${info["device_info"]}},
+                "player_state":${info["player_state"]}}""")
+        }
+        fun push(cluster: ConnectCluster) = events.trySend(ConnectEvent.Update(cluster)).getOrThrow()
+        fun send(action: ReceiverAction?, number: Long = 1L, session: Long? = armed,
+                 at: Long = clock, target: String? = device) {
+            val req = ReceiverRequest("k$number", "phone", number, action, target)
+            events.trySend(ConnectEvent.Command(req, session, at)).getOrThrow()
+        }
+        override fun connected() = !closed && live
+        override fun acceptCommandsFor(session: Long?) { armed = session }
+        override fun reply(request: ReceiverRequest, success: Boolean): Boolean { replies += success; return true }
+        override fun pulse(reply: Boolean): Boolean { pulses += reply; return true }
+        override suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster? {
+            assertTrue(current())
+            assertEquals("conn", id)
+            assertEquals("PUT", request.method)
+            if (device.isEmpty()) device = request.path.substringAfterLast('/')
+            assertEquals("/connect-state/v1/devices/$device", request.path)
+            val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+            puts += body
+            return if (puts.size == 1) registered() else response(body)
+        }
+        override fun close(id: String?, observer: String) {
+            assertFalse(closed)
+            assertNull(armed)
+            if (device.isNotEmpty()) assertEquals(device, observer)
+            closed = true
+        }
+    }
+    private val refreshes = mutableListOf<Boolean>()
+    private fun CoroutineScope.start(vararg links: Link, owner: LibraryBinding = account,
+                                     backoff: List<Long> = emptyList(), hello: Long = 2000) =
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            var index = 0
+            val transport = ConnectTransport { selected, refresh, valid ->
+                assertTrue(valid())
+                assertEquals(account, selected)
+                refreshes += refresh
+                links[index++]
+            }
+            ConnectReceiver(transport, "Watch", ConnectTiming(helloMs = hello, backoffMs = backoff),
+                { clock }, { clock + 123456L }).run(owner, player, changes.map { Unit }, { current }, statuses::add)
+        }
+    private suspend fun settle() { repeat(6) { yield() } }
+
+    @Test fun requiresDesktopAndConfirmedLocalPlaybackBeforeOpening() = runBlocking {
+        start(owner = account.copy(origin = LibraryOrigin.WEB)).join()
+        playing = state.copy(phase = WatchPhase.PAUSED)
+        val link = Link()
+        val job = start(link)
+        playing = state.copy(phase = WatchPhase.WAITING)
+        changes.value++
+        settle()
+        assertTrue(refreshes.isEmpty())
+        playing = state
+        changes.value++
+        settle()
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        assertEquals(state.session, link.armed)
+        assertEquals(listOf("false", "true"), link.puts.map { it["is_active"].toString() })
+        assertFalse("player_state" in link.puts.first().getValue("device").jsonObject)
+        assertEquals(state.song.id, link.echo().playback?.id)
+        assertNull(link.echo().forObserver().playback)
+        assertEquals(DeviceCheck.Unconfirmed, link.echo().forObserver().check)
+        job.cancelAndJoin()
+        assertTrue(link.closed)
+    }
+
+    @Test fun neverCompetesWithAudibleBufferingRestrictedOrAmbiguousDevices() = runBlocking {
+        for (cluster in listOf(other(), other(buffering = true), other(paused = true, restricted = true),
+            parse("""{"devices":{},"active_device_id":"unknown"}"""),
+            parse("""{"devices":{},"player_state":{"is_playing":true}}"""))) {
+            val link = Link().apply { registered = { cluster } }
+            withTimeout(1000) { start(link).join() }
+            assertTrue(link.closed)
+            assertEquals(1, link.puts.size)
+            assertFalse(statuses.last() == ReceiverStatus.ONLINE)
+        }
+        val paused = Link().apply { registered = { other(paused = true) } }
+        val job = start(paused)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        job.cancelAndJoin()
+    }
+
+    @Test fun queuedOwnershipChangeDuringRegistrationWinsBeforeAnyActivePut() = runBlocking {
+        val link = Link().apply { registered = { push(other()); empty } }
+        withTimeout(1000) { start(link).join() }
+        assertEquals(1, link.puts.size)
+        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+    }
+
+    @Test fun httpSuccessAloneDoesNotArmControls() = runBlocking {
+        val link = Link().apply { response = { null } }
+        val job = start(link)
+        assertNull(link.armed)
+        link.send(ReceiverAction.Pause)
+        settle()
+        assertEquals(listOf(false), link.replies)
+        assertTrue(actions.isEmpty())
+        link.push(link.echo())
+        settle()
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        link.send(ReceiverAction.Pause, 2)
+        settle()
+        assertEquals(listOf(ReceiverAction.Pause), actions)
+        job.cancelAndJoin()
+    }
+
+    @Test fun acknowledgementDoesNotReplaceRealStateAndDuplicateSkipsDoNotRunTwice() = runBlocking {
+        val link = Link()
+        val job = start(link)
+        link.send(ReceiverAction.Next)
+        link.send(ReceiverAction.Next)
+        settle()
+        assertEquals(listOf(true, true), link.replies)
+        assertEquals(listOf(ReceiverAction.Next), actions)
+        assertEquals(state.song.id, link.echo().playback?.id)
+        assertTrue(requireNotNull(pending).invoke())
+        assertEquals(1L, link.puts.last()["last_command_message_id"].toString().toLong())
+        assertEquals("phone", link.puts.last().getValue("last_command_sent_by_device_id").jsonPrimitive.content)
+        link.push(other())
+        withTimeout(1000) { job.join() }
+        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+        assertFalse(requireNotNull(pending).invoke())
+        assertTrue(link.closed)
+        assertEquals(1, refreshes.size)
+    }
+
+    @Test fun commandPauseResumeAndLocalQueueMovesAreReportedFromTheActualPlayer() = runBlocking {
+        val link = Link()
+        val job = start(link)
+        link.send(ReceiverAction.Pause)
+        settle()
+        assertTrue(link.echo().explicitlyPaused)
+        link.send(ReceiverAction.Resume, 2)
+        settle()
+        assertTrue(link.echo().playback!!.isPlaying)
+        val before = link.puts.size
+        playing = state.copy(positionMs = 1500)
+        changes.value++
+        settle()
+        assertEquals(before, link.puts.size)
+        playing = null
+        changes.value++
+        settle()
+        assertNull(link.armed)
+        playing = state.copy(session = 12, song = state.song.copy(id = "b".repeat(22)))
+        changes.value++
+        settle()
+        assertEquals(12L, link.armed)
+        assertEquals(playing!!.song.id, link.echo().playback?.id)
+        assertEquals(1, refreshes.size)
+        job.cancelAndJoin()
+    }
+
+    @Test fun staleSameUriEchoCannotAuthorizeANewOccurrence() = runBlocking {
+        val link = Link()
+        val job = start(link)
+        val first = link.echo()
+        link.response = { first }
+        playing = state.copy(session = 12)
+        changes.value++
+        settle()
+        assertNull(link.armed)
+        link.send(ReceiverAction.Next, session = 11L)
+        link.push(link.echo())
+        settle()
+        assertEquals(12L, link.armed)
+        assertTrue(actions.isEmpty())
+        job.cancelAndJoin()
+    }
+
+    @Test fun mismatchedExpiredUnsupportedAndBufferedCommandsAreRejected() = runBlocking {
+        val link = Link()
+        val job = start(link)
+        link.send(ReceiverAction.Next, 1, session = 88)
+        link.send(ReceiverAction.Next, 2, at = clock - 3001)
+        link.send(ReceiverAction.Next, 3, target = "another")
+        link.send(null, 4)
+        settle()
+        // Pause locally before the already queued resume reaches the main dispatcher.
+        link.send(ReceiverAction.Resume, 5)
+        playing = state.copy(phase = WatchPhase.PAUSED)
+        changes.value++
+        settle()
+        assertEquals(List(5) { false }, link.replies)
+        link.live = false
+        link.send(ReceiverAction.Resume, 6)
+        withTimeout(1000) { job.join() }
+        assertTrue(actions.isEmpty())
+        assertEquals(ReceiverStatus.FAILED, statuses.last())
+    }
+
+    @Test fun heartbeatCorrectsProgressAndDroppedPongRemovesTheDevice() = runBlocking {
+        val link = Link()
+        val job = start(link)
+        clock += 30000
+        playing = state.copy(positionMs = 30000)
+        link.events.trySend(ConnectEvent.Ping)
+        settle()
+        assertEquals(listOf(true, false), link.pulses)
+        assertEquals(30000L, link.echo().playback?.positionMs)
+        clock += 10000
+        changes.value++
+        withTimeout(1000) { job.join() }
+        assertTrue(link.closed)
+        assertEquals(ReceiverStatus.FAILED, statuses.last())
+    }
+
+    @Test fun noEchoTimesOutWithoutReassertingOrInventingAPlayer() = runBlocking {
+        val link = Link().apply { response = { null } }
+        val job = start(link)
+        clock += 2001
+        changes.value++
+        withTimeout(1000) { job.join() }
+        assertEquals(ReceiverStatus.UNCONFIRMED, statuses.last())
+        assertFalse(statuses.contains(ReceiverStatus.ONLINE))
+        assertEquals(2, link.puts.size)
+    }
+
+    @Test fun revokedAccountAndCancellationDuringPutCannotLeaveControlsOrABackgroundSocket() = runBlocking {
+        val link = Link().apply { registered = { current = false; empty } }
+        start(link).join()
+        assertTrue(link.closed)
+        assertEquals(1, link.puts.size)
+        current = true
+        val hold = Link().apply { response = { CompletableDeferred<ConnectCluster>().await() } }
+        val job = start(hold)
+        assertEquals(2, hold.puts.size)
+        job.cancelAndJoin()
+        assertTrue(hold.closed)
+        assertNull(hold.armed)
+    }
+
+    @Test fun renewsOnceAndDoesNotRetryForbiddenOrLimitedRegistrations() = runBlocking {
+        val first = Link().apply { registered = { throw SpotifyApiException(401) } }
+        val denied = Link().apply { registered = { throw SpotifyApiException(403) } }
+        start(first, denied, backoff = listOf(0)).join()
+        assertEquals(listOf(false, true), refreshes)
+        assertEquals(ReceiverStatus.DENIED, statuses.last())
+        assertNotEquals(first.device, denied.device)
+        val limited = Link().apply { registered = { throw SpotifyApiException(429) } }
+        start(limited, backoff = listOf(0)).join()
+        assertEquals(ReceiverStatus.RATE_LIMITED, statuses.last())
+        assertTrue(listOf(first, denied, limited).all { it.closed })
+        assertEquals(3, refreshes.size)
+    }
+
+    @Test fun brokenLinkReopensWithANewIdAndDoesNotReplayAmbiguousCommands() = runBlocking {
+        val first = Link()
+        val next = Link()
+        val job = start(first, next, backoff = listOf(0))
+        first.send(ReceiverAction.Next, target = null)
+        settle()
+        first.events.close(IOException())
+        settle()
+        assertTrue(first.closed)
+        assertNotEquals(first.device, next.device)
+        next.send(ReceiverAction.Next, target = null)
+        settle()
+        assertEquals(listOf(ReceiverAction.Next), actions)
+        assertFalse(requireNotNull(pending).invoke())
+        job.cancelAndJoin()
+    }
+}

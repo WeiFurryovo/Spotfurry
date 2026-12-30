@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.playback
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +18,9 @@ import kotlinx.coroutines.withTimeout
 
 /** Identity, not the catalog ID or even the slot, distinguishes successive plans. */
 internal class WatchAhead(val owner: Long, val item: WatchQueueItem)
+
+/** A fresh identity for each confirmed Desktop queue, preserved only for moves within it. */
+internal class WatchQueueLease(val owner: LibraryBinding)
 
 internal data class WatchQueueView(
     val session: Long,
@@ -58,6 +63,8 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
 
     private val state = MutableStateFlow<WatchQueueView?>(null)
     val view = state.asStateFlow()
+    private val lease = MutableStateFlow<WatchQueueLease?>(null)
+    val connectLease = lease.asStateFlow()
     private val candidate = MutableStateFlow<WatchAhead?>(null)
     val ahead: StateFlow<WatchAhead?> = candidate.asStateFlow()
     private var session: Session? = null
@@ -115,6 +122,9 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             preview?.cancel()
             preview = null
             state.value = null
+            // A synchronous publisher handoff leaves a short gap before the next real receipt.
+            // Keep only the socket in that gap: owns(), the view and commands are all revoked.
+            if (old.dispatch == null || !old.ports.valid()) lease.value = null
             session = null
             candidate.value = null
             old.lookup?.cancel()
@@ -170,6 +180,17 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         }
     }
 
+    /** Remote options are absolute, not button taps. Refresh the play order at most once. */
+    fun setOptions(id: Long, shuffle: Boolean, repeat: RepeatMode): Boolean {
+        val old = session ?: return false
+        if (switching || old.ending || old.id != id || !live(old)) return false
+        if (old.order.shuffle == shuffle && old.repeat == repeat) return true
+        if (old.order.shuffle != shuffle) old.order = old.order.toggleShuffle()
+        old.repeat = repeat
+        refresh(old)
+        return true
+    }
+
     private fun edit(id: Long, action: (Session) -> Unit) {
         val old = session ?: return
         if (switching || !owns(id)) return
@@ -195,7 +216,11 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         return true
     }
 
-    private fun move(id: Long, forward: Boolean, slot: Int? = null, natural: Boolean = false) {
+    fun remoteMove(id: Long, forward: Boolean, allowed: () -> Boolean) =
+        move(id, forward, allowed = allowed)
+
+    private fun move(id: Long, forward: Boolean, slot: Int? = null, natural: Boolean = false,
+                     allowed: () -> Boolean = { true }) {
         val old = session ?: return
         if (switching || !owns(id)) return
         val chosen = when {
@@ -206,7 +231,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             else -> null
         }
         val change = old.interrupted
-        fun valid() = session === old && old.interrupted == change && old.ports.valid()
+        fun valid() = session === old && old.interrupted == change && old.ports.valid() && allowed()
         begin(natural)
         scope.launch {
             try {
@@ -242,6 +267,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
 
     private fun finish(old: Session?) {
         switching = false
+        if (session == null) lease.value = null
         if (old != null && old.ending && hub.active.value?.id == old.id) hub.stop(old.id)
         if (old != null && session === old) {
             val message = state.value?.message
@@ -261,7 +287,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         val song = target.item.song
         val expectedId = hub.nextSessionId
         ports.metadata(song)
-        if (old?.automatic == true) old.dispatch = target.item
+        if (old != null && pages === old.pages) old.dispatch = target.item
         val result = try {
             ports.router.requestOnWatch(SpotifySelection(song, ports.account, target.seed), old?.id, ::valid)
         } finally { old?.dispatch = null }
@@ -272,6 +298,10 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             live.track.phase == WatchPhase.WAITING) return WatchStartResult.Stopped
         val confirmed = Session(live.id, ports, pages, target, repeat, live.track.phase)
         session = confirmed
+        if (old?.pages !== pages) {
+            // The same numeric generation in a Web result is never a Desktop grant.
+            lease.value = pages.feed.binding?.takeIf { it.origin == LibraryOrigin.LOCAL }?.let(::WatchQueueLease)
+        }
         refresh(confirmed)
         return if (live.track.phase == WatchPhase.PLAYING) WatchStartResult.Playing else WatchStartResult.Paused
     }
