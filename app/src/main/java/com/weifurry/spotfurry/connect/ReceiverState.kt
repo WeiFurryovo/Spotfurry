@@ -5,11 +5,6 @@ import com.weifurry.spotfurry.data.spotify.isSpotifyCoverUrl
 import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import java.util.UUID
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
 /** Only catalog metadata and the local player's actual state. No queue source or media locations. */
 internal data class ReceiverState(
@@ -32,39 +27,31 @@ internal data class ReceiverState(
 internal class ReceiverDevice(val id: String, name: String) {
     companion object {
         private val validId = Regex("[0-9a-f]{40}")
+        private const val PREFIX = "/connect-state/v1/devices/"
+        fun matches(path: String) = path.startsWith(PREFIX) && validId.matches(path.removePrefix(PREFIX))
         fun unregister(id: String): ConnectRequest {
             require(validId.matches(id))
-            return ConnectRequest("DELETE", "/connect-state/v1/devices/$id", null)
+            return ConnectRequest("DELETE", "$PREFIX$id", null)
         }
     }
     init { require(validId.matches(id)) { "Invalid receiver ID" } }
 
     val name = name.safeLabel(64).ifBlank { "Spotfurry" }
-    private val path = "/connect-state/v1/devices/$id"
+    private val path = "$PREFIX$id"
     private val sessionId = UUID.randomUUID().toString()
     private var localSession: Long? = null
     var playbackId = ""
         private set
     private var messageId = 0L
-    private val info = buildJsonObject {
-        put("can_play", true)
-        put("name", this@ReceiverDevice.name)
-        put("device_type", "SMARTWATCH")
-        put("device_id", id)
-        putJsonObject("capabilities") {
-            put("can_be_player", true)
-            put("hidden", false)
-            put("is_observable", true)
-            put("is_controllable", true)
-            put("command_acks", true)
-            put("needs_full_player_state", true)
-            put("supports_command_request", true)
-            put("supports_set_options_command", true)
-            put("supports_transfer_command", false)
-            put("disable_volume", true)
-            putJsonArray("supported_types") { add("audio/track") }
-        }
-    }
+    private val info = ReceiverPut.Info(
+        can_play = true, name = this.name, device_type = ReceiverPut.Type.SMARTWATCH, device_id = id,
+        capabilities = ReceiverPut.Capabilities(
+            can_be_player = true, hidden = false, is_observable = true, is_controllable = true,
+            command_acks = true, needs_full_player_state = true, supports_command_request = true,
+            supports_set_options_command = true, supports_transfer_command = false,
+            disable_volume = true, supported_types = listOf("audio/track")
+        )
+    )
 
     fun register(now: Long): ConnectRequest = encode(now)
 
@@ -88,26 +75,19 @@ internal class ReceiverDevice(val id: String, name: String) {
             localSession = state.session
             playbackId = UUID.randomUUID().toString().replace("-", "")
         }
-        val body = buildJsonObject {
-            put("member_type", "CONNECT_STATE")
-            put("put_state_reason", if (state == null) "NEW_DEVICE" else "PLAYER_STATE_CHANGED")
-            put("is_active", state != null)
-            put("client_side_timestamp", time)
-            put("message_id", messageId)
-            if (state != null) {
-                put("started_playing_at", startedAt.coerceIn(0L, time))
-                if (sender != null && sender != id && sender != "." && sender != ".." && senderId.matches(sender) &&
-                    commandId != null && commandId in 0L..MAX_MESSAGE_ID) {
-                    put("last_command_sent_by_device_id", sender)
-                    put("last_command_message_id", commandId)
-                }
-            }
-            putJsonObject("device") {
-                put("device_info", info)
-                if (state != null) put("player_state", state.player(time, sessionId, playbackId))
-            }
-        }
-        return ConnectRequest("PUT", path, body.toString())
+        val receipt = state != null && sender != null && sender != id && sender != "." && sender != ".." &&
+            senderId.matches(sender) && commandId != null && commandId in 0L..MAX_MESSAGE_ID
+        return ReceiverPut(
+            device = ReceiverPut.Device(info, state?.player(time, sessionId, playbackId)),
+            member_type = ReceiverPut.Member.CONNECT_STATE,
+            put_state_reason = if (state == null) ReceiverPut.Reason.NEW_DEVICE else ReceiverPut.Reason.PLAYER_STATE_CHANGED,
+            is_active = state != null,
+            client_side_timestamp = time,
+            message_id = messageId,
+            started_playing_at = if (state == null) null else startedAt.coerceIn(0L, time),
+            last_command_sent_by_device_id = if (receipt) sender else null,
+            last_command_message_id = if (receipt) commandId else null
+        ).request(path)
     }
 }
 
@@ -115,66 +95,57 @@ private const val MAX_MESSAGE_ID = 0xffff_ffffL
 private const val QUEUE_LIMIT = 8
 private val senderId = Regex("[A-Za-z0-9._~-]{1,256}")
 
-private fun ReceiverState.player(now: Long, sessionId: String, playbackId: String) = buildJsonObject {
+private fun ReceiverState.player(now: Long, sessionId: String, playbackId: String): ReceiverPut.Player {
     val duration = durationMs.takeIf { it in 1L..Int.MAX_VALUE.toLong() }
         ?: (song.durationMs ?: 0).coerceAtLeast(0).toLong()
     val position = positionMs.coerceIn(0L, if (duration > 0L) duration else Int.MAX_VALUE.toLong())
-    put("session_id", sessionId)
-    put("playback_id", playbackId)
-    put("timestamp", now)
-    put("track", song.track())
-    put("duration", duration)
-    put("position_as_of_timestamp", position)
-    put("position", position)
-    put("playback_speed", if (phase == WatchPhase.PLAYING) 1.0 else 0.0)
-    // The session remains live while paused or buffering; neither advances the playhead.
-    put("is_playing", true)
-    put("is_paused", phase == WatchPhase.PAUSED)
-    put("is_buffering", phase == WatchPhase.WAITING)
-    putJsonObject("options") {
-        put("shuffling_context", shuffle)
-        put("repeating_context", repeat != RepeatMode.Off)
-        put("repeating_track", repeat == RepeatMode.Track)
-    }
-    putJsonObject("restrictions") {
-        fun block(action: String, reason: String = "not_supported") {
-            putJsonArray("disallow_${action}_reasons") { add(reason) }
-        }
-        block("playing")
-        block("interrupting_playback")
-        block("transferring_playback")
-        block("seeking")
-        block("stopping")
-        block("setting_playback_speed")
-        block("inserting_into_next_tracks")
-        block("inserting_into_context_tracks")
-        block("reordering_in_next_tracks")
-        block("reordering_in_context_tracks")
-        block("removing_from_next_tracks")
-        block("removing_from_context_tracks")
-        if (phase == WatchPhase.PAUSED) block("pausing", "already_paused") else block("resuming", "not_paused")
-        if (busy || phase != WatchPhase.PLAYING || !canPrevious) block("skipping_prev", "not_available")
-        if (busy || phase != WatchPhase.PLAYING || !canNext) block("skipping_next", "not_available")
-        if (busy || phase == WatchPhase.WAITING) {
-            block("toggling_shuffle", "busy")
-            block("toggling_repeat_context", "busy")
-            block("toggling_repeat_track", "busy")
-        }
-    }
-    putJsonArray("next_tracks") {
-        upcoming.asSequence().filter { it.playable }.take(QUEUE_LIMIT).forEach { add(it.track()) }
-    }
+    return ReceiverPut.Player(
+        session_id = sessionId, playback_id = playbackId, timestamp = now, track = song.track(),
+        duration = duration, position_as_of_timestamp = position, position = position,
+        playback_speed = if (phase == WatchPhase.PLAYING) 1.0 else 0.0,
+        // The session remains live while paused or buffering; neither advances the playhead.
+        is_playing = true, is_paused = phase == WatchPhase.PAUSED, is_buffering = phase == WatchPhase.WAITING,
+        options = ReceiverPut.Options(shuffle, repeat != RepeatMode.Off, repeat == RepeatMode.Track),
+        restrictions = restrictions(),
+        next_tracks = upcoming.asSequence().filter { it.playable }.take(QUEUE_LIMIT).map { it.track() }.toList()
+    )
+}
+
+private val unsupported = listOf("not_supported")
+private val unavailable = listOf("not_available")
+private fun ReceiverState.restrictions(): ReceiverPut.Restrictions {
+    val paused = phase == WatchPhase.PAUSED
+    val moving = !busy && phase == WatchPhase.PLAYING
+    val options = if (busy || phase == WatchPhase.WAITING) listOf("busy") else emptyList()
+    return ReceiverPut.Restrictions(
+        disallow_playing_reasons = unsupported,
+        disallow_interrupting_playback_reasons = unsupported,
+        disallow_transferring_playback_reasons = unsupported,
+        disallow_seeking_reasons = unsupported,
+        disallow_stopping_reasons = unsupported,
+        disallow_setting_playback_speed_reasons = unsupported,
+        disallow_inserting_into_next_tracks_reasons = unsupported,
+        disallow_inserting_into_context_tracks_reasons = unsupported,
+        disallow_reordering_in_next_tracks_reasons = unsupported,
+        disallow_reordering_in_context_tracks_reasons = unsupported,
+        disallow_removing_from_next_tracks_reasons = unsupported,
+        disallow_removing_from_context_tracks_reasons = unsupported,
+        disallow_pausing_reasons = if (paused) listOf("already_paused") else emptyList(),
+        disallow_resuming_reasons = if (paused) emptyList() else listOf("not_paused"),
+        disallow_skipping_prev_reasons = if (moving && canPrevious) emptyList() else unavailable,
+        disallow_skipping_next_reasons = if (moving && canNext) emptyList() else unavailable,
+        disallow_toggling_shuffle_reasons = options,
+        disallow_toggling_repeat_context_reasons = options,
+        disallow_toggling_repeat_track_reasons = options
+    )
 }
 
 // SpotifyLibrarySong validates the 22-character catalog ID; remoteUri also requires playability.
-private fun SpotifyLibrarySong.track() = buildJsonObject {
-    put("uri", requireNotNull(remoteUri))
-    putJsonObject("metadata") {
-        put("title", name.safeLabel(256))
-        put("artist_name", artists.safeLabel(256))
-        coverUrl?.takeIf(::isSpotifyCoverUrl)?.let { put("image_url", "spotify:image:${it.substringAfterLast('/')}") }
-    }
-}
+private fun SpotifyLibrarySong.track() = ReceiverPut.Track(requireNotNull(remoteUri), buildMap {
+    put("title", name.safeLabel(256))
+    put("artist_name", artists.safeLabel(256))
+    coverUrl?.takeIf(::isSpotifyCoverUrl)?.let { put("image_url", "spotify:image:${it.substringAfterLast('/')}") }
+})
 
 private val unsafeLabel = Regex("""(?i)://|www\.|(?:content|file|spotify|data):|@|\\|(?:^|\s)(?:\.\.?/|/\S)|\.(?:mp3|m4a|aac|wav|ogg|opus|flac|webm)\b""")
 

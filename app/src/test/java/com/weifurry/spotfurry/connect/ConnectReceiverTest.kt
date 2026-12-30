@@ -93,7 +93,7 @@ class ConnectReceiverTest {
             assertEquals("PUT", request.method)
             if (device.isEmpty()) device = request.path.substringAfterLast('/')
             assertEquals("/connect-state/v1/devices/$device", request.path)
-            val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+            val body = request.receiverJson()
             puts += body
             return if (puts.size == 1) registered() else response(body)
         }
@@ -693,6 +693,49 @@ class ConnectReceiverTest {
         assertFalse(ReceiverStatus.ONLINE in statuses)
     }
 
+    @Test fun rejectedFirstPublicationIsNotRetriedOrMistakenForARegistrationFailure() = runBlocking {
+        val link = Link().apply { response = { throw UploadRejected(UploadHint.INSTANCE) } }
+        start(link, backoff = listOf(0)).join()
+        assertEquals("P24-400-I", reports.last().code)
+        assertEquals(ReceiverStatus.FAILED, statuses.last())
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+        assertEquals(2, link.puts.size)
+        assertEquals(listOf(false), refreshes)
+        assertNull(link.armed)
+        assertTrue(link.closed)
+    }
+
+    @Test fun laterRejectionsDistinguishStateReceiptAndLocalTrackChanges() = runBlocking {
+        for (number in 25..27) {
+            playing = state
+            val link = Link()
+            val job = start(link, backoff = listOf(0))
+            assertEquals(state.session, link.armed)
+            link.response = { throw UploadRejected(null) }
+            when (number) {
+                25 -> { playing = state.copy(shuffle = true); changes.value++ }
+                26 -> link.send(ReceiverAction.Pause)
+                else -> { playing = state.copy(session = 22); changes.value++ }
+            }
+            withTimeout(1000) { job.join() }
+            assertEquals("P$number-400", reports.last().code)
+            assertEquals(3, link.puts.size)
+            assertNull(link.armed)
+            assertTrue(link.closed)
+        }
+        assertEquals(listOf(ReceiverAction.Pause), actions)
+    }
+
+    @Test fun eventChannel400AfterAnAckIsNotAttributedToTheSuccessfulPut() = runBlocking {
+        val link = Link().apply { response = { deviceHttpStatus = 204; null } }
+        val job = start(link)
+        link.events.close(SpotifyApiException(400))
+        withTimeout(1000) { job.join() }
+        assertEquals("P28-400", reports.last().code)
+        assertEquals(2, link.puts.size)
+        assertTrue(link.closed)
+    }
+
     @Test fun formatAndSessionErrorsAreScopedToTheFailingStageAndNeverEchoUnknownText() = runBlocking {
         val malformed = Link().apply { registered = { throw SpotifySessionException("DATA") } }
         start(malformed).join()
@@ -749,6 +792,8 @@ class ConnectReceiverTest {
         settle()
         assertTrue(first.closed)
         assertNotEquals(first.device, next.device)
+        assertFalse("last_command_sent_by_device_id" in next.puts.last())
+        assertFalse("last_command_message_id" in next.puts.last())
         next.send(ReceiverAction.Next, target = null)
         settle()
         assertEquals(listOf(ReceiverAction.Next), actions)

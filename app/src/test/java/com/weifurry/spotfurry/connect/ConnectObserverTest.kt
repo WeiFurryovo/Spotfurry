@@ -240,7 +240,9 @@ class ConnectObserverTest {
         next.send = { throw SpotifyApiException(401) }
         assertTrue(client.command(local, views.last().target!!, RemoteCommand.Repeat(RepeatMode.Queue)) { true }.isFailure)
         assertEquals(2, next.calls.size)
-        assertTrue(OneShotJson("{}").isOneShot())
+        val body = requireNotNull(ConnectRequests.register("hobs_" + "e".repeat(40)).wireBody())
+        assertTrue(body.isOneShot())
+        assertEquals("application/json", body.contentType().toString())
         job.cancelAndJoin()
     }
 

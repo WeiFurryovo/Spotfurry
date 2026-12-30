@@ -79,12 +79,20 @@ private val http by lazy {
 private class SessionHeaders(val access: String, val client: String)
 
 // Also block automatic follow-ups for a 503 with Retry-After: 0. A skip must never run twice.
-internal class OneShotJson(text: String) : RequestBody() {
-    private val bytes = text.encodeToByteArray()
+private class OneShotBody(private val bytes: ByteArray, private val mime: String) : RequestBody() {
     override fun isOneShot() = true
-    override fun contentType() = "application/json".toMediaType()
+    override fun contentType() = mime.toMediaType()
     override fun contentLength() = bytes.size.toLong()
     override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+}
+
+private const val PROTO_MIME = "application/x-protobuf"
+internal val ConnectRequest.accept: String get() = if (playerBytes == null) "application/json" else PROTO_MIME
+
+internal fun ConnectRequest.wireBody(): RequestBody? = when {
+    playerBytes != null -> OneShotBody(playerBytes, accept)
+    body != null -> OneShotBody(body.encodeToByteArray(), accept)
+    else -> null
 }
 
 private fun Response.rejected(): SpotifyApiException {
@@ -94,13 +102,22 @@ private fun Response.rejected(): SpotifyApiException {
 
 // null acknowledges the PUT, never an empty list of devices. Only a receiver can wait
 // for a push instead of a 200 body. Nonempty malformed data must still fail closed.
-internal fun readRegistration(response: Response, allowEmpty: Boolean = false): ConnectCluster? {
+internal fun readRegistration(
+    response: Response, allowEmpty: Boolean = false, activeUpdate: Boolean = false
+): ConnectCluster? {
     if (!response.isSuccessful) throw response.rejected()
     if (response.code == 204) return null
-    val source = response.body?.source() ?: throw IOException()
-    if (source.request(1_048_577L)) throw SpotifySessionException("DATA")
+    val body = response.body ?: throw IOException()
+    val source = body.source()
+    val mime = (response.header("Content-Type") ?: body.contentType()?.toString())
+        ?.substringBefore(';')?.trim()?.lowercase()
+    val binary = mime == PROTO_MIME || mime == "application/protobuf" || mime == "application/octet-stream"
+    if (source.request(if (binary) 262_145L else 1_048_577L)) throw SpotifySessionException("DATA")
+    val bytes = source.readByteArray()
+    if (allowEmpty && bytes.isEmpty()) return null
+    if (activeUpdate && allowEmpty && binary) return receiverCluster(bytes)
     return try {
-        val text = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
         if (allowEmpty && text.all { it == ' ' || it == '\t' || it == '\n' || it == '\r' }) return null
         ConnectCluster.parse(requireNotNull(DealerFrame.parseObject(text)))
     } catch (_: java.nio.charset.CharacterCodingException) {
@@ -171,8 +188,8 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
             .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
             .header("app-platform", PlayPlayConstants.DESKTOP_PLATFORM)
             .header("spotify-app-version", PlayPlayConstants.DESKTOP_VERSION)
-            .header("X-Spotify-Connection-Id", id).header("Accept", "application/json")
-            .method(request.method, request.body?.let(::OneShotJson)).build())
+            .header("X-Spotify-Connection-Id", id).header("Accept", request.accept)
+            .method(request.method, request.wireBody()).build())
     }
 
     override suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster? {
@@ -194,9 +211,14 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
                         val result = try {
                             response.use {
                                 if (register) deviceHttpStatus = it.code
+                                if (it.code == 400 && request.playerBytes != null) throw it.uploadRejection()
                                 if (!it.isSuccessful) throw it.rejected()
-                                Result.success(if (register) readRegistration(it, allowEmpty = receiver) else null)
+                                Result.success(if (register) readRegistration(
+                                    it, allowEmpty = receiver, activeUpdate = request.playerBytes != null
+                                ) else null)
                             }
+                        } catch (e: UploadRejected) {
+                            Result.failure(e)
                         } catch (e: SpotifyApiException) {
                             if (!register && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
                             Result.failure(e)

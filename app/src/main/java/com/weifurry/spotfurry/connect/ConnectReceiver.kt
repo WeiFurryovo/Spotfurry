@@ -131,6 +131,9 @@ internal class ConnectReceiver(
         private var startedAt = 0L
         private var armed: Long? = null
         private var last: ReceiverState? = null
+        // Command de-duplication spans reconnects, but a new registration must not
+        // claim a command receipt belonging to the previous temporary device.
+        private val inheritedReceipt = commands.last
         private var receipt: ReceiverRequest? = null
         private var deadline = Long.MAX_VALUE
         private var waitingFor = ReceiverIssue.NO_SNAPSHOT
@@ -352,7 +355,7 @@ internal class ConnectReceiver(
                 arm(null)
                 return null
             }
-            val ack = commands.last
+            val ack = commands.last?.takeUnless { it === inheritedReceipt }
             if (previous?.copy(positionMs = state.positionMs) == state && receipt === ack &&
                 (!correctPosition || state.phase != WatchPhase.PLAYING)) return null
             if (previous?.session != state.session) {
@@ -367,6 +370,12 @@ internal class ConnectReceiver(
             }
             val timestamp = wall()
             if (previous == null) startedAt = timestamp
+            attempt.upload = when {
+                previous == null -> ReceiverIssue.FIRST_PUT
+                ack != null && receipt !== ack -> ReceiverIssue.RECEIPT_PUT
+                previous.session != state.session -> ReceiverIssue.TRACK_PUT
+                else -> ReceiverIssue.STATE_PUT
+            }
             val request = device.publish(state, timestamp, startedAt, ack?.sender, ack?.messageId)
             if (!valid()) return idle
             // The confirmation budget includes the active PUT. A completed PUT with a null
@@ -392,6 +401,7 @@ internal class ConnectReceiver(
     private class Attempt {
         private var stage = ReceiverStage.SESSION
         var http: Int? = null
+        var upload = ReceiverIssue.REQUEST
         var ackOnly = false
         var pushed = false
 
@@ -407,6 +417,12 @@ internal class ConnectReceiver(
         )
 
         fun failure(error: Exception, code: Int?): ReceiverReport {
+            if (error is UploadRejected) return ReceiverReport(
+                ReceiverStatus.FAILED, upload, stage, 400, hint = error.hint
+            )
+            if (stage == ReceiverStage.PUBLISH && code == 400) return ReceiverReport(
+                ReceiverStatus.FAILED, ReceiverIssue.CHANNEL, stage, code
+            )
             if (error is SpotifySessionException) return unconfirmed(when (error.reason) {
                 "DATA" -> ReceiverIssue.DATA
                 "CHANGED" -> ReceiverIssue.CHANGED

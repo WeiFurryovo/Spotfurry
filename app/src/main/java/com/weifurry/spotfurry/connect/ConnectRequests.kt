@@ -11,7 +11,14 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /** Relative path and payload only. Keep device IDs and track URIs out of toString(). */
-internal class ConnectRequest(val method: String, val path: String, val body: String?)
+internal class ConnectRequest(
+    val method: String, val path: String, val body: String?, val playerBytes: ByteArray? = null
+) {
+    init {
+        if (playerBytes != null) require(body == null && method == "PUT" &&
+            ReceiverDevice.matches(path) && playerBytes.isNotEmpty())
+    }
+}
 
 /** Pure encoder. The caller must select an active, controllable device on the authorized account. */
 internal object ConnectRequests {

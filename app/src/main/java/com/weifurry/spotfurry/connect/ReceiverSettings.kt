@@ -36,14 +36,19 @@ internal enum class ReceiverIssue(val number: String, val label: String) {
     EARLY_ACTIVE("20", "本机已被标为活跃"),
     INVALID_PLAYER("21", "播放标记异常"),
     UNASSIGNED_BUFFERING("22", "缓冲设备不明"),
-    ACTIVATION_BLOCKED("23", "播放切换受限")
+    ACTIVATION_BLOCKED("23", "播放切换受限"),
+    FIRST_PUT("24", "首次播放上报被拒"),
+    STATE_PUT("25", "播放更新被拒"),
+    RECEIPT_PUT("26", "指令回执被拒"),
+    TRACK_PUT("27", "切歌上报被拒"),
+    CHANNEL("28", "推送连接异常")
 }
 
 /** Only fixed labels and bounded HTTP codes reach the settings screen; nothing is persisted. */
 internal data class ReceiverReport(
     val status: ReceiverStatus, val issue: ReceiverIssue? = null,
     val stage: ReceiverStage = ReceiverStage.SESSION, val http: Int? = null,
-    val ackOnly: Boolean = false, val pushed: Boolean = false
+    val ackOnly: Boolean = false, val pushed: Boolean = false, val hint: UploadHint? = null
 ) {
     val code: String? get() = issue?.let {
         buildString {
@@ -51,6 +56,7 @@ internal data class ReceiverReport(
             if (http != null && http in 100..599) append('-').append(http)
             if (ackOnly) append('A')
             if (pushed) append('+')
+            if (hint != null) append('-').append(hint.tag)
         }
     }
 }

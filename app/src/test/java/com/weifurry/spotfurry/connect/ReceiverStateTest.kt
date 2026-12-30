@@ -35,7 +35,7 @@ class ReceiverStateTest {
     private fun ConnectRequest.bodyJson(): JsonObject {
         assertEquals("PUT", method)
         assertEquals("/connect-state/v1/devices/$id", path)
-        val json = Json.parseToJsonElement(requireNotNull(body)).jsonObject
+        val json = receiverJson()
         assertFalse("command" in json)
         assertEquals(JsonPrimitive("CONNECT_STATE"), json["member_type"])
         return json
