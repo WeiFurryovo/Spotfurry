@@ -26,7 +26,17 @@ internal enum class ReceiverIssue(val number: String, val label: String) {
     CHANGED("10", "会话已变更"),
     ACCOUNT("11", "本机账号不可用"),
     REQUEST("12", "请求失败"),
-    LINK("13", "连接中断")
+    LINK("13", "连接中断"),
+    INVALID_TARGET("14", "活跃设备标识异常"),
+    CONFLICT("15", "设备状态冲突"),
+    MISSING_TARGET("16", "活跃设备未列出"),
+    FILTERED_TARGET("17", "活跃设备不可用"),
+    UNKNOWN_TRACK("18", "曲目播放状态不明"),
+    UNASSIGNED_PLAYING("19", "在播设备不明"),
+    EARLY_ACTIVE("20", "本机已被标为活跃"),
+    INVALID_PLAYER("21", "播放标记异常"),
+    UNASSIGNED_BUFFERING("22", "缓冲设备不明"),
+    ACTIVATION_BLOCKED("23", "播放切换受限")
 }
 
 /** Only fixed labels and bounded HTTP codes reach the settings screen; nothing is persisted. */

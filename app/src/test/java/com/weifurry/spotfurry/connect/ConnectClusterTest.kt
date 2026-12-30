@@ -145,6 +145,52 @@ class ConnectClusterTest {
     }
 
     @Test
+    fun aQuietOwnerlessTrackIsOnlyEvidenceForRegistrationNotAnObserverTarget() {
+        for (flags in listOf(""""is_playing":false""", """"is_paused":true""",
+            """"is_paused":true,"is_playing":true,"is_buffering":false""")) {
+            val item = cluster(active = "", player = """$flags,"track":$track,"next_tracks":[$track]""")
+            assertEquals(ActivationCheck.QUIET_HISTORY, item.activation)
+            assertEquals(DeviceCheck.Inactive, item.check)
+            assertNull(item.activeId)
+            assertNull(item.forObserver().playback)
+            assertTrue(item.upcoming.isEmpty())
+            assertFalse(item.allowsPlay)
+        }
+        val missingId = parse("""{"devices":{"spk":$speaker},"player_state":{"is_paused":true,"track":$track}}""")
+        assertEquals(ActivationCheck.QUIET_HISTORY, missingId.activation)
+        assertNull(missingId.playback)
+    }
+
+    @Test
+    fun inconsistentRecordsCannotProvideAReceiverListingEvenAfterTheVisibleDeviceLimit() {
+        val many = (1..40).joinToString(",") { "\"idle$it\":{}" }
+        for (entry in listOf("null", """{"device_id":"spk"}""", """{"is_active":true}""",
+            """{"device_info":{"device_id":"spk"}}""")) {
+            val item = cluster(active = "", devices = """"spk":$speaker,$many,"late":$entry""",
+                player = """"is_paused":true,"track":$track""")
+            assertEquals(ActivationCheck.CONFLICT, item.activation)
+            assertNull(item.activeId)
+        }
+    }
+
+    @Test
+    fun missingFlagsBufferingAndRestrictionsAreNeverEvidenceOfQuietHistory() {
+        fun check(fields: String) = cluster(active = "", player = """"track":$track$fields""").activation
+        assertEquals(ActivationCheck.UNKNOWN_TRACK, check(""))
+        assertEquals(ActivationCheck.UNKNOWN_TRACK, check(""", "is_paused":false"""))
+        assertEquals(ActivationCheck.PLAYING, check(""", "is_playing":true"""))
+        assertEquals(ActivationCheck.BUFFERING, check(""", "is_paused":true,"is_buffering":true"""))
+        for (bad in listOf("null", "1", "\"false\"", "[]", "{}")) {
+            assertEquals(ActivationCheck.INVALID_STATE, check(""", "is_paused":true,"is_playing":$bad"""))
+            assertEquals(ActivationCheck.INVALID_STATE, check(""", "is_playing":false,"is_buffering":$bad"""))
+        }
+        for (action in listOf("remote_control", "playing", "interrupting_playback")) {
+            assertEquals(ActivationCheck.BLOCKED, check(""", "is_paused":true,
+                "context_restrictions":{"disallow_${action}_reasons":["blocked"]}"""))
+        }
+    }
+
+    @Test
     fun newActivationCannotInheritTheLastTrackOrAuthorizeTheOldDestination() {
         val devices = """"spk":$speaker,"phone":$speaker"""
         val before = cluster(devices = devices)

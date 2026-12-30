@@ -27,6 +27,12 @@ internal class ConnectDevice(
     override fun toString() = "ConnectDevice"
 }
 
+/** Evidence for the receiver's first active PUT. This never supplies a remote-control target. */
+internal enum class ActivationCheck {
+    READY, QUIET_HISTORY, OCCUPIED, INVALID_ID, CONFLICT, MISSING, FILTERED,
+    UNKNOWN_TRACK, PLAYING, BUFFERING, INVALID_STATE, BLOCKED
+}
+
 /** A single account snapshot. Don't retain the wire payload, or merge a previous player's state into it. */
 internal class ConnectCluster private constructor(
     val timestampMs: Long,
@@ -36,7 +42,7 @@ internal class ConnectCluster private constructor(
     // Not playing can also mean buffering, stopped or missing state. Only a real pause is resumable.
     val explicitlyPaused: Boolean,
     // A missing/ambiguous device is not permission to displace a playing or buffering session.
-    val allowsActivation: Boolean,
+    val activation: ActivationCheck,
     val playbackId: String?,
     val upcoming: List<SpotifyLibrarySong>,
     private val reported: SpotifyPlaybackSnapshot?,
@@ -66,10 +72,10 @@ internal class ConnectCluster private constructor(
         val others = devices.filterNot { LocalReceiverIds.contains(it.id) }
         if (others.size == devices.size) return this
         if (activeId != null && others.none { it.active }) {
-            return ConnectCluster(timestampMs, others, DeviceCheck.Unconfirmed, false, false, false,
+            return ConnectCluster(timestampMs, others, DeviceCheck.Unconfirmed, false, false, ActivationCheck.MISSING,
                 null, emptyList(), null, 0L, 0L, 0.0)
         }
-        return ConnectCluster(timestampMs, others, check, allowsPlay, explicitlyPaused, allowsActivation,
+        return ConnectCluster(timestampMs, others, check, allowsPlay, explicitlyPaused, activation,
             playbackId, upcoming, reported, durationMs, serverDeltaMs, speed)
     }
 
@@ -89,7 +95,7 @@ internal class ConnectCluster private constructor(
                 addRestrictions(player, "context_restrictions")
                 addRestrictions(track, "restrictions")
             }
-            val (devices, check) = records.readDevices(body, "remote_control" in disallowed)
+            val (devices, check, ambiguity) = records.readDevices(body, "remote_control" in disallowed)
             val active = devices.firstOrNull()?.takeIf { it.active }
             val song = if (active != null) track?.song() else null
             val duration = player?.duration() ?: song?.durationMs?.toLong() ?: 0L
@@ -111,10 +117,13 @@ internal class ConnectCluster private constructor(
             val allowsPlay = check is DeviceCheck.Active && "playing" !in disallowed &&
                 "interrupting_playback" !in disallowed
             val paused = player?.flag("is_paused") == true && !player.denies("is_buffering")
-            val idle = check == DeviceCheck.Inactive && (player == null ||
-                (!player.denies("is_playing") && !player.denies("is_buffering") && track == null))
-            val allowsActivation = idle || (allowsPlay && paused)
-            return ConnectCluster(timestamp, devices, check, allowsPlay, paused, allowsActivation,
+            val activation = when {
+                ambiguity != null -> ambiguity
+                check == DeviceCheck.Inactive -> player.inactiveCheck(disallowed)
+                allowsPlay && paused -> ActivationCheck.READY
+                else -> ActivationCheck.OCCUPIED
+            }
+            return ConnectCluster(timestamp, devices, check, allowsPlay, paused, activation,
                 player?.text("playback_id"), upcoming, snapshot, duration, delta, speed)
         }
     }
@@ -124,20 +133,51 @@ private const val MAX_DEVICES = 32
 private const val MAX_UPCOMING = 20
 private val safeId = Regex("[A-Za-z0-9._~-]{1,256}")
 
-private fun JsonObject.readDevices(body: JsonObject, remoteBlocked: Boolean): Pair<List<ConnectDevice>, DeviceCheck> {
+// A cached track is not evidence of audible playback or of an idle account. Only an
+// explicit pause/stop can qualify it, and the receiver still verifies its own listing.
+private fun JsonObject?.inactiveCheck(disallowed: Set<String>): ActivationCheck {
+    if (this == null) return ActivationCheck.READY
+    if ("remote_control" in disallowed || "playing" in disallowed || "interrupting_playback" in disallowed) {
+        return ActivationCheck.BLOCKED
+    }
+    fun malformed(key: String): Boolean {
+        val value = this[key] ?: return false
+        return value !is JsonPrimitive || value.isString || value.booleanOrNull == null
+    }
+    if (malformed("is_paused") || malformed("is_playing") || malformed("is_buffering") ||
+        ("track" in this && this["track"] != JsonNull && obj("track") == null)) return ActivationCheck.INVALID_STATE
+    if (flag("is_buffering") == true) return ActivationCheck.BUFFERING
+    val playing = flag("is_playing")
+    val paused = flag("is_paused") == true
+    if (playing == true && !paused) return ActivationCheck.PLAYING
+    if (obj("track") == null && playing != true) return ActivationCheck.READY
+    return if (paused || playing == false) ActivationCheck.QUIET_HISTORY else ActivationCheck.UNKNOWN_TRACK
+}
+
+private fun JsonObject.readDevices(
+    body: JsonObject, remoteBlocked: Boolean
+): Triple<List<ConnectDevice>, DeviceCheck, ActivationCheck?> {
     val requested = body.text("active_device_id").orEmpty()
-    var conflict = "active_device_id" in body && body.text("active_device_id") == null
+    val invalidId = "active_device_id" in body && body.text("active_device_id") == null
+    var conflict = false
+    var ambiguousRecord = false
     var seen = false
     var active: ConnectDevice? = null
     val others = linkedMapOf<String, ConnectDevice>()
     // Inspect the entire map for conflicting claims, even after the watch's display limit is reached.
     for ((key, entry) in this) {
         if (entry !is JsonObject) {
+            ambiguousRecord = true
             if (requested.isNotEmpty() && key == requested) conflict = true
             continue
         }
         val info = entry
         val id = if ("device_id" in info) info.text("device_id") else key
+        // A receiver must not obtain a grant through an alias or an incomplete record,
+        // including one the observer UI would normally omit.
+        if (key != id || "device_info" in info || (info["is_active"] as? JsonPrimitive)?.isString == true) {
+            ambiguousRecord = true
+        }
         val selected = requested.isNotEmpty() && requested == id
         if (key == requested && !selected && requested.isNotEmpty()) conflict = true
         if ("is_active" in info && info.flag("is_active") != selected) conflict = true
@@ -150,19 +190,26 @@ private fun JsonObject.readDevices(body: JsonObject, remoteBlocked: Boolean): Pa
         val device = info.device(id, selected, selected && remoteBlocked) ?: continue
         if (selected) active = device else others[id] = device
     }
-    if (conflict) active = null
+    if (invalidId || conflict) active = null
     val check = when {
-        conflict -> DeviceCheck.Unconfirmed
+        invalidId || conflict -> DeviceCheck.Unconfirmed
         requested.isEmpty() -> DeviceCheck.Inactive
         active == null -> DeviceCheck.Unconfirmed
         !active.controllable -> DeviceCheck.Restricted
         else -> DeviceCheck.Active(RemoteDevice(active.id, active.name))
     }
+    val ambiguity = when {
+        conflict || ambiguousRecord -> ActivationCheck.CONFLICT
+        invalidId -> ActivationCheck.INVALID_ID
+        requested.isNotEmpty() && !seen -> ActivationCheck.MISSING
+        requested.isNotEmpty() && active == null -> ActivationCheck.FILTERED
+        else -> null
+    }
     val devices = buildList {
         if (active != null) add(active)
         addAll(others.values.take(MAX_DEVICES - size))
     }
-    return devices to check
+    return Triple(devices, check, ambiguity)
 }
 
 private fun JsonObject.device(id: String, active: Boolean, blocked: Boolean): ConnectDevice? {

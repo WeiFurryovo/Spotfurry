@@ -104,6 +104,14 @@ class ConnectReceiverTest {
             closed = true
         }
     }
+    // The first response can contain a previous player's state even with no active ID.
+    private fun Link.listed(
+        player: String = "{}", time: Long = 0, active: String = "", controllable: Boolean = true,
+        extra: String = ""
+    ): ConnectCluster = parse("""{"server_timestamp_ms":"$time","active_device_id":"$active",
+        "devices":{"$device":{"device_id":"$device","capabilities":{"is_controllable":$controllable}}$extra},
+        "player_state":$player}""")
+    private val previousTrack = """"track":{"uri":"spotify:track:${"z".repeat(22)}"}"""
     private val refreshes = mutableListOf<Boolean>()
     private fun CoroutineScope.start(vararg links: Link, owner: LibraryBinding = account,
                                      backoff: List<Long> = emptyList(), hello: Long = 2000) =
@@ -148,7 +156,11 @@ class ConnectReceiverTest {
             parse("""{"devices":{},"active_device_id":"unknown"}"""),
             parse("""{"devices":{},"player_state":{"is_playing":true}}"""))) {
             val link = Link().apply { registered = { cluster } }
-            withTimeout(1000) { start(link).join() }
+            val job = start(link)
+            assertEquals(1, link.puts.size)
+            clock += 2001
+            changes.value++
+            withTimeout(1000) { job.join() }
             assertTrue(link.closed)
             assertEquals(1, link.puts.size)
             assertFalse(statuses.last() == ReceiverStatus.ONLINE)
@@ -157,6 +169,190 @@ class ConnectReceiverTest {
         val job = start(paused)
         assertEquals(ReceiverStatus.ONLINE, statuses.last())
         job.cancelAndJoin()
+    }
+
+    @Test fun quietHistoryNeedsThisWatchAndNeverSuppliesItsPlaybackEcho() = runBlocking {
+        for (flags in listOf(""""is_playing":false""", """"is_paused":true,"is_playing":true""")) {
+            val link = Link().apply {
+                registered = { listed("""{$previousTrack,$flags}""") }
+                response = { null }
+            }
+            val job = start(link)
+            assertEquals(2, link.puts.size)
+            assertEquals(state.song.id, link.echo().playback?.id)
+            assertNull(link.armed)
+            link.send(ReceiverAction.Pause)
+            link.push(link.echo())
+            settle()
+            assertEquals(listOf(false), link.replies)
+            assertEquals(state.session, link.armed)
+            assertEquals(ReceiverStatus.ONLINE, statuses.last())
+            job.cancelAndJoin()
+        }
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun quietHistoryCannotGrantControlToMissingRestrictedOrConflictingReceivers() = runBlocking {
+        val history = """{$previousTrack,"is_paused":true}"""
+        val missing = Link().apply {
+            registered = { parse("""{"devices":{"wrong":{"capabilities":{"is_controllable":true}}},
+                "player_state":$history}""") }
+        }
+        val restricted = Link().apply { registered = { listed(history, controllable = false) } }
+        val conflict = Link().apply { registered = { listed(history, extra = """, "p":{"is_active":true}""") } }
+        val blocked = Link().apply { registered = { listed("""{$previousTrack,"is_paused":true,
+            "restrictions":{"disallow_interrupting_playback_reasons":["disallowed"]}}""") } }
+        for ((link, expected) in listOf(missing to "R05-200", restricted to "R04-200",
+            conflict to "R15-200", blocked to "R23-200")) {
+            val job = start(link)
+            clock += 2000
+            changes.value++
+            withTimeout(1000) { job.join() }
+            assertEquals(expected, reports.last().code)
+            assertEquals(1, link.puts.size)
+            assertTrue(link.closed)
+        }
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun incompleteFirst200CanBeResolvedByANewerBufferedFullSnapshot() = runBlocking {
+        val link = Link().apply {
+            registered = {
+                push(listed(time = 101))
+                listed(time = 100, active = "missing")
+            }
+            response = { null }
+        }
+        val job = start(link)
+        assertEquals(2, link.puts.size)
+        assertNull(link.armed)
+        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
+        link.push(parse("""{"timestamp":102, "active_device_id":"${link.device}",
+            "devices":{"${link.device}":{"capabilities":{"is_controllable":true}}},
+            "player_state":${link.puts.last().getValue("device").jsonObject["player_state"]}}"""))
+        settle()
+        assertEquals(state.session, link.armed)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        job.cancelAndJoin()
+    }
+
+    @Test fun uncertainInitial200StaysDisarmedUntilStrictlyNewerCorroboration() = runBlocking {
+        val link = Link().apply {
+            registered = { listed("""{$previousTrack}""", time = 20) }
+            response = { null }
+        }
+        val job = start(link)
+        assertFalse(link.closed)
+        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
+        link.events.trySend(ConnectEvent.Ping)
+        link.send(ReceiverAction.Pause)
+        for (time in listOf(0L, 19L, 20L)) link.push(link.listed(time = time))
+        changes.value++
+        settle()
+        assertEquals(listOf(true), link.pulses)
+        assertEquals(listOf(false), link.replies)
+        assertEquals(1, link.puts.size)
+        link.push(parse("""{"timestamp":21,"devices":{}}""")) // Still no registration evidence.
+        settle()
+        assertEquals(1, link.puts.size)
+        link.push(link.listed(time = 22))
+        settle()
+        assertEquals(2, link.puts.size)
+        assertNull(link.armed)
+        assertTrue(actions.isEmpty())
+        job.cancelAndJoin()
+    }
+
+    @Test fun unresolvedAndReappearingOwnershipProblemsCannotInheritAPreviousGrant() = runBlocking {
+        val link = Link().apply {
+            registered = {
+                push(listed("""{$previousTrack,"is_buffering":true}""", time = 102))
+                push(listed(time = 102))
+                listed(time = 101)
+            }
+        }
+        val job = start(link)
+        assertEquals(1, link.puts.size)
+        clock += 1900
+        link.push(link.listed("""{$previousTrack,"is_buffering":true}""", time = 103))
+        settle()
+        clock += 100
+        changes.value++
+        withTimeout(1000) { job.join() }
+        assertEquals("R22-200+", reports.last().code)
+        assertEquals(1, link.puts.size)
+        assertTrue(link.closed)
+    }
+
+    @Test fun disappearanceOrRestrictionOfTheJustConfirmedListingCancelsThePendingGrant() = runBlocking {
+        for (restricted in listOf(false, true)) {
+            val link = Link().apply {
+                registered = {
+                    push(listed(time = 101))
+                    if (restricted) push(listed(time = 102, controllable = false))
+                    else push(parse("""{"timestamp":102,"devices":{}}"""))
+                    listed(time = 100, active = "missing")
+                }
+            }
+            val job = start(link)
+            assertEquals(1, link.puts.size)
+            clock += 2000
+            changes.value++
+            withTimeout(1000) { job.join() }
+            assertEquals(if (restricted) ReceiverIssue.PERMISSION else ReceiverIssue.NOT_LISTED, reports.last().issue)
+            assertTrue(link.closed)
+        }
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun anotherPlayingDeviceStillWinsWhileSettlingTheFirst200() = runBlocking {
+        val link = Link().apply {
+            registered = { listed("""{$previousTrack}""") }
+        }
+        val job = start(link)
+        link.push(link.listed(time = 100))
+        link.push(other())
+        withTimeout(1000) { job.join() }
+        assertEquals(1, link.puts.size)
+        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+        assertTrue(link.closed)
+    }
+
+    @Test fun aDifferentLocalSessionCannotInheritAnUnresolvedRegistration() = runBlocking {
+        val link = Link().apply { registered = { listed("""{$previousTrack}""", time = 100) } }
+        val job = start(link)
+        playing = state.copy(session = 12)
+        link.push(link.listed(time = 101))
+        changes.value++
+        withTimeout(1000) { job.join() }
+        assertEquals(1, link.puts.size)
+        assertEquals(ReceiverIssue.CHANGED, reports.last().issue)
+        assertTrue(link.closed)
+    }
+
+    @Test fun unresolvedFirst200DiagnosesOnlyTheBlockingSignal() = runBlocking {
+        val cases = listOf(
+            Link().apply { registered = { parse("""{"devices":{},"active_device_id":null}""") } } to "14",
+            Link().apply { registered = { listed(active = "missing") } } to "16",
+            Link().apply { registered = { listed(active = "p", extra = """, "p":{"is_offline":true}""") } } to "17",
+            Link().apply { registered = { listed("""{$previousTrack}""") } } to "18",
+            Link().apply { registered = { listed("""{$previousTrack,"is_playing":true}""") } } to "19",
+            Link().apply { registered = { listed(active = device) } } to "20",
+            Link().apply { registered = { listed("""{$previousTrack,"is_playing":null}""") } } to "21",
+            Link().apply { registered = { listed("""{$previousTrack,"is_paused":true,"is_buffering":true}""") } } to "22"
+        )
+        for ((link, reason) in cases) {
+            val job = start(link)
+            assertNull(link.armed)
+            clock += 2000
+            changes.value++
+            withTimeout(1000) { job.join() }
+            assertTrue(link.closed)
+            assertEquals(1, link.puts.size)
+            assertEquals("R$reason-200", reports.last().code)
+            assertFalse(reports.last().toString().contains(link.device))
+        }
+        assertFalse(ReceiverStatus.ONLINE in statuses)
     }
 
     @Test fun queuedOwnershipChangeDuringRegistrationWinsBeforeAnyActivePut() = runBlocking {

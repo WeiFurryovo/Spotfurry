@@ -137,6 +137,7 @@ internal class ConnectReceiver(
         private var pingAt = now() + timing.pingMs
         private var pongDue = Long.MAX_VALUE
         private var activationAllowed = false
+        private var needsListing = false
         private var confirmed = false
         private var sample = true
         private var correctPosition = false
@@ -146,6 +147,49 @@ internal class ConnectReceiver(
             link.acceptCommandsFor(session)
         }
 
+        // Do not tear down a new registration just because its first 200 includes an
+        // incomplete device list or an ownerless player. Only a newer whole snapshot can
+        // resolve that ambiguity; merely waiting, a pong or another local sample cannot.
+        private fun preflight(cluster: ConnectCluster, newer: Boolean): ReceiverReport? {
+            val issue = when (cluster.activation) {
+                ActivationCheck.INVALID_ID -> ReceiverIssue.INVALID_TARGET
+                ActivationCheck.CONFLICT -> return attempt.unconfirmed(ReceiverIssue.CONFLICT)
+                ActivationCheck.MISSING -> ReceiverIssue.MISSING_TARGET
+                ActivationCheck.FILTERED -> ReceiverIssue.FILTERED_TARGET
+                ActivationCheck.UNKNOWN_TRACK -> ReceiverIssue.UNKNOWN_TRACK
+                ActivationCheck.PLAYING -> ReceiverIssue.UNASSIGNED_PLAYING
+                ActivationCheck.BUFFERING -> ReceiverIssue.UNASSIGNED_BUFFERING
+                ActivationCheck.INVALID_STATE -> return attempt.unconfirmed(ReceiverIssue.INVALID_PLAYER)
+                ActivationCheck.BLOCKED -> return attempt.unconfirmed(ReceiverIssue.ACTIVATION_BLOCKED)
+                ActivationCheck.OCCUPIED -> {
+                    if (cluster.activeId != device.id) return ReceiverReport(ReceiverStatus.OTHER_ACTIVE)
+                    if (cluster.check == DeviceCheck.Restricted) return attempt.unconfirmed(ReceiverIssue.PERMISSION)
+                    ReceiverIssue.EARLY_ACTIVE
+                }
+                ActivationCheck.READY, ActivationCheck.QUIET_HISTORY -> null
+            }
+            if (issue != null) {
+                activationAllowed = false
+                needsListing = true
+                waitingFor = issue
+                return null
+            }
+            if (waitingFor != ReceiverIssue.NO_SNAPSHOT && !newer) return null
+            // Once needed, fresh evidence for this particular registration must remain
+            // present through the last buffered update before publishing.
+            if (cluster.activation == ActivationCheck.QUIET_HISTORY) needsListing = true
+            val watch = cluster.devices.singleOrNull { it.id == device.id }
+            if (watch != null && !watch.controllable) return attempt.unconfirmed(ReceiverIssue.PERMISSION)
+            if (needsListing && watch == null) {
+                activationAllowed = false
+                waitingFor = ReceiverIssue.NOT_LISTED
+                return null
+            }
+            activationAllowed = true
+            waitingFor = ReceiverIssue.NO_SNAPSHOT
+            return null
+        }
+
         private fun observe(cluster: ConnectCluster): ReceiverReport? {
             val local = last
             val other = cluster.activeId != null && cluster.activeId != device.id
@@ -153,22 +197,20 @@ internal class ConnectReceiver(
                 // A missing timestamp cannot prove that a conflicting update is stale,
                 // including a handoff queued while either PUT was in flight.
                 if (cluster.timestampMs == 0L) {
-                    val compatible = if (local == null) cluster.allowsActivation
+                    val compatible = if (local == null) cluster.activation == ActivationCheck.READY
                         else cluster.activeId == device.id && cluster.check is DeviceCheck.Active
                     if (!compatible) return if (other) ReceiverReport(ReceiverStatus.OTHER_ACTIVE)
                         else attempt.unconfirmed(ReceiverIssue.OWNERSHIP)
                 }
                 return null
             }
+            val newer = cluster.timestampMs > stamp
             stamp = cluster.timestampMs
-            if (local == null && cluster.allowsActivation) {
-                activationAllowed = true
-                return null
-            }
+            if (local == null) return preflight(cluster, newer)
             if (other) return ReceiverReport(ReceiverStatus.OTHER_ACTIVE)
             if (cluster.activeId != device.id || cluster.check !is DeviceCheck.Active) {
                 // The active PUT may have been accepted before its first full cluster arrives.
-                if (local != null && !confirmed && cluster.check == DeviceCheck.Inactive) {
+                if (!confirmed && cluster.check == DeviceCheck.Inactive) {
                     waitingFor = if (cluster.devices.any { it.id == device.id }) ReceiverIssue.INACTIVE
                         else ReceiverIssue.NOT_LISTED
                     return null
@@ -176,7 +218,6 @@ internal class ConnectReceiver(
                 return attempt.unconfirmed(if (cluster.check == DeviceCheck.Restricted) ReceiverIssue.PERMISSION
                     else ReceiverIssue.OWNERSHIP)
             }
-            if (local == null) return attempt.unconfirmed(ReceiverIssue.OWNERSHIP)
             val matchesInstance = cluster.playbackId?.let { it == device.playbackId } ?: !requiresInstance
             val mismatch = when {
                 !matchesInstance -> ReceiverIssue.INSTANCE
@@ -235,6 +276,7 @@ internal class ConnectReceiver(
 
         @OptIn(ExperimentalCoroutinesApi::class)
         suspend fun sync(dirty: Channel<Unit>): ReceiverReport {
+            val registering = playback.snapshot()?.takeIf { it.phase == WatchPhase.PLAYING }?.session ?: return idle
             val initial = put(ReceiverStage.REGISTER, device.register(wall()), valid)
             if (!valid()) return idle
             // An ACK is not an idle account. Wait on the same Dealer connection for one real
@@ -262,14 +304,16 @@ internal class ConnectReceiver(
                     sample = true
                 }
                 if (dirty.tryReceive().isSuccess) sample = true
-                if (!activationAllowed) {
-                    if (playback.snapshot()?.phase != WatchPhase.PLAYING) return idle
-                } else if (!confirmed && last != null) {
+                if (last == null) {
+                    val state = playback.snapshot()?.takeIf { it.phase == WatchPhase.PLAYING } ?: return idle
+                    if (state.session != registering) return attempt.unconfirmed(ReceiverIssue.CHANGED)
+                }
+                if (!confirmed && last != null) {
                     // Don't reassert the active PUT or restart its deadline while awaiting the
                     // first echo. A different local session may not inherit this attempt.
                     val state = playback.snapshot() ?: return idle
                     if (state.session != last?.session) return attempt.unconfirmed(ReceiverIssue.CHANGED)
-                } else if (sample) {
+                } else if (activationAllowed && sample) {
                     sample = false
                     publish()?.let { return it }
                     correctPosition = false
