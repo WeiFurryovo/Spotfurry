@@ -114,7 +114,7 @@ internal fun NowPlayingRoute(
     }
     PlayerSurface(
         title = track.title,
-        subtitle = if (remote && state.controlAllowed) track.artist else "$source · ${track.artist}",
+        subtitle = "$source · ${track.artist}",
         trackControls = true,
         playing = state.isPlaying,
         durationMs = track.durationSeconds * 1_000L,

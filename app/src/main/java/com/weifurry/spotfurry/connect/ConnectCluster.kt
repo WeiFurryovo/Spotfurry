@@ -33,6 +33,8 @@ internal class ConnectCluster private constructor(
     val devices: List<ConnectDevice>,
     val check: DeviceCheck,
     val allowsPlay: Boolean,
+    // Not playing can also mean buffering, stopped or missing state. Only a real pause is resumable.
+    val explicitlyPaused: Boolean,
     val upcoming: List<SpotifyLibrarySong>,
     private val reported: SpotifyPlaybackSnapshot?,
     private val durationMs: Long,
@@ -91,7 +93,8 @@ internal class ConnectCluster private constructor(
             }
             val allowsPlay = check is DeviceCheck.Active && "playing" !in disallowed &&
                 "interrupting_playback" !in disallowed
-            return ConnectCluster(timestamp, devices, check, allowsPlay, upcoming, snapshot, duration, delta, speed)
+            val paused = player?.flag("is_paused") == true && !player.denies("is_buffering")
+            return ConnectCluster(timestamp, devices, check, allowsPlay, paused, upcoming, snapshot, duration, delta, speed)
         }
     }
 }
