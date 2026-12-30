@@ -46,8 +46,10 @@ import com.google.android.horologist.compose.layout.ScalingLazyColumn
 import com.google.android.horologist.compose.layout.rememberResponsiveColumnState
 import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
+import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.composables.MarqueeText
+import com.weifurry.spotfurry.connect.ConnectDevice
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.delay
 
@@ -62,6 +64,27 @@ internal fun VolumeUiState?.canStep(direction: Int): Boolean = this != null && w
 
 internal val VolumeUiState.fraction: Float get() = (current - min).toFloat() / (max - min)
 
+internal val ConnectDevice.connectDisplayName: String
+    get() = name.trim().takeUnless { it.isEmpty() || it.equals(id, ignoreCase = true) } ?: "未命名设备"
+
+/** The roster is informational, not a set of playback destinations. */
+@Composable
+private fun ConnectDeviceRow(device: ConnectDevice) {
+    val activity = if (device.active) "当前活跃" else "其他在线"
+    val status = if (device.controllable) activity else "$activity · 只读"
+    Column(
+        Modifier.fillMaxWidth(.78f).padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        MarqueeText(
+            device.connectDisplayName, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            color = if (device.active) SpotfurryColors.Emerald else SpotfurryColors.TextPrimary,
+            style = MaterialTheme.typography.titleSmall, edgeGradientWidth = 8.dp
+        )
+        Text(status, color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
 /** Shared presentation only: the owner supplies either a remote callback or a local stream control. */
 @Composable
 internal fun DeviceVolumePage(
@@ -71,7 +94,10 @@ internal fun DeviceVolumePage(
     level: VolumeUiState?,
     interactive: Boolean,
     onStep: (Int) -> Unit,
-    onConnect: (() -> Unit)? = null
+    onConnect: (() -> Unit)? = null,
+    sourceAction: PlayerAction? = null,
+    connectDevices: List<ConnectDevice>? = null,
+    connectStatus: String? = null
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateAsState()
@@ -95,7 +121,8 @@ internal fun DeviceVolumePage(
     val height = LocalConfiguration.current.screenHeightDp.dp
     val column = rememberResponsiveColumnState(
         contentPadding = {
-            PaddingValues(top = height * (if (onConnect == null) .18f else .08f), bottom = height * .17f)
+            PaddingValues(top = height * (if (onConnect == null && connectDevices == null) .18f else .08f),
+                bottom = height * .17f)
         },
         verticalArrangement = Arrangement.spacedBy(5.dp)
     )
@@ -144,6 +171,26 @@ internal fun DeviceVolumePage(
                         contentDescription = "$source 提高音量", enabled = enabled && level.canStep(1)
                     )
                 }
+            }
+            if (!connectStatus.isNullOrBlank()) item(key = "connect-status") {
+                Text(connectStatus, Modifier.fillMaxWidth(.78f), textAlign = TextAlign.Center,
+                    color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
+            if (sourceAction != null) item(key = "playback-source") {
+                Chip(label = sourceAction.label, icon = sourceAction.icon.asPaintable(),
+                    modifier = Modifier.fillMaxWidth(.8f), enabled = enabled && sourceAction.enabled,
+                    onClick = { if (acceptsInput() && sourceAction.enabled) sourceAction.click() },
+                    colors = ChipDefaults.chipColors(backgroundColor = SpotfurryColors.SurfaceElevated,
+                        contentColor = SpotfurryColors.TextPrimary))
+            }
+            if (!connectDevices.isNullOrEmpty()) {
+                item(key = "connect-devices") {
+                    ResponsiveListHeader(contentPadding = PaddingValues(vertical = 4.dp)) {
+                        Text("Spotify Connect · ${connectDevices.size} 台", textAlign = TextAlign.Center,
+                            color = SpotfurryColors.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                items(count = connectDevices.size) { index -> ConnectDeviceRow(connectDevices[index]) }
             }
             if (onConnect != null) item {
                 Chip(

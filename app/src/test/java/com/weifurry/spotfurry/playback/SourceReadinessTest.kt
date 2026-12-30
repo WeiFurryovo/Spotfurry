@@ -99,7 +99,7 @@ class SourceReadinessTest {
     }
 
     @Test fun readOnlyDisablesTransportAtBothUiAndQueue() = runBlocking {
-        val state = SpotfurryState.initial(true)
+        val state = SpotfurryState.initial()
         state.syncSpotifyPlayback(Track("one", "Test", "", 9), .1f, true, false, RepeatMode.Off,
             null, "Device", controlAllowed = false, target = device)
         assertTrue(state.isPlaying)
@@ -113,12 +113,12 @@ class SourceReadinessTest {
     }
 
     @Test fun noRemoteIdentitySurvivesSourceOrAccountChange() {
-        val state = SpotfurryState.initial(true)
+        val state = SpotfurryState.initial()
         fun sync() = state.syncSpotifyPlayback(Track("id", "Title", "Artist", 10), .2f, true,
             false, RepeatMode.Off, 10, device.name, target = device)
         sync()
         assertSame(device, state.remoteTarget)
-        assertEquals("remote", state.saveSelection())
+        assertEquals("empty", state.saveSelection())
         state.disconnectSpotify("exit")
         assertNull(state.remoteTarget)
         sync()

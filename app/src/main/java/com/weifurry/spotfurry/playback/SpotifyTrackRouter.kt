@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.playback
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import kotlinx.coroutines.CancellationException
@@ -8,7 +10,8 @@ import kotlinx.coroutines.ensureActive
 
 /** A Spotify catalog selection is not a media URL. Bind each tap to the account that saw it. */
 internal class SpotifySelection(
-    val song: SpotifyLibrarySong, val account: Long, val queue: WatchQueueSeed? = null
+    val song: SpotifyLibrarySong, val account: Long, val queue: WatchQueueSeed? = null,
+    val binding: LibraryBinding = LibraryBinding(LibraryOrigin.WEB, account)
 )
 
 /** Only an approved on-device SDK may implement this port. Both operations are main-thread,
@@ -35,7 +38,8 @@ internal class SpotifyTrackRouter(
     private val generation: () -> Long,
     private val access: () -> Access,
     private val watch: PlaybackCoordinator,
-    private val player: AuthorizedSpotifyPlayer? = null
+    private val player: AuthorizedSpotifyPlayer? = null,
+    private val localGeneration: () -> Long? = { null }
 ) {
     fun watchAccess(selection: SpotifySelection): SpotifyWatchAccess = when {
         selection.account != generation() -> SpotifyWatchAccess.SIGNED_OUT
@@ -90,8 +94,12 @@ internal class SpotifyTrackRouter(
     ): Result<Unit> {
         val epoch = watch.remoteEpoch ?: return changed()
         val uri = selection.song.remoteUri ?: return changed()
+        val owner = selection.binding
         fun valid() = !startingOnWatch && current() && epoch == watch.remoteEpoch &&
-            selection.account == generation() && access() == Access.GRANTED
+            selection.account == generation() && when (owner.origin) {
+                LibraryOrigin.WEB -> owner.generation == selection.account && access() == Access.GRANTED
+                LibraryOrigin.LOCAL -> owner.generation == localGeneration()
+            }
         currentCoroutineContext().ensureActive()
         if (!valid()) return changed()
         val fresh = checkDevice().getOrElse { return Result.failure(it) }

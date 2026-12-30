@@ -1,0 +1,214 @@
+package com.weifurry.spotfurry.connect
+
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
+import com.weifurry.spotfurry.data.spotify.PlaybackCooldown
+import com.weifurry.spotfurry.data.spotify.SpotifyApiException
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
+import com.weifurry.spotfurry.playplay.PlayPlayConstants
+import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.libraryRevision
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.BufferedSink
+
+/** Only the active local session can open a Dealer connection. Neither Web OAuth nor the
+ * pairing service is a fallback. No interceptors, redirects, disk cache, or wire diagnostics. */
+internal class DesktopConnectTransport(private val desktop: PlayPlayDesktopClient) : ConnectTransport {
+    override suspend fun open(owner: LibraryBinding, refresh: Boolean, current: () -> Boolean): ConnectLink {
+        fun sameAccount() = owner.origin == LibraryOrigin.LOCAL &&
+            PlayPlayStateBus.flow.value.libraryRevision == owner.generation
+        fun checkCurrent() {
+            if (!current() || !sameAccount()) throw SpotifySessionException("CHANGED")
+            cooldown.checkAllowed()
+        }
+        checkCurrent()
+        val auth = withContext(Dispatchers.IO) {
+            if (!desktop.canUseForLibrary()) throw SpotifySessionException("LOCAL_UNAVAILABLE")
+            try {
+                if (!sameAccount()) throw SpotifySessionException("CHANGED")
+                val access = desktop.ensureAccessToken(refresh)
+                currentCoroutineContext().ensureActive()
+                if (!sameAccount()) throw SpotifySessionException("CHANGED")
+                val client = desktop.ensureClientToken(refresh)
+                if (access.isBlank() || client.isBlank()) throw SpotifySessionException("LOCAL_UNAVAILABLE")
+                http // Initialize the TLS client off the UI thread on the first explicit connection.
+                SessionHeaders(access, client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SpotifySessionException) {
+                throw e
+            } catch (_: Exception) {
+                // Never propagate transport exceptions containing a request URL or token details.
+                throw if (refresh) SpotifySessionException("LOCAL_UNAVAILABLE") else IOException()
+            }
+        }
+        checkCurrent()
+        return DealerSocket(auth, ::sameAccount)
+    }
+}
+
+private val cooldown = PlaybackCooldown()
+private val http by lazy {
+    OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
+}
+
+private class SessionHeaders(val access: String, val client: String)
+
+// Also block automatic follow-ups for a 503 with Retry-After: 0. A skip must never run twice.
+internal class OneShotJson(text: String) : RequestBody() {
+    private val bytes = text.encodeToByteArray()
+    override fun isOneShot() = true
+    override fun contentType() = "application/json".toMediaType()
+    override fun contentLength() = bytes.size.toLong()
+    override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+}
+
+private fun Response.rejected(): SpotifyApiException {
+    if (code == 429) cooldown.onRateLimited(header("Retry-After"))
+    return SpotifyApiException(code)
+}
+
+internal fun readRegistration(response: Response): ConnectCluster {
+    val source = response.body?.source() ?: throw IOException()
+    if (source.request(1_048_577L)) throw SpotifySessionException("DATA")
+    return try {
+        val text = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
+        ConnectCluster.parse(requireNotNull(DealerFrame.parseObject(text)))
+    } catch (_: IllegalArgumentException) {
+        throw SpotifySessionException("DATA")
+    }
+}
+
+private class DealerSocket(private val auth: SessionHeaders, private val sameAccount: () -> Boolean) : ConnectLink {
+    override val events = Channel<ConnectEvent>(8)
+    private val alive = AtomicBoolean(true)
+    private val pending = AtomicReference<Call?>(null)
+
+    private fun fail(error: Exception = IOException()) {
+        if (alive.getAndSet(false)) events.close(error)
+    }
+
+    private val listener = object : WebSocketListener() {
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            fail(response?.takeUnless { it.code == 101 }?.rejected() ?: IOException())
+        }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = fail()
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = fail()
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (!alive.get()) return
+            val event = when (val frame = DealerFrame.decode(text)) {
+                null -> return // Other account notifications are not player state.
+                DealerFrame.Ping -> ConnectEvent.Ping
+                DealerFrame.Pong -> ConnectEvent.Pong
+                is DealerFrame.Hello -> ConnectEvent.Hello(frame.connectionId)
+                is DealerFrame.Cluster -> try {
+                    ConnectEvent.Update(ConnectCluster.parse(frame.payload))
+                } catch (_: IllegalArgumentException) {
+                    return fail(SpotifySessionException("DATA"))
+                }
+            }
+            // Never drop a target change while keeping controls enabled on a stale device.
+            if (events.trySend(event).isFailure) fail()
+        }
+    }
+
+    // OkHttp represents a secure WebSocket upgrade as an HTTPS URL. Only the fixed Dealer
+    // origin receives this short-lived session parameter. Never stringify the request.
+    private val socket = http.newWebSocket(Request.Builder()
+        .url("https://dealer.spotify.com/".toHttpUrl().newBuilder().addQueryParameter("access_token", auth.access).build())
+        .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT).build(), listener)
+
+    override fun pulse(reply: Boolean) = alive.get() && sameAccount() &&
+        socket.send(if (reply) """{"type":"pong"}""" else """{"type":"ping"}""")
+
+    private fun call(id: String, request: ConnectRequest): Call {
+        cooldown.checkAllowed()
+        val url = "https://spclient.wg.spotify.com/".toHttpUrl().newBuilder().encodedPath(request.path).build()
+        return http.newCall(Request.Builder().url(url)
+            .header("Authorization", "Bearer ${auth.access}").header("client-token", auth.client)
+            .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
+            .header("app-platform", PlayPlayConstants.DESKTOP_PLATFORM)
+            .header("spotify-app-version", PlayPlayConstants.DESKTOP_VERSION)
+            .header("X-Spotify-Connection-Id", id).header("Accept", "application/json")
+            .method(request.method, request.body?.let(::OneShotJson)).build())
+    }
+
+    override suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster? {
+        val register = request.method == "PUT" && request.path.startsWith("/connect-state/v1/devices/")
+        val call = call(id, request)
+        if (!pending.compareAndSet(null, call)) throw SpotifySessionException("CHANGED")
+        try {
+            return suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                if (!alive.get() || !sameAccount() || !current()) {
+                    continuation.resumeWithException(SpotifySessionException("CHANGED"))
+                    return@suspendCancellableCoroutine
+                }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(IOException())
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = try {
+                            response.use {
+                                if (!it.isSuccessful) throw it.rejected()
+                                Result.success(if (register) readRegistration(it) else null)
+                            }
+                        } catch (e: SpotifyApiException) {
+                            if (!register && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
+                            Result.failure(e)
+                        } catch (e: SpotifySessionException) {
+                            Result.failure(e)
+                        } catch (_: Exception) {
+                            Result.failure(IOException())
+                        }
+                        continuation.resumeWith(result)
+                    }
+                })
+            }
+        } finally {
+            pending.compareAndSet(call, null)
+        }
+    }
+
+    override fun close(id: String?, observer: String) {
+        alive.set(false)
+        events.cancel()
+        pending.getAndSet(null)?.cancel()
+        // Never fetch new credentials for cleanup. Each registration has a unique ID, so
+        // delayed cleanup cannot remove a replacement session. No heartbeat survives this call.
+        if (id != null && sameAccount()) {
+            runCatching {
+                call(id, ConnectRequests.unregister(observer)).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = Unit
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { if (it.code == 429) it.rejected() }
+                    }
+                })
+            }
+        }
+        socket.cancel()
+    }
+}

@@ -28,6 +28,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import com.google.android.horologist.audio.ui.VolumeUiState
+import com.weifurry.spotfurry.connect.ConnectDevice
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
 import kotlinx.coroutines.delay
 
@@ -59,23 +60,33 @@ internal fun VolumePanel(
     percent: Int?,
     onDismiss: () -> Unit,
     remote: Boolean,
+    sourceAction: PlayerAction? = null,
+    connectDevices: List<ConnectDevice>? = null,
+    connectStatus: String? = null,
     onStep: (Int) -> Unit
 ) {
     Dialog(visible, onDismiss) {
         DeviceVolumePage(
             name = title.trim().ifEmpty { "播放设备" },
-            source = if (remote) "Spotify Connect" else "演示",
+            source = when {
+                !remote -> "演示"
+                connectDevices != null -> "本机账号遥控 · Desktop"
+                else -> "Web 账号遥控"
+            },
             icon = Icons.Filled.Devices,
             level = percent?.let { volumeLevel(it, max = 100) },
             interactive = visible && rememberInteractive(),
-            onStep = onStep
+            onStep = onStep, sourceAction = sourceAction,
+            connectDevices = connectDevices.takeIf { remote }, connectStatus = connectStatus.takeIf { remote }
         )
     }
 }
 
 /** Only the explicitly opened local control can change STREAM_MUSIC. */
 @Composable
-internal fun LocalVolumePanel(visible: Boolean, interactive: Boolean, onDismiss: () -> Unit) {
+internal fun LocalVolumePanel(
+    visible: Boolean, interactive: Boolean, sourceAction: PlayerAction? = null, onDismiss: () -> Unit
+) {
     Dialog(visible, onDismiss) {
         val context = LocalContext.current.applicationContext
         val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
@@ -115,6 +126,7 @@ internal fun LocalVolumePanel(visible: Boolean, interactive: Boolean, onDismiss:
             level = level,
             interactive = active,
             onConnect = { context.openBluetoothSettings() },
+            sourceAction = sourceAction,
             onStep = { direction ->
                 if (active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                     manager != null && !restricted && level.canStep(direction)

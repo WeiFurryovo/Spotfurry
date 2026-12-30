@@ -125,7 +125,7 @@ internal fun SpotifyAccountRoute(
                     WebLibraryControls(check, account.grantedScopes())
                     val access = account.playbackAccess()
                     Caption(access.label, color = if (access == Access.GRANTED) SpotfurryColors.TextSecondary else SpotfurryColors.Amber)
-                    AccountButton(if (access == Access.GRANTED) "进入遥控" else "查看播放状态", tone = AccountButtonTone.PRIMARY) {
+                    AccountButton(if (access == Access.GRANTED) "Web 账号遥控" else "查看 Web 播放状态", tone = AccountButtonTone.PRIMARY) {
                         check.cancel()
                         signedIn = account.hasSession()
                         if (signedIn) onUseRemote()
@@ -135,13 +135,19 @@ internal fun SpotifyAccountRoute(
                     Caption(SpotifySessionException("EXPIRED").spotifyAlbumHint(), color = SpotfurryColors.Amber)
                 }
                 AccountButton("重新授权") { check.cancel(); reauthorize = true }
-                AccountButton("清除手表登录", tone = AccountButtonTone.DANGER) { check.cancel(); onDisconnect() }
+                AccountButton("退出 Web 账号", tone = AccountButtonTone.DANGER) { check.cancel(); onDisconnect() }
+                Caption("本机播放账号需在本机播放设置中单独退出")
                 AccountButton("返回") { check.cancel(); onBack() }
             }
         } else {
-            SpotifyPairingRoute(config, account, onUseRemote, {
+            SpotifyPairingRoute(config, account, onAuthorized = {
+                // Pairing also serves the Web library. Only the explicit button above opens Connect.
+                reauthorize = false
+                signedIn = account.hasSession()
+                if (!signedIn) onBack()
+            }, onBack = {
                 if (reauthorize && signedIn) reauthorize = false else onBack()
-            }, screen.value.toInt())
+            }, diameter = screen.value.toInt())
         }
     }
 }

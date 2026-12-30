@@ -205,13 +205,16 @@ internal class PlayPlayDesktopClient(
     }
 
     internal suspend fun ensureAccessToken(forceRefresh: Boolean = false): String = tokenMutex.withLock {
-        val current = store.loadCredentials()
+        val snapshot = store.loadSnapshot()
             ?: throw PlayPlayException("尚未完成 Desktop PlayPlay 授权")
+        val current = snapshot.credentials
         if (!forceRefresh && current.hasValidAccessToken(nowMs())) {
             return@withLock current.accessToken
         }
         val refreshed = refreshTokenWithDpop(current)
-        store.saveCredentials(refreshed)
+        if (!store.rotateCredentials(snapshot, refreshed)) {
+            throw PlayPlayException("Desktop PlayPlay 授权状态已变更，已丢弃本次续期结果")
+        }
         refreshed.accessToken
     }
 

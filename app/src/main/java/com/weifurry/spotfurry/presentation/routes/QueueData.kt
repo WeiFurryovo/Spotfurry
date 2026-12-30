@@ -14,6 +14,7 @@ import com.weifurry.spotfurry.data.spotify.READ_PLAYBACK
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyPlaybackClient
 import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.data.spotify.spotifyHint
 import com.weifurry.spotfurry.playback.watchPlayback
 import com.weifurry.spotfurry.presentation.player.SpotfurryState
@@ -42,13 +43,17 @@ internal fun rememberUpcoming(
     LaunchedEffect(lifecycle, account, generation, track, device, shuffle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val ticket = watchPlayback.remoteEpoch ?: return@repeatOnLifecycle
-            if (account != session.accountGeneration()) return@repeatOnLifecycle
-            val response = session.authorized(READ_PLAYBACK, api::upcoming)
-            currentCoroutineContext().ensureActive()
-            if (ticket == watchPlayback.remoteEpoch && account == session.accountGeneration() &&
+            fun current() = ticket == watchPlayback.remoteEpoch && account == session.accountGeneration() &&
+                player.remoteSelected(account, ticket) && player.remoteSnapshotFor(account) &&
                 generation == player.spotifyGeneration && track == player.currentTrack.id &&
                 device == player.remoteTarget?.id && shuffle == player.shuffleEnabled
-            ) {
+            if (!current()) return@repeatOnLifecycle
+            val response = session.authorized(READ_PLAYBACK) { token ->
+                if (current()) api.upcoming(token)
+                else Result.failure(SpotifySessionException("CHANGED"))
+            }
+            currentCoroutineContext().ensureActive()
+            if (current()) {
                 result = response.fold({ QueueData(rows = it) }, { QueueData(message = it.spotifyHint()) })
             }
         }

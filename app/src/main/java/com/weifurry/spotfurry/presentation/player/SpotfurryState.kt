@@ -1,5 +1,7 @@
 package com.weifurry.spotfurry.presentation.player
 
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.playback.RemoteDevice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,10 +87,17 @@ internal class SpotfurryState internal constructor(
     private var origin by mutableStateOf(Origin.Preview)
     var remoteTarget by mutableStateOf<RemoteDevice?>(null)
         private set
-    private var snapshotAccount by mutableStateOf<Long?>(null)
+    var remoteBinding by mutableStateOf<LibraryBinding?>(null)
+        private set
 
-    /** Never bind a previous account's track to a fresh set of write permissions. */
-    fun remoteSnapshotFor(account: Long) = origin == Origin.SpotifyRemote && snapshotAccount == account
+    /** Long-only calls are Web-only, even when the two account counters happen to match. */
+    fun remoteSnapshotFor(account: Long) = remoteSnapshotFor(LibraryBinding(LibraryOrigin.WEB, account))
+    fun remoteSnapshotFor(owner: LibraryBinding) = origin == Origin.SpotifyRemote && remoteBinding == owner
+    // Cancel in-progress gestures on a Desktop reconnect or device change. Web polling
+    // recreates the target object on every read, so use its stable device ID there.
+    val remoteControlKey: Any?
+        get() = if (remoteBinding?.origin == LibraryOrigin.LOCAL) remoteTarget else remoteTarget?.id
+
     var controlAllowed by mutableStateOf(true)
         private set
     var disallowed by mutableStateOf(emptySet<String>())
@@ -102,9 +111,29 @@ internal class SpotfurryState internal constructor(
 
     private var latestRead = 0L
 
-    fun openSpotifyRemote() {
+    // An OAuth login is not a request to monitor another device. Bind even the first
+    // pending read and notices to the choice made before any network work began.
+    private var remoteEpoch: Long? = null
+
+    fun openSpotifyRemote(account: Long, epoch: Long) = openSpotifyRemote(LibraryBinding(LibraryOrigin.WEB, account), epoch)
+
+    fun openSpotifyRemote(owner: LibraryBinding, epoch: Long) {
         spotifyGeneration++
-        showSpotifyPlaybackNotice("正在同步 Spotify", "正在读取播放设备")
+        remoteBinding = owner
+        remoteEpoch = epoch
+        showSpotifyPlaybackNotice("正在同步遥控", "正在读取播放设备")
+    }
+
+    fun remoteSelected(account: Long, epoch: Long?) = remoteSelected(LibraryBinding(LibraryOrigin.WEB, account), epoch)
+
+    fun remoteSelected(owner: LibraryBinding, epoch: Long?): Boolean =
+        isSpotifyPlayback && epoch != null && remoteEpoch == epoch && remoteBinding == owner
+
+    fun reconcileRemote(account: Long, epoch: Long?, local: Long? = null) {
+        val owner = remoteBinding
+        if (!isSpotifyPlayback) return
+        if (owner == null || !remoteSelected(owner, epoch) ||
+            owner.generation != (if (owner.origin == LibraryOrigin.LOCAL) local else account)) returnToIdle()
     }
 
     fun disconnectSpotify(title: String) {
@@ -198,12 +227,17 @@ internal class SpotfurryState internal constructor(
         rebuildShuffleOrderIfNeeded()
     }
 
-    fun leaveDemo(authenticated: Boolean) {
-        if (isSpotifyPlayback) return
-        if (authenticated) {
-            openSpotifyRemote()
-            return
-        }
+    /** Leaving a view is not a play, pause, transfer, or logout request. */
+    fun returnToIdle() {
+        spotifyGeneration++
+        origin = Origin.Preview
+        remoteBinding = null
+        remoteEpoch = null
+        remoteTarget = null
+        remoteDeviceName = null
+        controlAllowed = false
+        disallowed = emptySet()
+        remoteProgress = 0f
         queue = emptyList()
         currentTrackId = EmptyTrack.id
         isPlaying = false
@@ -226,6 +260,8 @@ internal class SpotfurryState internal constructor(
             volumePercent = 72
         }
         origin = Origin.Preview
+        remoteBinding = null
+        remoteEpoch = null
         controlAllowed = true
         disallowed = emptySet()
         remoteDeviceName = null
@@ -250,9 +286,10 @@ internal class SpotfurryState internal constructor(
         disallowed: Set<String> = emptySet(),
         controlAllowed: Boolean = true,
         target: RemoteDevice? = null,
-        account: Long? = null
+        account: Long? = null,
+        owner: LibraryBinding? = account?.let { LibraryBinding(LibraryOrigin.WEB, it) }
     ) {
-        snapshotAccount = account
+        remoteBinding = owner
         queue = listOf(track)
         currentTrackId = track.id
         hasProgress = progress != null && progress.isFinite()
@@ -293,6 +330,8 @@ internal class SpotfurryState internal constructor(
         remoteProgress = 0f
         isPlaying = false
         origin = Origin.SpotifyNotice
+        shuffleEnabled = false
+        repeatMode = RepeatMode.Off
         controlAllowed = false
         hasProgress = false
         disallowed = emptySet()
@@ -517,9 +556,8 @@ internal class SpotfurryState internal constructor(
     }
 
     fun saveSelection(): String {
-        if (!isSpotifyPlayback && queue.isEmpty()) return "empty"
-        if (origin == Origin.SpotifySuspended) return "suspended"
-        if (isSpotifyPlayback) return "remote"
+        // The Web account and watch epoch cannot be proven after recreation.
+        if (isSpotifyPlayback || queue.isEmpty()) return "empty"
         val playlist = playlists.firstOrNull { it.tracks == queue } ?: return "preview"
         val demoIds = playlists.flatMap { it.tracks }.map { it.id }.toSet()
         return Json.encodeToString(
@@ -532,23 +570,14 @@ internal class SpotfurryState internal constructor(
     }
 
     companion object {
-        fun restoreSelection(saved: String, authenticated: Boolean): SpotfurryState {
-            if (saved == "empty") return initial(authenticated)
-            val state = preview()
-            if (saved == "suspended") {
-                state.openSpotifyRemote()
-                state.suspendSpotify("遥控已暂停", "请从音乐库重新进入")
-                return state
-            }
-            if (saved == "remote") {
-                state.openSpotifyRemote()
-                if (!authenticated) state.disconnectSpotify("Spotify 登录已过期")
-                return state
-            }
+        fun restoreSelection(saved: String): SpotfurryState {
+            // Older builds also wrote "remote" for sessions opened implicitly at login.
+            if (saved == "empty" || saved == "remote" || saved == "suspended") return initial()
             val bookmark = runCatching { Json.decodeFromString<PreviewBookmark>(saved) }.getOrNull()
-                ?: return initial(false)
-            val playlist = state.playlists.firstOrNull { it.id == bookmark.playlist } ?: return initial(false)
-            val selected = playlist.tracks.firstOrNull { it.id == bookmark.track } ?: return initial(false)
+                ?: return initial()
+            val state = initial()
+            val playlist = state.playlists.firstOrNull { it.id == bookmark.playlist } ?: return state
+            val selected = playlist.tracks.firstOrNull { it.id == bookmark.track } ?: return state
             state.loadPlaylist(playlist)
             state.currentTrackId = selected.id
             state.elapsedSeconds = bookmark.elapsed.coerceIn(0, selected.durationSeconds)
@@ -565,10 +594,10 @@ internal class SpotfurryState internal constructor(
             return state
         }
 
-        fun initial(authenticated: Boolean): SpotfurryState =
+        fun initial(): SpotfurryState =
             SpotfurryState(previewPlaylists(), emptyList(), EmptyTrack.id).apply {
                 volumePercent = null
-                if (authenticated) openSpotifyRemote()
+                controlAllowed = false
             }
 
         fun preview(): SpotfurryState {

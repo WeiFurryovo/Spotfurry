@@ -526,6 +526,38 @@ internal class PlayPlayLibraryClient(
         return parseLikedSongsResponse(query, resp)
     }
 
+    /** Read one bounded metadata batch under the same local login that supplied the queue. */
+    suspend fun queueMetadata(
+        revision: Long,
+        ids: List<String>
+    ): Result<Map<String, SpotifyLibrarySong>> {
+        if (ids.size !in 1..QUEUE_BATCH_SIZE || ids.any { !CATALOG_ID.matches(it) }) {
+            return Result.failure(SpotifySessionException("DATA"))
+        }
+        val uris = ids.distinct().map { "spotify:track:$it" }
+        return withDesktopAuth(LibraryBinding(LibraryOrigin.LOCAL, revision)) { accessToken, clientToken ->
+            decorateContextTracks(uris, accessToken, clientToken)
+        }
+    }
+
+    private suspend fun decorateContextTracks(
+        uris: List<String>,
+        accessToken: String,
+        clientToken: String
+    ): Map<String, SpotifyLibrarySong> {
+        if (uris.isEmpty()) return emptyMap()
+        val resp = pathfinderQuery(
+            operationName = "decorateContextTracks",
+            sha256Hash = PlayPlayConstants.HASH_DECORATE_CONTEXT_TRACKS,
+            variables = buildJsonObject {
+                put("uris", buildJsonArray { uris.forEach { add(JsonPrimitive(it)) } })
+            },
+            accessToken = accessToken,
+            clientToken = clientToken
+        )
+        return parseDecoratedTracks(resp)
+    }
+
     private suspend fun fetchPlaylistTracksPage(
         query: SpotifyLibraryQuery,
         playlistId: String,
@@ -539,20 +571,7 @@ internal class PlayPlayLibraryClient(
         val uris = parsed.trackUris.filterNotNull()
         currentCoroutineContext().ensureActive()
         if (query.binding?.generation != generation) throw SpotifySessionException("CHANGED")
-        val decoratedById = if (uris.isNotEmpty()) {
-            val resp = pathfinderQuery(
-                operationName = "decorateContextTracks",
-                sha256Hash = PlayPlayConstants.HASH_DECORATE_CONTEXT_TRACKS,
-                variables = buildJsonObject {
-                    put("uris", buildJsonArray { uris.forEach { add(JsonPrimitive(it)) } })
-                },
-                accessToken = accessToken,
-                clientToken = clientToken
-            )
-            parseDecoratedTracks(resp)
-        } else {
-            emptyMap()
-        }
+        val decoratedById = decorateContextTracks(uris, accessToken, clientToken)
 
         val entries: List<SpotifyLibraryEntry?> = parsed.trackUris.map { uri ->
             val id = uri?.removePrefix("spotify:track:") ?: return@map null
@@ -695,6 +714,7 @@ internal class PlayPlayLibraryClient(
     )
 
     internal companion object {
+        internal const val QUEUE_BATCH_SIZE = 10
         private const val PAGE_SIZE = 10
         private const val ROOTLIST_CHUNK = 100
         private const val MAX_ROOTLIST_PAGES = 10

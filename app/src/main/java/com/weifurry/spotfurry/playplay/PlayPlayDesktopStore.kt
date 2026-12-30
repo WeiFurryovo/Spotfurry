@@ -29,25 +29,74 @@ internal data class PlayPlayDesktopCredentials(
         accessToken.isNotBlank() && expiresAtMillis - 60_000L > nowMs
 }
 
-internal interface PlayPlayDesktopStore {
-    fun isEnabled(): Boolean
-    fun setEnabled(enabled: Boolean)
-    fun loadCredentials(): PlayPlayDesktopCredentials?
-    fun saveCredentials(credentials: PlayPlayDesktopCredentials)
-    fun clearCredentials()
+internal abstract class PlayPlayDesktopStore {
+    // All instances share one preferences file. This write stamp is NOT the account revision:
+    // it also invalidates in-flight refreshes across logout/login or disable/enable (ABA).
+    private companion object {
+        val writeLock = Any()
+        var writeStamp = 0L
+    }
+
+    class Snapshot(val credentials: PlayPlayDesktopCredentials, val stamp: Long)
+
+    abstract fun isEnabled(): Boolean
+    abstract fun loadCredentials(): PlayPlayDesktopCredentials?
+    protected abstract fun writeEnabled(enabled: Boolean)
+    protected abstract fun writeCredentials(credentials: PlayPlayDesktopCredentials)
+    protected abstract fun removeCredentials()
+    protected abstract fun onChanged(enabled: Boolean, authorized: Boolean)
+
+    fun setEnabled(enabled: Boolean) = synchronized(writeLock) {
+        writeEnabled(enabled)
+        writeStamp++
+        onChanged(enabled, runCatching { loadCredentials() != null }.getOrDefault(false))
+    }
+
+    fun saveCredentials(credentials: PlayPlayDesktopCredentials) = synchronized(writeLock) {
+        writeCredentials(credentials)
+        writeStamp++
+        onChanged(isEnabled(), true)
+    }
+
+    fun clearCredentials() = synchronized(writeLock) {
+        removeCredentials()
+        writeStamp++
+        onChanged(isEnabled(), false)
+    }
+
+    fun loadSnapshot(): Snapshot? = synchronized(writeLock) {
+        loadCredentials()?.let { Snapshot(it, writeStamp) }
+    }
+
+    fun rotateCredentials(expected: Snapshot, refreshed: PlayPlayDesktopCredentials): Boolean =
+        synchronized(writeLock) {
+            val original = expected.credentials
+            if (expected.stamp != writeStamp || !isEnabled() ||
+                refreshed.accountGeneration != original.accountGeneration ||
+                refreshed.clientId != original.clientId ||
+                refreshed.dpopPrivateKeyPem != original.dpopPrivateKeyPem ||
+                loadCredentials() != original
+            ) return@synchronized false
+
+            writeCredentials(refreshed)
+            writeStamp++
+            true
+        }
 }
 
-internal class AndroidPlayPlayDesktopStore(context: Context) : PlayPlayDesktopStore {
+internal class AndroidPlayPlayDesktopStore(context: Context) : PlayPlayDesktopStore() {
     private val preferences = context.applicationContext.getSharedPreferences(
         PREFS_NAME, Context.MODE_PRIVATE
     )
 
     override fun isEnabled(): Boolean = preferences.getBoolean(KEY_ENABLED, false)
 
-    override fun setEnabled(enabled: Boolean) {
+    override fun writeEnabled(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_ENABLED, enabled).apply()
-        PlayPlayStateBus.onChanged(enabled, loadCredentialsSafe() != null)
     }
+
+    override fun onChanged(enabled: Boolean, authorized: Boolean) =
+        PlayPlayStateBus.onChanged(enabled, authorized)
 
     override fun loadCredentials(): PlayPlayDesktopCredentials? {
         val encrypted = preferences.getString(ENVELOPE, null) ?: return null
@@ -64,10 +113,7 @@ internal class AndroidPlayPlayDesktopStore(context: Context) : PlayPlayDesktopSt
         }
     }
 
-    private fun loadCredentialsSafe(): PlayPlayDesktopCredentials? =
-        runCatching { loadCredentials() }.getOrNull()
-
-    override fun saveCredentials(credentials: PlayPlayDesktopCredentials) {
+    override fun writeCredentials(credentials: PlayPlayDesktopCredentials) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
         val iv = cipher.iv
@@ -80,12 +126,10 @@ internal class AndroidPlayPlayDesktopStore(context: Context) : PlayPlayDesktopSt
             plaintext.fill(0)
         }
         check(preferences.edit().putString(ENVELOPE, encrypted).commit())
-        PlayPlayStateBus.onChanged(isEnabled(), true)
     }
 
-    override fun clearCredentials() {
+    override fun removeCredentials() {
         check(preferences.edit().remove(ENVELOPE).commit())
-        PlayPlayStateBus.onChanged(isEnabled(), false)
     }
 
     private fun key(create: Boolean): SecretKey {

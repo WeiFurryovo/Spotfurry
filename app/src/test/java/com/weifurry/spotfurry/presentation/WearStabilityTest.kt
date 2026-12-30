@@ -55,7 +55,7 @@ class WearStabilityTest {
             false, RepeatMode.Off, 30, "Device", account = 1L)
         assertTrue(state.remoteSnapshotFor(1L))
         assertFalse(state.remoteSnapshotFor(2L))
-        state.openSpotifyRemote()
+        state.openSpotifyRemote(1L, 0L)
         assertFalse(state.remoteSnapshotFor(1L))
         state.loadPlaylist(state.playlists.first())
         assertFalse(state.remoteSnapshotFor(1L))
@@ -109,7 +109,7 @@ class WearStabilityTest {
         state.toggleLike()
         state.advancePreviewBySeconds(75)
         state.togglePlayPause()
-        val restored = SpotfurryState.restoreSelection(state.saveSelection(), authenticated = true)
+        val restored = SpotfurryState.restoreSelection(state.saveSelection())
         assertFalse(restored.isSpotifyPlayback)
         assertFalse(restored.isPlaying)
         assertTrue(restored.isLiked)
@@ -119,15 +119,14 @@ class WearStabilityTest {
         assertEquals(state.nextTrackLabel, restored.nextTrackLabel)
     }
 
-    @Test fun remoteRecreationAlwaysUsesAFreshSnapshot() {
+    @Test fun recreationNeverReopensRemoteImplicitlyEvenFromOlderBookmarks() {
         val saved = remote().saveSelection()
-        assertEquals("remote", saved)
-        assertTrue(SpotfurryState.restoreSelection(saved, true).shouldPollSpotify)
-        val expired = SpotfurryState.restoreSelection(saved, false)
-        assertTrue(expired.isSpotifyNotice)
-        assertFalse(expired.shouldPollSpotify)
-        assertFalse(expired.isPlaying)
-        assertFalse(SpotfurryState.restoreSelection("bad json", true).isSpotifyPlayback)
+        assertEquals("empty", saved)
+        for (bookmark in listOf(saved, "remote", "suspended", "bad json")) {
+            val restored = SpotfurryState.restoreSelection(bookmark)
+            assertFalse(restored.isSpotifyPlayback || restored.isPlaying || restored.shouldPollSpotify)
+            assertTrue(restored.queue.isEmpty())
+        }
     }
 
     @Test fun cooldownIsMonotonicAndExpires() {
@@ -233,10 +232,10 @@ class WearStabilityTest {
         state.suspendSpotify("请求过多", "稍后再试")
         assertFalse(state.shouldPollSpotify)
         assertFalse(state.acceptsSpotifyResult(old))
-        val restored = SpotfurryState.restoreSelection(state.saveSelection(), true)
-        assertTrue(restored.isSpotifyNotice)
+        val restored = SpotfurryState.restoreSelection(state.saveSelection())
+        assertFalse(restored.isSpotifyPlayback)
         assertFalse(restored.shouldPollSpotify)
-        restored.openSpotifyRemote()
+        restored.openSpotifyRemote(1L, 0L)
         assertTrue(restored.shouldPollSpotify)
     }
 

@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.material.icons.extended)
     implementation(libs.zxing.core)

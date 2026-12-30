@@ -48,6 +48,7 @@ internal class RemoteCommandQueue(private val epoch: () -> Long? = { 0L }) {
     }
 
     private class Batch(val generation: Int, val ticket: Long, state: SpotfurryState) {
+        val destination = state.remoteControlKey
         val pending = ArrayDeque<RemoteCommand>()
         var volume = state.volumePercent
         var shuffle = state.shuffleEnabled
@@ -103,12 +104,12 @@ internal class RemoteCommandQueue(private val epoch: () -> Long? = { 0L }) {
         val ticket = epoch() ?: return
         val running = active?.takeIf { it.generation == generation && it.ticket == ticket }
         val batch = running ?: Batch(generation, ticket, state)
-        if (!batch.add(tap)) return
+        if (batch.destination != state.remoteControlKey || !batch.add(tap)) return
         state.invalidateSpotifyReads()
         if (running != null) return
         active = batch
-        fun current() = active === batch && ticket == epoch() &&
-            state.acceptsSpotifyResult(generation) && !state.isSpotifyNotice
+        fun current() = active === batch && ticket == epoch() && batch.destination == state.remoteControlKey &&
+            state.acceptsSpotifyResult(generation) && !state.isSpotifyNotice && state.controlAllowed
         try {
             while (current() && batch.pending.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()

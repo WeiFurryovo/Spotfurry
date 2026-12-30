@@ -54,7 +54,7 @@ class SpotifyRemoteRegressionTest {
     @Test fun readDenialsAndRateLimitsStillSuspendPolling() {
         for (error in listOf(SpotifyApiException(403), SpotifySessionException("SCOPE"),
             SpotifyApiException(429), SpotifySessionException("EXPIRED"))) {
-            state.openSpotifyRemote()
+            state.openSpotifyRemote(1L, 0L)
             state.applySpotifyPlaybackFailure(error) { error("not just a toast") }
             assertTrue(state.isSpotifyNotice)
             assertFalse(state.shouldPollSpotify)

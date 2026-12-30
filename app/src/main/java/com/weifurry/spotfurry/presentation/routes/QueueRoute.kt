@@ -83,7 +83,9 @@ internal fun QueueRoute(
             }
             page.controls?.let { controls ->
                 item(key = "controls") {
-                    QueueButtons(controls, onToggleShuffle, onCycleRepeat, onSkipNext)
+                    key(state.spotifyGeneration, state.remoteControlKey) {
+                        QueueButtons(controls, onToggleShuffle, onCycleRepeat, onSkipNext)
+                    }
                 }
             }
             // Keep switch feedback near the buttons even with a long list of upcoming tracks.

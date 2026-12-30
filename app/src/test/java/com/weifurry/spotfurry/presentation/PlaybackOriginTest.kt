@@ -108,7 +108,7 @@ class PlaybackOriginTest {
         val oldRead = state.beginSpotifyRead()
         state.loadPlaylist(state.playlists.first())
         assertFalse(state.acceptsSpotifyResult(generation, oldRead))
-        state.openSpotifyRemote()
+        state.openSpotifyRemote(1L, 0L)
         assertFalse(state.acceptsSpotifyResult(generation))
         assertTrue(state.acceptsSpotifyResult(state.spotifyGeneration))
         assertTrue(state.isSpotifyNotice)

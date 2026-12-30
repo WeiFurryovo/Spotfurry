@@ -26,7 +26,7 @@ internal fun SpotfurryState.applySpotifyPlaybackFailure(
             inform("$command · $hint")
         }
         api?.statusCode == 403 || reason == "SCOPE" ->
-            suspendSpotify("读取播放状态被拒绝", hint)
+            suspendSpotify("遥控状态读取被拒绝", hint)
         api?.statusCode == 404 -> showSpotifyPlaybackNotice("没有可用播放设备", "请先在 Spotify 中选择设备")
         command != null -> inform("$command · $hint")
         else -> showSpotifyPlaybackNotice("无法读取 Spotify", hint)

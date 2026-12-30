@@ -8,7 +8,7 @@ import org.junit.Test
 
 class PlayerPrimaryActionTest {
     @Test fun idleAndNoticesOpenThePickerWithoutStartingOrSwitchingSources() {
-        val state = SpotfurryState.initial(false)
+        val state = SpotfurryState.initial()
         var opened = 0
         fun choose() {
             val wasRemote = state.isSpotifyPlayback
@@ -20,7 +20,7 @@ class PlayerPrimaryActionTest {
             assertEquals(wasRemote, state.isSpotifyPlayback)
         }
         choose()
-        state.openSpotifyRemote()
+        state.openSpotifyRemote(1L, 0L)
         choose()
         state.showSpotifyPlaybackNotice("选些内容来播放", "上滑浏览音乐")
         choose()

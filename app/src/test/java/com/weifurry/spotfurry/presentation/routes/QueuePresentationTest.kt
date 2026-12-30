@@ -13,7 +13,8 @@ class QueuePresentationTest {
     private val song = SpotifyLibrarySong("a".repeat(22), "重复曲目", "艺人", true, "cover")
 
     private fun remote(allowed: Boolean = true, blocked: Set<String> = emptySet()) =
-        SpotfurryState.initial(true).apply {
+        SpotfurryState.initial().apply {
+            openSpotifyRemote(1L, 0L)
             syncSpotifyPlayback(
                 track = Track(song.id, song.name, song.artists, 100, song.coverUrl),
                 progress = null, isPlaying = false, shuffleEnabled = true, repeatMode = RepeatMode.Queue,
@@ -34,7 +35,7 @@ class QueuePresentationTest {
     )
 
     @Test fun watchQueueOverridesCachedDataAndKeepsRealSlotsForDuplicateSongs() {
-        for (state in listOf(remote(allowed = false), SpotfurryState.preview(), SpotfurryState.initial(true))) {
+        for (state in listOf(remote(allowed = false), SpotfurryState.preview(), SpotfurryState.initial().apply { openSpotifyRemote(1L, 0L) })) {
             val page = state.queuePresentation(listOf(song), "旧提示", "本机曲目", "艺人", "local", watchQueue())
             assertEquals("喜欢的歌曲", page.source)
             assertNull(page.message)
@@ -133,7 +134,7 @@ class QueuePresentationTest {
     }
 
     @Test fun emptyAndNoticeStatesNeverExposeSongsOrControls() {
-        for (state in listOf(SpotfurryState.initial(false), SpotfurryState.initial(true))) {
+        for (state in listOf(SpotfurryState.initial(), SpotfurryState.initial().apply { openSpotifyRemote(1L, 0L) })) {
             val page = state.queuePresentation(listOf(song), "旧提示")
             assertTrue(page.songs.isEmpty())
             assertNull(page.controls)
