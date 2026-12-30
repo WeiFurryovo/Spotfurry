@@ -81,7 +81,8 @@ internal class HomePlaylistShelf(val account: Long, val desktopRevision: Long?, 
                 emptyLabel = when {
                     limited -> "歌单扫描已达上限"
                     source == null -> "尚未确认歌单来源"
-                    page.emptyFirstPage -> "${source}暂无歌单"
+                    // Liked Songs has its own entry even when the ordinary playlist index is empty.
+                    page.emptyFirstPage -> "${source}暂无其他歌单"
                     else -> "${source}的歌单暂不可用"
                 }
             }

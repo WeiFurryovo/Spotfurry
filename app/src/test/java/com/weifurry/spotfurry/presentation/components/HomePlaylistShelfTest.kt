@@ -48,7 +48,7 @@ class HomePlaylistShelfTest {
             val binding = if (revision == null) LibraryBinding(LibraryOrigin.WEB, 1L)
                 else LibraryBinding(LibraryOrigin.LOCAL, revision)
             shelf.complete(requireNotNull(shelf.requested), Result.success(empty.copy(binding = binding)))
-            assertEquals("${label}暂无歌单", shelf.emptyLabel)
+            assertEquals("${label}暂无其他歌单", shelf.emptyLabel)
             for (page in listOf(SpotifyLibraryPage(listOf(null), 1, null),
                 SpotifyLibraryPage(emptyList(), 4, null), SpotifyLibraryPage(emptyList(), null, next))) {
                 shelf.refresh()
@@ -67,7 +67,7 @@ class HomePlaylistShelfTest {
         shelf.refresh()
         val web = LibraryBinding(LibraryOrigin.WEB, 1L)
         shelf.complete(requireNotNull(shelf.requested), Result.success(empty.copy(binding = web)))
-        assertEquals("Web 账号暂无歌单", shelf.emptyLabel)
+        assertEquals("Web 账号暂无其他歌单", shelf.emptyLabel)
         val local = HomePlaylistShelf(1, 2L, true)
         val bound = LibraryBinding(LibraryOrigin.LOCAL, 2L)
         val stats = PlaylistScanStats(100, 1, 10, null, PlaylistScanReason.PAGE_LIMIT)
