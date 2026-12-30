@@ -32,11 +32,14 @@ import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.weifurry.spotfurry.data.spotify.SEARCH_LIMIT
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
 import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.playback.WatchQueuePage
 import com.weifurry.spotfurry.playback.WatchQueueSeed
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
@@ -60,7 +63,8 @@ internal fun MusicSearchRoute(
 ) {
     val shelf = rememberPlaylistShelf(session, library, visible)
     val focus = LocalFocusManager.current
-    val web = session.hasSession()
+    val localAvailable = PlayPlayStateBus.flow.collectAsStateWithLifecycle().value.libraryRevision != null
+    val web = session.hasSession() || localAvailable
     val term = state.text.trim()
     val matches = remember(shelf.playlists, term) { shelf.search(term) }
     val window = state.window

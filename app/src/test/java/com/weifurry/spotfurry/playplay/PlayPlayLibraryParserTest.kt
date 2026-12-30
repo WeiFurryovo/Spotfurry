@@ -1,9 +1,11 @@
 package com.weifurry.spotfurry.playplay
 
+import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -397,4 +399,173 @@ class PlayPlayLibraryParserTest {
         length: Int? = null,
         truncated: Boolean = false
     ) = PlayPlayLibraryClient.RootlistChunk(rows, raw, length, truncated)
+
+    @Test
+    fun detectsPersistedQueryNotFoundAsHashStale() {
+        val stale = Json.parseToJsonElement(
+            """{"errors":[{"message":"PersistedQueryNotFound","extensions":{"code":"PERSISTED_QUERY_NOT_FOUND"}}]}"""
+        ).jsonObject
+        val err = assertThrows(SpotifySessionException::class.java) {
+            PlayPlayLibraryClient.checkPathfinderErrors(stale)
+        }
+        assertEquals("HASH_STALE", err.reason)
+
+        val generic = Json.parseToJsonElement("""{"errors":[{"message":"Something failed"}]}""").jsonObject
+        PlayPlayLibraryClient.checkPathfinderErrors(generic, requireNoErrors = false)
+        assertThrows(IllegalArgumentException::class.java) {
+            PlayPlayLibraryClient.checkPathfinderErrors(generic, requireNoErrors = true)
+        }
+    }
+
+    @Test
+    fun parsesAlbumUnionAndAlbumTracksWithPagination() {
+        val albumId = "A".repeat(22)
+        val trackId = "T".repeat(22)
+        val root = Json.parseToJsonElement("""
+            {
+              "data": {
+                "albumUnion": {
+                  "uri": "spotify:album:$albumId",
+                  "name": "Night LP",
+                  "artists": {"items": [{"profile": {"name": "Luna"}}]},
+                  "coverArt": {"sources": [{"url": "https://i.scdn.co/image/ab67616d00001e021234567890abcdef12345678", "width": 300, "height": 300}]},
+                  "playability": {"playable": true},
+                  "tracksV2": {
+                    "totalCount": 12,
+                    "items": [
+                      {
+                        "track": {
+                          "uri": "spotify:track:$trackId",
+                          "name": "Opening",
+                          "artists": {"items": [{"profile": {"name": "Luna"}}]},
+                          "duration": {"totalMilliseconds": 205000},
+                          "playability": {"playable": true}
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()).jsonObject
+
+        val album = requireNotNull(PlayPlayLibraryClient.parseAlbumUnion(root))
+        assertEquals(albumId, album.id)
+        assertEquals("Night LP", album.name)
+        assertEquals("Luna", album.artists)
+        assertEquals(12, album.itemCount)
+        assertEquals("https://i.scdn.co/image/ab67616d00001e021234567890abcdef12345678", album.coverUrl)
+
+        val query = SpotifyLibraryQuery(album, offset = 0)
+        val page = PlayPlayLibraryClient.parseAlbumTracksResponse(query, album, root)
+        assertEquals(12, page.total)
+        assertEquals(10, page.next?.offset)
+        val song = page.entries.single() as SpotifyLibrarySong
+        assertEquals(trackId, song.id)
+        assertEquals("Opening", song.name)
+        assertEquals(205000, song.durationMs)
+        assertEquals(album.coverUrl, song.coverUrl)
+    }
+
+    @Test
+    fun parsesSearchDesktopTracksAndAlbumsWithPaging() {
+        val trackId = "K".repeat(22)
+        val albumId = "M".repeat(22)
+        val root = Json.parseToJsonElement("""
+            {
+              "data": {
+                "searchV2": {
+                  "tracksV2": {
+                    "totalCount": 25,
+                    "items": [
+                      {
+                        "item": {
+                          "__typename": "TrackResponseWrapper",
+                          "data": {
+                            "uri": "spotify:track:$trackId",
+                            "name": "Starlight",
+                            "artists": {"items": [{"profile": {"name": "Nova"}}]},
+                            "playability": {"playable": true}
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "albumsV2": {
+                    "totalCount": 15,
+                    "items": [
+                      {
+                        "__typename": "AlbumResponseWrapper",
+                        "data": {
+                          "uri": "spotify:album:$albumId",
+                          "name": "Cosmos",
+                          "artists": {"items": [{"profile": {"name": "Nova"}}]}
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()).jsonObject
+
+        val tracks = PlayPlayLibraryClient.parseSearchTracksResponse(root, offset = 0)
+        assertEquals(10, tracks.nextOffset)
+        assertEquals(listOf(trackId), tracks.songs.map { it.id })
+        assertEquals("Starlight", tracks.songs.single().name)
+
+        val albums = PlayPlayLibraryClient.parseSearchAlbumsResponse(root, offset = 0)
+        assertEquals(10, albums.nextOffset)
+        assertEquals(listOf(albumId), albums.albums.map { it.id })
+        assertEquals("Cosmos", albums.albums.single().name)
+    }
+
+    @Test
+    fun parsesEditablePlaylistsWithCuratesAndSkipsFolders() {
+        val p1 = "P".repeat(22)
+        val p2 = "Q".repeat(22)
+        val root = Json.parseToJsonElement("""
+            {
+              "data": {
+                "me": {
+                  "editablePlaylists": {
+                    "totalCount": 25,
+                    "items": [
+                      {
+                        "curates": false,
+                        "item": {"__typename": "LibraryFolderResponseWrapper", "data": {"uri": "spotify:folder:123"}}
+                      },
+                      {
+                        "curates": true,
+                        "item": {
+                          "__typename": "PlaylistResponseWrapper",
+                          "data": {
+                            "uri": "spotify:playlist:$p1",
+                            "name": "Favorited Mix",
+                            "content": {"totalCount": 14}
+                          }
+                        }
+                      },
+                      {
+                        "curates": false,
+                        "item": {
+                          "__typename": "PlaylistResponseWrapper",
+                          "data": {
+                            "uri": "spotify:playlist:$p2",
+                            "name": "Roadtrip"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()).jsonObject
+
+        val page = PlayPlayLibraryClient.parseEditablePlaylistsResponse(root, offset = 0)
+        assertEquals(listOf(p1, p2), page.playlists.map { it.id })
+        assertEquals(setOf(p1), page.alreadyInIds)
+        assertEquals(20, page.nextOffset)
+    }
 }

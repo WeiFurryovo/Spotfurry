@@ -30,6 +30,8 @@ import com.google.android.horologist.images.base.paintable.BitmapPaintable.Compa
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
+import com.weifurry.spotfurry.data.spotify.LibraryBinding
+import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryPlaylist
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
@@ -39,6 +41,10 @@ import com.weifurry.spotfurry.data.spotify.SpotifySession
 import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.data.spotify.isSpotifyTrackPage
 import com.weifurry.spotfurry.data.spotify.spotifyLibraryHint
+import com.weifurry.spotfurry.playplay.EditablePlaylistsPage
+import com.weifurry.spotfurry.playplay.PlayPlayLibraryClient
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.presentation.components.HomePlaylistShelf
 import com.weifurry.spotfurry.presentation.components.PlayerAction
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
@@ -226,12 +232,31 @@ private fun SaveLocationChip(
     playlist: SpotifyLibraryPlaylist?, saves: TrackSaves, writable: Boolean,
     loadCover: Boolean = false, onClick: () -> Unit
 ) {
-    val saved = saves.confirmed(playlist)
-    val busy = saves.pending == (playlist?.id ?: LikedSongs.webUrl)
+    SaveLocationChip(
+        playlist = playlist,
+        saved = saves.confirmed(playlist),
+        busy = saves.pending == (playlist?.id ?: LikedSongs.webUrl),
+        anyPending = saves.pending != null,
+        writable = writable,
+        loadCover = loadCover,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun SaveLocationChip(
+    playlist: SpotifyLibraryPlaylist?,
+    saved: Boolean,
+    busy: Boolean,
+    anyPending: Boolean,
+    writable: Boolean,
+    loadCover: Boolean = false,
+    onClick: () -> Unit
+) {
     val cover = rememberSpotifyArtwork(playlist?.coverUrl.takeIf { loadCover })
     val square = Modifier.size(36.dp).clip(RoundedCornerShape(4.dp))
     Chip(
-        onClick = onClick, enabled = writable && !saved && saves.pending == null,
+        onClick = onClick, enabled = writable && !saved && !anyPending,
         modifier = Modifier.fillMaxWidth().height(52.dp), colors = browseColors(),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         icon = {
@@ -255,9 +280,199 @@ private fun SaveLocationChip(
             Icon(icon.asPaintable(), when { saved -> "已保存"; busy -> "保存中"; writable -> "添加"; else -> "只读" },
                 center.size(22.dp), tint = when {
                     saved -> SpotfurryColors.Emerald
-                    writable && saves.pending == null -> Color.White
+                    writable && !anyPending -> Color.White
                     else -> SpotfurryColors.TextSecondary
                 })
         }
     )
+}
+
+/** Local PlayPlay save state bound strictly to a single desktop-credential revision. */
+internal class LocalTrackSaves(
+    private val currentRevision: () -> Long?,
+    val revision: Long,
+    trackUrl: String
+) {
+    private val valid = isSpotifyTrackPage(trackUrl)
+    val binding = LibraryBinding(LibraryOrigin.LOCAL, revision)
+    fun current() = valid && currentRevision() == revision
+    var pending by mutableStateOf<String?>(null)
+        private set
+    private var liked by mutableStateOf<Boolean?>(null)
+    private var added by mutableStateOf(emptySet<String>())
+    var readError by mutableStateOf<String?>(null)
+        private set
+
+    fun confirmed(playlist: SpotifyLibraryPlaylist?) = current() &&
+        (if (playlist == null) liked == true else playlist.id in added)
+
+    fun markExisting(playlistIds: Set<String>) {
+        if (current() && playlistIds.isNotEmpty()) added = added + playlistIds
+    }
+
+    suspend fun read(active: () -> Boolean, send: suspend (LibraryBinding) -> Result<Boolean>) {
+        if (!active() || !current() || pending == LikedSongs.webUrl) return
+        val before = liked
+        val result = send(binding)
+        if (current() && liked == before) {
+            liked = result.getOrNull()
+            readError = result.exceptionOrNull()?.spotifyLibraryHint()
+        }
+    }
+
+    suspend fun add(
+        playlist: SpotifyLibraryPlaylist?,
+        active: () -> Boolean,
+        send: suspend (LibraryBinding) -> Result<Unit>
+    ): String? {
+        if (!active() || !current() || pending != null || confirmed(playlist)) return null
+        pending = playlist?.id ?: LikedSongs.webUrl
+        try {
+            val result = send(binding)
+            if (!current()) return null
+            result.onSuccess {
+                if (playlist == null) {
+                    liked = true
+                    readError = null
+                } else added = added + playlist.id
+            }
+            return result.exceptionOrNull()?.spotifyLibraryHint()
+        } finally {
+            pending = null
+        }
+    }
+}
+
+@Composable
+internal fun rememberLocalSaveActions(
+    library: PlayPlayLibraryClient,
+    trackUrl: String,
+    active: Boolean,
+    revision: Long
+): SaveActions {
+    return key(library, revision, trackUrl) {
+        val context = LocalContext.current
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+        val foreground by rememberUpdatedState(active && lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
+        val scope = rememberCoroutineScope()
+        val saves = remember {
+            LocalTrackSaves({ PlayPlayStateBus.flow.value.libraryRevision }, revision, trackUrl)
+        }
+        var open by remember { mutableStateOf(false) }
+        fun current() = foreground && scope.isActive && saves.current() &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        fun show() { if (current()) open = true }
+        fun save(playlist: SpotifyLibraryPlaylist?) {
+            if (!current()) return
+            scope.launch {
+                val error = saves.add(playlist, ::current) { binding ->
+                    if (playlist == null) library.saveTrack(binding, trackUrl)
+                    else library.addTrackToPlaylist(binding, trackUrl, playlist.id)
+                }
+                if (error != null && current()) Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        LaunchedEffect(foreground) {
+            saves.read(::current) { binding -> library.isTrackSaved(binding, trackUrl) }
+        }
+        Dialog(open, { open = false }) {
+            LocalSaveLocations(saves, library, trackUrl, open && foreground) { if (open) save(it) }
+        }
+        val saved = saves.confirmed(null)
+        SaveActions(
+            button = PlayerAction(
+                icon = if (saved) Icons.Filled.CheckCircle else Icons.Filled.AddCircleOutline,
+                label = if (saved) "保存位置" else "添加到已点赞的歌曲",
+                enabled = foreground && saves.current() && saves.pending == null,
+                accent = saved
+            ) { if (saved) show() else save(null) },
+            openLocations = ::show
+        )
+    }
+}
+
+@Composable
+private fun LocalSaveLocations(
+    saves: LocalTrackSaves,
+    library: PlayPlayLibraryClient,
+    trackUrl: String,
+    active: Boolean,
+    onSave: (SpotifyLibraryPlaylist?) -> Unit
+) {
+    val column = rememberBrowseColumn()
+    var playlists by remember(saves) { mutableStateOf<List<SpotifyLibraryPlaylist>>(emptyList()) }
+    var nextOffset by remember(saves) { mutableStateOf<Int?>(0) }
+    var requestedOffset by remember(saves) { mutableStateOf<Int?>(0) }
+    var loadError by remember(saves) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(active, saves, requestedOffset) {
+        val offset = requestedOffset ?: return@LaunchedEffect
+        if (!active || !saves.current()) return@LaunchedEffect
+        val result: Result<EditablePlaylistsPage> = library.loadEditablePlaylists(saves.binding, trackUrl, offset)
+        currentCoroutineContext().ensureActive()
+        if (!saves.current() || requestedOffset != offset) return@LaunchedEffect
+        requestedOffset = null
+        result.onSuccess { page ->
+            loadError = null
+            saves.markExisting(page.alreadyInIds)
+            val existingIds = playlists.mapTo(HashSet()) { it.id }
+            playlists = playlists + page.playlists.filter { it.id !in existingIds }
+            nextOffset = page.nextOffset
+        }.onFailure { err ->
+            loadError = err.spotifyLibraryHint()
+            nextOffset = offset
+        }
+    }
+
+    ScreenScaffold(scrollState = column.state, timeText = {}) {
+        ScalingLazyColumn(column) {
+            item { BrowseHeading("保存位置") }
+            item {
+                SaveLocationChip(
+                    playlist = null,
+                    saved = saves.confirmed(null),
+                    busy = saves.pending == LikedSongs.webUrl,
+                    anyPending = saves.pending != null,
+                    writable = active,
+                    onClick = { onSave(null) }
+                )
+            }
+            saves.readError?.let { error -> item { MessageMediaDisplay(message = error) } }
+            items(count = playlists.size, key = { playlists[it].id }) { index ->
+                val playlist = playlists[index]
+                val visible by remember(column, playlist.id) {
+                    derivedStateOf { column.state.layoutInfo.visibleItemsInfo.any { it.key == playlist.id } }
+                }
+                SaveLocationChip(
+                    playlist = playlist,
+                    saved = saves.confirmed(playlist),
+                    busy = saves.pending == playlist.id,
+                    anyPending = saves.pending != null,
+                    writable = active,
+                    loadCover = active && visible,
+                    onClick = { onSave(playlist) }
+                )
+            }
+            val message = when {
+                requestedOffset != null -> "正在加载可编辑歌单…"
+                loadError != null -> loadError
+                playlists.isEmpty() -> "暂无可编辑的歌单"
+                else -> null
+            }
+            if (message != null) item { MessageMediaDisplay(message = message) }
+            if (requestedOffset == null && nextOffset != null) {
+                item {
+                    Chip(
+                        if (loadError == null) "更多歌单" else "重试",
+                        { if (active && saves.current()) { loadError = null; requestedOffset = nextOffset } },
+                        icon = Icons.Filled.ExpandMore.asPaintable(),
+                        enabled = active,
+                        colors = browseColors()
+                    )
+                }
+            }
+        }
+    }
 }

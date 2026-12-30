@@ -133,4 +133,28 @@ class SaveLocationsTest {
         old.add(null, active) { throw AssertionError("stale writer") }
         assertFalse(TrackSaves(account, account.accountGeneration(), url).confirmed(playlist))
     }
+
+    @Test
+    fun localTrackSavesUsesLocalRevisionAndDropsStaleWritesOnSwitch() = runBlocking {
+        var rev: Long? = 7L
+        val saves = LocalTrackSaves({ rev }, 7L, url)
+        assertTrue(saves.current())
+        saves.read(active) { Result.success(false) }
+        assertFalse(saves.confirmed(null))
+        assertNull(saves.add(null, active) { Result.success(Unit) })
+        assertTrue(saves.confirmed(null))
+        saves.markExisting(setOf(playlist.id))
+        assertTrue(saves.confirmed(playlist))
+        saves.add(playlist, active) { throw AssertionError("already in playlist") }
+        val other = playlist.copy(id = "d".repeat(22))
+        val staleErr = saves.add(other, active) {
+            rev = 8L
+            Result.success(Unit)
+        }
+        assertNull(staleErr)
+        assertFalse(saves.current())
+        assertFalse(saves.confirmed(other))
+        saves.read(active) { throw AssertionError("stale local read") }
+        assertNull(saves.add(other, active) { throw AssertionError("stale local write") })
+    }
 }

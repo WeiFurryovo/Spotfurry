@@ -268,8 +268,7 @@ internal fun SpotifyLibraryRoute(
     }
     val initialSource = initial.source
     val rootSource = if (initialSource == SavedAlbums || initialSource is SpotifyLibraryAlbum) SavedAlbums else Playlists
-    // A player-login change invalidates a song choice, not the Web account's album list.
-    val browsingKey = playPlayLibraryKey.takeUnless { rootSource == SavedAlbums }
+    val browsingKey = playPlayLibraryKey
     fun newRoot() = LibraryWindow(client.bind(session,
         if (initialSource == rootSource) initial else SpotifyLibraryQuery(rootSource)))
     var root by remember(session, client, account, browsingKey, initial) {
@@ -780,14 +779,18 @@ private fun CatalogRoute(
                     item { MessageMediaDisplay(message = error) }
                     item { Chip("重试", { show(query) }, icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
                     item { Chip("检查账号权限", onAccount, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors) }
-                    if (playerEnabled && !query.albumQuery) item {
+                    if (playerEnabled) item {
                         Chip("本机播放设置", onPlayerSettings, icon = Icons.Filled.Settings.asPaintable(), colors = colors)
                     }
                 }
                 page == null -> item { MessageMediaDisplay(message = "正在加载…") }
                 page.entries.isEmpty() -> item {
-                    val emptyAlbums = source == SavedAlbums && query.offset == 0 && page.emptyFirstPage
-                    MessageMediaDisplay(message = if (emptyAlbums) "尚未收藏专辑" else "本页暂无内容")
+                    val emptyIndex = query.offset == 0 && page.emptyFirstPage
+                    MessageMediaDisplay(message = when {
+                        emptyIndex && source == Playlists -> "暂无其他歌单"
+                        emptyIndex && source == SavedAlbums -> "尚未收藏专辑"
+                        else -> "本页暂无内容"
+                    })
                 }
                 else -> page.entries.forEachIndexed { index, entry ->
                     val slot = "slot-${query.offset + index}"

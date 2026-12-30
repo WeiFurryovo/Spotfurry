@@ -8,6 +8,17 @@ internal sealed interface PbVal {
     data class Bytes(val value: ByteArray) : PbVal
 }
 
+internal data class CollectionItem(
+    val identifier: String,
+    val addedAtSeconds: Long = 0L,
+    val isRemoved: Boolean = false
+)
+
+internal data class CollectionPageResponse(
+    val items: List<CollectionItem>,
+    val nextPageToken: String?
+)
+
 /**
  * Dependency-free wire-format Protobuf helpers matching `rust/playplay_core/src/proto.rs`.
  */
@@ -197,6 +208,67 @@ internal object PlayPlayProto {
             bytes[1] == 0x67.toByte() &&
             bytes[2] == 0x61.toByte() &&
             bytes[3] == 0x6D.toByte()
+
+    fun encodeCollectionPageRequest(
+        username: String,
+        set: String,
+        paginationToken: String? = null,
+        limit: Int = 300
+    ): ByteArray = ByteArrayOutputStream().apply {
+        encodeStringField(1, username, this)
+        encodeStringField(2, set, this)
+        if (!paginationToken.isNullOrEmpty()) encodeStringField(3, paginationToken, this)
+        if (limit > 0) encodeVarintField(4, limit.toLong(), this)
+    }.toByteArray()
+
+    fun parseCollectionPageResponse(data: ByteArray): CollectionPageResponse {
+        val items = ArrayList<CollectionItem>()
+        var nextPageToken: String? = null
+        for ((fieldNum, value) in parseFields(data)) {
+            when {
+                fieldNum == 1 && value is PbVal.Bytes -> parseCollectionItem(value.value)?.let(items::add)
+                fieldNum == 2 && value is PbVal.Bytes -> {
+                    nextPageToken = value.value.toString(StandardCharsets.UTF_8).takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return CollectionPageResponse(items = items, nextPageToken = nextPageToken)
+    }
+
+    fun encodeCollectionWriteRequest(
+        username: String,
+        set: String,
+        items: List<CollectionItem>,
+        clientUpdateId: String
+    ): ByteArray = ByteArrayOutputStream().apply {
+        encodeStringField(1, username, this)
+        encodeStringField(2, set, this)
+        for (item in items) {
+            encodeBytesField(3, encodeCollectionItem(item), this)
+        }
+        encodeStringField(4, clientUpdateId, this)
+    }.toByteArray()
+
+    private fun encodeCollectionItem(item: CollectionItem): ByteArray = ByteArrayOutputStream().apply {
+        encodeStringField(1, item.identifier, this)
+        if (item.addedAtSeconds > 0L) encodeVarintField(2, item.addedAtSeconds, this)
+        if (item.isRemoved) encodeVarintField(3, 1L, this)
+    }.toByteArray()
+
+    private fun parseCollectionItem(data: ByteArray): CollectionItem? {
+        var identifier: String? = null
+        var addedAt = 0L
+        var removed = false
+        for ((fieldNum, value) in parseFields(data)) {
+            when {
+                fieldNum == 1 && value is PbVal.Bytes -> identifier = value.value.toString(StandardCharsets.UTF_8)
+                fieldNum == 2 && value is PbVal.Varint -> addedAt = value.value
+                fieldNum == 3 && value is PbVal.Varint -> removed = value.value != 0L
+            }
+        }
+        val id = identifier?.takeIf { it.isNotEmpty() } ?: return null
+        return CollectionItem(identifier = id, addedAtSeconds = addedAt, isRemoved = removed)
+    }
 
     internal fun toLowerHex(bytes: ByteArray): String {
         val chars = CharArray(bytes.size * 2)

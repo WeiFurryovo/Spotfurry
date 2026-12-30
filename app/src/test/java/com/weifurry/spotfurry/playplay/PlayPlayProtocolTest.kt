@@ -89,4 +89,52 @@ class PlayPlayProtocolTest {
         assertTrue(creds.hasValidAccessToken(nowMs = 30_000L))
         assertFalse(creds.hasValidAccessToken(nowMs = 50_000L))
     }
+
+    @Test
+    fun encodesAndParsesCollectionV2ProtobufMessages() {
+        val pageReq = PlayPlayProto.encodeCollectionPageRequest(
+            username = "alice",
+            set = "collection",
+            paginationToken = "tok-1",
+            limit = 300
+        )
+        val reqFields = PlayPlayProto.parseFields(pageReq)
+        assertEquals(4, reqFields.size)
+        assertEquals("alice", (reqFields[0].second as PbVal.Bytes).value.decodeToString())
+        assertEquals("collection", (reqFields[1].second as PbVal.Bytes).value.decodeToString())
+        assertEquals("tok-1", (reqFields[2].second as PbVal.Bytes).value.decodeToString())
+        assertEquals(300L, (reqFields[3].second as PbVal.Varint).value)
+
+        val item1 = ByteArrayOutputStream().apply {
+            PlayPlayProto.encodeStringField(1, "spotify:album:" + "A".repeat(22), this)
+            PlayPlayProto.encodeVarintField(2, 1_700_000_000L, this)
+        }.toByteArray()
+        val item2 = ByteArrayOutputStream().apply {
+            PlayPlayProto.encodeStringField(1, "spotify:track:" + "B".repeat(22), this)
+            PlayPlayProto.encodeVarintField(2, 1_700_000_500L, this)
+            PlayPlayProto.encodeVarintField(3, 1L, this)
+        }.toByteArray()
+        val pageResp = ByteArrayOutputStream().apply {
+            PlayPlayProto.encodeBytesField(1, item1, this)
+            PlayPlayProto.encodeBytesField(1, item2, this)
+            PlayPlayProto.encodeStringField(2, "next-tok", this)
+        }.toByteArray()
+        val parsed = PlayPlayProto.parseCollectionPageResponse(pageResp)
+        assertEquals("next-tok", parsed.nextPageToken)
+        assertEquals(2, parsed.items.size)
+        assertEquals(CollectionItem("spotify:album:" + "A".repeat(22), 1_700_000_000L, false), parsed.items[0])
+        assertEquals(CollectionItem("spotify:track:" + "B".repeat(22), 1_700_000_500L, true), parsed.items[1])
+
+        val writeReq = PlayPlayProto.encodeCollectionWriteRequest(
+            username = "alice",
+            set = "collection",
+            items = listOf(CollectionItem("spotify:track:" + "C".repeat(22), 1_700_000_999L, false)),
+            clientUpdateId = "upd-1"
+        )
+        val writeFields = PlayPlayProto.parseFields(writeReq)
+        assertEquals(4, writeFields.size)
+        assertEquals("alice", (writeFields[0].second as PbVal.Bytes).value.decodeToString())
+        assertEquals("collection", (writeFields[1].second as PbVal.Bytes).value.decodeToString())
+        assertEquals("upd-1", (writeFields[3].second as PbVal.Bytes).value.decodeToString())
+    }
 }

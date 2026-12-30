@@ -11,8 +11,8 @@ internal enum class LibraryOrigin { WEB, LOCAL }
 internal data class LibraryBinding(val origin: LibraryOrigin, val generation: Long)
 
 internal enum class LibraryRead(val supportsLocal: Boolean) {
-    PLAYLISTS(true), LIKES(true), PLAYLIST_TRACKS(true), SAVED_ALBUMS(false), ALBUM_TRACKS(false),
-    TRACK_SEARCH(false), ALBUM_SEARCH(false)
+    PLAYLISTS(true), LIKES(true), PLAYLIST_TRACKS(true), SAVED_ALBUMS(true), ALBUM_TRACKS(true),
+    TRACK_SEARCH(true), ALBUM_SEARCH(true)
 }
 
 internal val SpotifyLibrarySource.read: LibraryRead get() = when (this) {
@@ -34,6 +34,10 @@ internal data class LibraryAccounts(val web: Long, val local: Long?) {
 internal interface LocalLibrarySource {
     val generation: Long?
     suspend fun load(query: SpotifyLibraryQuery): Result<SpotifyLibraryPage>
+    suspend fun searchTracks(text: String, offset: Int, binding: LibraryBinding): Result<TrackSearchPage> =
+        Result.failure(SpotifySessionException("LOCAL_UNAVAILABLE"))
+    suspend fun searchAlbums(text: String, offset: Int, binding: LibraryBinding): Result<AlbumSearchPage> =
+        Result.failure(SpotifySessionException("LOCAL_UNAVAILABLE"))
 }
 
 internal interface WebLibraryApi {
@@ -42,7 +46,7 @@ internal interface WebLibraryApi {
     suspend fun searchAlbums(accessToken: String, text: String, offset: Int): Result<AlbumSearchPage>
 }
 
-internal enum class LibraryStatus { OK, LIMITED, HTTP, LOGIN, SCOPE, DATA, NETWORK, UNAVAILABLE, FAILED }
+internal enum class LibraryStatus { OK, LIMITED, HTTP, LOGIN, SCOPE, DATA, NETWORK, UNAVAILABLE, STALE, FAILED }
 
 // The allowlist is structural: no text, URLs, user IDs, exception objects or page contents.
 internal data class LibraryReport(
@@ -67,6 +71,7 @@ internal data class LibraryReport(
                     "DATA" -> LibraryStatus.DATA
                     "NETWORK" -> LibraryStatus.NETWORK
                     "LOCAL_UNAVAILABLE" -> LibraryStatus.UNAVAILABLE
+                    "HASH_STALE" -> LibraryStatus.STALE
                     else -> LibraryStatus.FAILED
                 }
                 else -> LibraryStatus.FAILED

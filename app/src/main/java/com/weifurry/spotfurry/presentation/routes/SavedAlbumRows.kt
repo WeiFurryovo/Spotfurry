@@ -26,13 +26,13 @@ import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
-import com.weifurry.spotfurry.data.spotify.LibraryBinding
-import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryAlbum
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySource.SavedAlbums
 import com.weifurry.spotfurry.data.spotify.SpotifySession
+import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.presentation.components.AlbumAccess
 import com.weifurry.spotfurry.presentation.components.SavedAlbumPreview
 import com.weifurry.spotfurry.presentation.components.SavedAlbumStore
@@ -51,12 +51,17 @@ internal fun rememberAlbumPreview(session: SpotifySession, client: SpotifyLibrar
         if (owner == null) SavedAlbumStore() else ViewModelProvider(owner)[SavedAlbumStore::class.java]
     }
     val account = session.accountChanges.collectAsStateWithLifecycle().value
-    fun access() = albumAccess(session.hasSession(), session.grantedScopes())
+    val playPlayRevision = PlayPlayStateBus.flow.collectAsStateWithLifecycle().value.libraryRevision
+    fun access() = albumAccess(session.hasSession(), session.grantedScopes(), PlayPlayStateBus.flow.value.libraryRevision != null)
     val permission = access()
-    val model = remember(store, account, permission) { store.forAccount(account, permission) }
+    val model = remember(store, account, playPlayRevision, permission) {
+        store.forAccount(account, permission, playPlayRevision)
+    }
     val active by rememberUpdatedState(visible)
     fun current() = active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-        account == session.accountGeneration() && permission == access()
+        account == session.accountGeneration() &&
+        playPlayRevision == PlayPlayStateBus.flow.value.libraryRevision &&
+        permission == access()
 
     val pending = model.pending
     LaunchedEffect(lifecycle, client, session, model, visible, pending) {
@@ -66,7 +71,7 @@ internal fun rememberAlbumPreview(session: SpotifySession, client: SpotifyLibrar
             if (pending == null) {
                 model.refreshIfStale(SystemClock.elapsedRealtime())
             } else if (pending === model.pending) {
-                val result = client.load(session, pending.copy(binding = LibraryBinding(LibraryOrigin.WEB, account)))
+                val result = client.load(session, client.bind(session, pending))
                 currentCoroutineContext().ensureActive()
                 if (current()) model.complete(pending, result, SystemClock.elapsedRealtime())
             }

@@ -49,6 +49,7 @@ internal fun Throwable.spotifyLibraryHint(): String = when {
         if (stats.reason == PlaylistScanReason.PAGE_LIMIT) "歌单扫描已达上限，未能确认本页"
         else "歌单目录不完整，请刷新或查看音乐库诊断"
     this is SpotifySessionException && reason == "LOCAL_UNAVAILABLE" -> "本机音乐库不可用，请检查本机授权"
+    this is SpotifySessionException && reason == "HASH_STALE" -> "本机接口签名已过期，请更新应用"
     this is SpotifySessionException && reason == "DATA" -> "音乐库数据格式异常，请稍后刷新"
     this is SpotifyApiException && statusCode == 404 -> "音乐库内容不存在或已不可用"
     this is SpotifyApiException && statusCode == 403 && denial == Denial.UNKNOWN ->
@@ -65,6 +66,8 @@ internal fun Throwable.spotifyHint(): String {
         session?.reason == "DEVICE_CHANGED" -> "播放设备已变化，请重新确认"
         session?.reason == "CHANGED" -> "账号已切换，请重试"
         session?.reason == "STORAGE" -> "手表安全存储不可用，请稍后重试"
+        session?.reason == "LOCAL_UNAVAILABLE" -> "本机音乐库不可用，请检查本机授权"
+        session?.reason == "HASH_STALE" -> "本机接口签名已过期，请更新应用"
         session?.reason == "SCOPE" || api?.denial == Denial.SCOPE -> "缺少此功能的授权，请在账号页重新授权"
         session?.reason == "OAUTH" -> "授权未完成，请检查配对配置后重试"
         session?.reason == "RATE_LIMIT" || api?.statusCode == 429 -> "请求过多，请稍后重试"

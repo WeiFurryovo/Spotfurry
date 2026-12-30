@@ -43,10 +43,22 @@ class LibraryRoutingTest {
     private val local = object : LocalLibrarySource {
         override var generation: Long? = localBinding.generation
         val calls = mutableListOf<SpotifyLibraryQuery>()
+        val searches = mutableListOf<Pair<String, Int>>()
         var reply: suspend (SpotifyLibraryQuery) -> Result<SpotifyLibraryPage> = { Result.success(empty) }
+        var onSearch: () -> Unit = {}
         override suspend fun load(query: SpotifyLibraryQuery): Result<SpotifyLibraryPage> {
             calls += query
             return reply(query)
+        }
+        override suspend fun searchTracks(text: String, offset: Int, binding: LibraryBinding): Result<TrackSearchPage> {
+            searches += text to offset
+            onSearch()
+            return Result.success(TrackSearchPage(emptyList(), null, binding))
+        }
+        override suspend fun searchAlbums(text: String, offset: Int, binding: LibraryBinding): Result<AlbumSearchPage> {
+            searches += text to offset
+            onSearch()
+            return Result.success(AlbumSearchPage(emptyList(), null, binding))
         }
     }
     private val web = object : WebLibraryApi {
@@ -120,7 +132,7 @@ class LibraryRoutingTest {
         val load = queueLoader(session, client)
         val collection = QueueFeed.Library(SpotifyLibraryPlaylist("p".repeat(22), "Mix", 11), localBinding)
         val likes = QueueFeed.Search("private term", true, localBinding)
-        val catalog = QueueFeed.Search("catalog", false, webBinding)
+        val catalog = QueueFeed.Search("catalog", false, localBinding)
         for (feed in listOf(collection, likes, catalog)) {
             val page = load(feed, 10) { true }
             assertEquals(feed.binding, page.feed.binding)
@@ -128,12 +140,16 @@ class LibraryRoutingTest {
             assertEquals(10, page.offset)
         }
         assertEquals(listOf(collection.source, SpotifyLibrarySource.LikedSongs), local.calls.map { it.source })
-        assertEquals(listOf("catalog" to 10), web.searches)
+        assertEquals(listOf("catalog" to 10), local.searches)
         local.generation = null
-        for (feed in listOf(collection, likes)) assertChanged(runCatching { load(feed, 20) { true } })
+        for (feed in listOf(collection, likes, catalog)) assertChanged(runCatching { load(feed, 20) { true } })
+        val webCatalog = QueueFeed.Search("catalog", false, webBinding)
+        val webPage = load(webCatalog, 10) { true }
+        assertEquals(webBinding, webPage.feed.binding)
+        assertEquals(listOf("catalog" to 10), web.searches)
         assertTrue(web.calls.isEmpty())
         assertEquals(2, local.calls.size)
-        assertEquals(1, web.searches.size)
+        assertEquals(1, local.searches.size)
     }
 
     @Test fun aCursorCannotSkipTheNextPageOrPointAtAnotherCollection() = runBlocking {
@@ -155,8 +171,23 @@ class LibraryRoutingTest {
         assertTrue(web.calls.isEmpty())
     }
 
-    @Test fun albumsAndCatalogSearchAlwaysUseWebEvenWithLocalAvailable() = runBlocking {
+    @Test fun albumsAndCatalogSearchUseLocalWhenAvailableAndFallBackToWebOtherwise() = runBlocking {
         val album = SpotifyLibraryQuery(SpotifyLibraryAlbum("a".repeat(22), "LP", "Band", 11))
+        local.reply = { query -> Result.success(SpotifyLibraryPage(emptyList(), 11, query.next())) }
+        for (query in listOf(savedAlbums, album)) {
+            val page = client.load(session, query).getOrThrow()
+            assertEquals(localBinding, page.binding)
+            assertEquals(query.copy(binding = localBinding).next(), page.next)
+        }
+        assertEquals(localBinding, client.searchTracks(session, "song", 10, false, null).getOrThrow().binding)
+        assertEquals(localBinding, client.searchAlbums(session, "record", 20, null).getOrThrow().binding)
+        assertEquals(listOf(savedAlbums, album).map { it.copy(binding = localBinding) }, local.calls)
+        assertEquals(listOf("song" to 10, "record" to 20), local.searches)
+        assertTrue(web.calls.isEmpty() && web.searches.isEmpty())
+        val reads = setOf(LibraryRead.SAVED_ALBUMS, LibraryRead.ALBUM_TRACKS, LibraryRead.TRACK_SEARCH, LibraryRead.ALBUM_SEARCH)
+        assertEquals(reads.associateWith { LibraryReport(LibraryOrigin.LOCAL, LibraryStatus.OK) }, reports)
+
+        local.generation = null
         for (query in listOf(savedAlbums, album)) {
             val page = client.load(session, query).getOrThrow()
             assertEquals(webBinding, page.binding)
@@ -166,8 +197,6 @@ class LibraryRoutingTest {
         assertEquals(webBinding, client.searchAlbums(session, "record", 20, null).getOrThrow().binding)
         assertEquals(listOf(savedAlbums, album).map { it.copy(binding = webBinding) }, web.calls)
         assertEquals(listOf("song" to 10, "record" to 20), web.searches)
-        assertTrue(local.calls.isEmpty())
-        val reads = setOf(LibraryRead.SAVED_ALBUMS, LibraryRead.ALBUM_TRACKS, LibraryRead.TRACK_SEARCH, LibraryRead.ALBUM_SEARCH)
         assertEquals(reads.associateWith { LibraryReport(LibraryOrigin.WEB, LibraryStatus.OK) }, reports)
     }
 
@@ -198,8 +227,11 @@ class LibraryRoutingTest {
         assertTrue(owner.accepts(playlist) && owner.accepts(albums))
         assertFalse(owner.copy(local = null).accepts(playlist))
         assertFalse(owner.copy(local = 42L).accepts(playlist))
-        assertTrue(owner.copy(local = null).accepts(albums))
-        assertFalse(owner.copy(web = owner.web + 1).accepts(albums))
+        assertFalse(owner.copy(local = null).accepts(albums))
+        assertFalse(owner.copy(local = 42L).accepts(albums))
+        val webAlbums = savedAlbums.copy(binding = webBinding)
+        assertTrue(owner.copy(local = null).accepts(webAlbums))
+        assertFalse(owner.copy(web = owner.web + 1, local = null).accepts(webAlbums))
     }
 
     @Test fun localLogoutDuringReadDiscardsThePageAndDoesNotRetryOnWeb() = runBlocking {
@@ -219,6 +251,7 @@ class LibraryRoutingTest {
     }
 
     @Test fun staleSearchResultsAreNotReportedAfterLogoutOrNavigation() = runBlocking {
+        local.generation = null
         var current = true
         web.onSearch = { current = false }
         assertChanged(client.searchTracks(session, "song", 0, false, null) { current })
@@ -228,17 +261,47 @@ class LibraryRoutingTest {
         assertTrue(reports.isEmpty())
     }
 
+    @Test fun emptyDirectoryAndAlbumDenialDoNotHideLocalLikes() = runBlocking {
+        val likes = SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs)
+        val songs = listOf("a", "b").map { SpotifyLibrarySong(it.repeat(22), "Track", "Artist", true) }
+        local.reply = { query ->
+            when (query.source) {
+                SpotifyLibrarySource.Playlists -> Result.success(empty.copy(scan = PlaylistScanStats(0, 0, 1, 0, PlaylistScanReason.TOTAL)))
+                SpotifyLibrarySource.LikedSongs -> Result.success(SpotifyLibraryPage(songs, songs.size, null))
+                SpotifyLibrarySource.SavedAlbums -> Result.failure(SpotifyApiException(403))
+                else -> error("Unexpected local read")
+            }
+        }
+        assertTrue(client.load(session, playlists).getOrThrow().emptyFirstPage)
+        val failure = client.load(session, savedAlbums).exceptionOrNull()
+        assertEquals("Spotify 拒绝读取专辑（403）", requireNotNull(failure).spotifyAlbumHint())
+        assertEquals(songs, client.load(session, likes).getOrThrow().entries)
+        assertTrue(web.calls.isEmpty())
+        assertEquals(listOf(playlists.source, savedAlbums.source, likes.source), local.calls.map { it.source })
+        assertEquals(LibraryStatus.OK, reports[LibraryRead.PLAYLISTS]?.status)
+        assertEquals(LibraryStatus.OK, reports[LibraryRead.LIKES]?.status)
+        assertEquals(403, reports[LibraryRead.SAVED_ALBUMS]?.http)
+    }
+
     @Test fun denialsAreReturnedOnceOnTheSelectedTransport() = runBlocking {
         val forbidden = SpotifyApiException(403)
         local.reply = { Result.failure(forbidden) }
         assertSame(forbidden, client.load(session, playlists).exceptionOrNull())
+        assertEquals(listOf(playlists.copy(binding = localBinding)), local.calls)
+        assertEquals(LibraryReport(LibraryOrigin.LOCAL, LibraryStatus.HTTP, 403), reports[LibraryRead.PLAYLISTS])
+        local.generation = null
         val limited = SpotifyApiException(429)
         web.body = Result.failure(limited)
         assertSame(limited, client.load(session, savedAlbums).exceptionOrNull())
-        assertEquals(listOf(playlists.copy(binding = localBinding)), local.calls)
         assertEquals(listOf(savedAlbums.copy(binding = webBinding)), web.calls)
-        assertEquals(LibraryReport(LibraryOrigin.LOCAL, LibraryStatus.HTTP, 403), reports[LibraryRead.PLAYLISTS])
         assertEquals(LibraryReport(LibraryOrigin.WEB, LibraryStatus.HTTP, 429), reports[LibraryRead.SAVED_ALBUMS])
+    }
+
+    @Test fun hashStaleLocalFailureReportsStaleStatus() = runBlocking {
+        local.reply = { Result.failure(SpotifySessionException("HASH_STALE")) }
+        val err = client.load(session, savedAlbums).exceptionOrNull() as SpotifySessionException
+        assertEquals("HASH_STALE", err.reason)
+        assertEquals(LibraryReport(LibraryOrigin.LOCAL, LibraryStatus.STALE), reports[LibraryRead.SAVED_ALBUMS])
     }
 
     @Test fun lateSuccessCannotOverwriteNewerFailureOrExposeFailureText() = runBlocking {
@@ -278,6 +341,7 @@ class LibraryRoutingTest {
         }
         read.join()
         assertTrue(read.isCancelled)
+        local.generation = null
         val cancelled = CancellationException("cancelled web read")
         web.body = Result.failure(cancelled)
         try {

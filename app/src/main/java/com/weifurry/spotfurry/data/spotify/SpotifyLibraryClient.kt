@@ -182,11 +182,17 @@ internal class SpotifyLibraryClient(
         if (liked) return load(session, SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs, offset, binding), current)
             .map { it.matchLikedSongs(term) }
         return routed(session, LibraryRead.TRACK_SEARCH, binding, current) { actual, valid ->
-            session.authorized("") { token ->
-                if (!valid()) return@authorized changed()
-                api.searchTracks(token, term, offset).map { page ->
-                    if (page.binding != null && page.binding != actual) return@authorized changed()
+            when (actual.origin) {
+                LibraryOrigin.LOCAL -> checkNotNull(local).searchTracks(term, offset, actual).map { page ->
+                    if (page.binding != null && page.binding != actual) return@routed changed()
                     page.copy(binding = actual)
+                }
+                LibraryOrigin.WEB -> session.authorized("") { token ->
+                    if (!valid()) return@authorized changed()
+                    api.searchTracks(token, term, offset).map { page ->
+                        if (page.binding != null && page.binding != actual) return@authorized changed()
+                        page.copy(binding = actual)
+                    }
                 }
             }
         }
@@ -196,11 +202,17 @@ internal class SpotifyLibraryClient(
         session: SpotifySession, term: String, offset: Int,
         binding: LibraryBinding?, current: () -> Boolean = { true }
     ): Result<AlbumSearchPage> = routed(session, LibraryRead.ALBUM_SEARCH, binding, current) { actual, valid ->
-        session.authorized("") { token ->
-            if (!valid()) return@authorized changed()
-            api.searchAlbums(token, term, offset).map { page ->
-                if (page.binding != null && page.binding != actual) return@authorized changed()
+        when (actual.origin) {
+            LibraryOrigin.LOCAL -> checkNotNull(local).searchAlbums(term, offset, actual).map { page ->
+                if (page.binding != null && page.binding != actual) return@routed changed()
                 page.copy(binding = actual)
+            }
+            LibraryOrigin.WEB -> session.authorized("") { token ->
+                if (!valid()) return@authorized changed()
+                api.searchAlbums(token, term, offset).map { page ->
+                    if (page.binding != null && page.binding != actual) return@authorized changed()
+                    page.copy(binding = actual)
+                }
             }
         }
     }

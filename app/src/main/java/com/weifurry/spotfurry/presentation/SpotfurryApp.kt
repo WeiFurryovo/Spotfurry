@@ -9,6 +9,7 @@ import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.playback.WatchStartResult
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.presentation.routes.rememberUpcoming
+import com.weifurry.spotfurry.presentation.routes.rememberLocalSaveActions
 import com.weifurry.spotfurry.presentation.routes.rememberSaveActions
 
 import androidx.compose.runtime.Composable
@@ -56,6 +57,7 @@ import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayLibraryClient
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
+import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.playplay.PlayPlayWatchPlayer
 import com.weifurry.spotfurry.presentation.navigation.PlayPlaySettingsScreen
 import com.weifurry.spotfurry.presentation.routes.PlayPlaySettingsRoute
@@ -434,8 +436,14 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         if (session != null) {
                             val song = watchSong()
                             val queue = watchQueue()
-                            // An independent watch credential is not consent to edit another
-                            // account's Web API library. Local playback is deliberately read-only.
+                            val localRevision = localAccount.libraryRevision
+                            // Local playback edits only the matching local desktop-credential library,
+                            // never a separate Web API account.
+                            val saves = if (session.source == WatchSource.PLAYPLAY && localRevision != null) {
+                                song?.webUrl?.let { rememberLocalSaveActions(playPlayLibrary, it, active, localRevision) }
+                            } else {
+                                null
+                            }
                             LocalAudioRoute(
                                 onBack = { navigateTo(LibraryScreen) },
                                 interactive = active,
@@ -446,7 +454,8 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 trackUrl = song?.webUrl,
                                 watchQueue = queue,
                                 onPreviousLocal = { if (active) queue?.let { localQueue.previous(it.session) } },
-                                onNextLocal = { if (active) queue?.let { localQueue.next(it.session) } }
+                                onNextLocal = { if (active) queue?.let { localQueue.next(it.session) } },
+                                saves = saves
                             )
                         } else {
                             val snapshotAccount = account

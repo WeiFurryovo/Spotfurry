@@ -18,22 +18,23 @@ import com.weifurry.spotfurry.data.spotify.spotifyAlbumHint
 internal class SavedAlbumStore : ViewModel() {
     private var current: SavedAlbumPreview? = null
 
-    fun forAccount(account: Long, access: AlbumAccess): SavedAlbumPreview {
+    fun forAccount(account: Long, access: AlbumAccess, localRevision: Long? = null): SavedAlbumPreview {
         val existing = current
-        if (existing != null && existing.account == account && existing.access == access) return existing
-        return SavedAlbumPreview(account, access).also { current = it }
+        if (existing != null && existing.account == account && existing.access == access && existing.localRevision == localRevision) return existing
+        return SavedAlbumPreview(account, access, localRevision).also { current = it }
     }
 }
 
 internal enum class AlbumAccess { LOGIN, PERMISSION, READ }
 
-internal fun albumAccess(signedIn: Boolean, scopes: Set<String>?): AlbumAccess = when {
+internal fun albumAccess(signedIn: Boolean, scopes: Set<String>?, localAuthorized: Boolean = false): AlbumAccess = when {
+    localAuthorized -> AlbumAccess.READ
     !signedIn -> AlbumAccess.LOGIN
     scopes != null && "user-library-read" !in scopes -> AlbumAccess.PERMISSION
     else -> AlbumAccess.READ // Older sessions with unknown grants can still try the read.
 }
 
-internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess) {
+internal class SavedAlbumPreview(val account: Long, val access: AlbumAccess, val localRevision: Long? = null) {
     var pending by mutableStateOf(if (access == AlbumAccess.READ) SpotifyLibraryQuery(SavedAlbums) else null)
         private set
     var page by mutableStateOf<SpotifyLibraryPage?>(null)

@@ -91,6 +91,7 @@ internal fun LibraryReport.summary(read: LibraryRead): String {
         LibraryStatus.DATA -> "数据异常"
         LibraryStatus.NETWORK -> "网络异常"
         LibraryStatus.UNAVAILABLE -> "来源不可用"
+        LibraryStatus.STALE -> "接口已过期"
         LibraryStatus.FAILED -> "未完成"
     }
     return "$title · $source\n$outcome"

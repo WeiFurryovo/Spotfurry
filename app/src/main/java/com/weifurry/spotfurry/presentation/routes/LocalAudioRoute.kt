@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import com.weifurry.spotfurry.presentation.components.SpotifyCover
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import com.weifurry.spotfurry.audio.LocalDocument
 import com.weifurry.spotfurry.widevine.WidevineInput
@@ -79,7 +80,8 @@ internal fun LocalAudioRoute(
     onReselect: (() -> Unit)? = null,
     watchQueue: WatchQueueView? = null,
     onPreviousLocal: () -> Unit = {},
-    onNextLocal: () -> Unit = {}
+    onNextLocal: () -> Unit = {},
+    saves: SaveActions? = null
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -419,7 +421,7 @@ internal fun LocalAudioRoute(
         },
         timeLabel = if (detail == progress) progress else "$detail · $progress",
         onVolume = { showVolume = true },
-        endAction = menu
+        endAction = saves?.button ?: menu
     )
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
     val menuTitle = when {
@@ -436,6 +438,12 @@ internal fun LocalAudioRoute(
     }) { spec ->
         if (!showReport) {
             if (trackUrl != null) item(key = "track") { SpotifyCover(coverUrl, trackUrl) }
+            if (saves != null) item(key = "save") {
+                MenuTile(title = "加入歌单", icon = Icons.Filled.AddCircleOutline, onClick = {
+                    showMore = false
+                    saves.openLocations()
+                }, transformationSpec = spec)
+            }
             if (queue != null) item(key = "queue") {
                 MenuTile(title = queue.label, icon = queue.icon, onClick = {
                     showMore = false

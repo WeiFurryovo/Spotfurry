@@ -97,8 +97,20 @@ class SavedAlbumPreviewTest {
         assertNull(shelf.pending)
         assertTrue(SpotifySessionException("SCOPE").spotifyAlbumHint().contains("授权"))
         assertTrue(SpotifyApiException(429).spotifyAlbumHint().contains("请求过多"))
+        assertTrue(SpotifySessionException("HASH_STALE").spotifyAlbumHint().contains("过期"))
         shelf.refresh()
         assertEquals(first, shelf.pending)
         assertNull(shelf.error)
+    }
+
+    @Test fun localDesktopAuthorizationAllowsAlbumsWithoutWebLoginAndSeparatesRevisions() {
+        assertEquals(AlbumAccess.READ, albumAccess(signedIn = false, scopes = null, localAuthorized = true))
+        assertEquals(AlbumAccess.READ, albumAccess(signedIn = true, scopes = emptySet(), localAuthorized = true))
+        val localOne = store.forAccount(1L, AlbumAccess.READ, localRevision = 10L)
+        assertSame(localOne, store.forAccount(1L, AlbumAccess.READ, localRevision = 10L))
+        val localTwo = store.forAccount(1L, AlbumAccess.READ, localRevision = 11L)
+        assertNotSame(localOne, localTwo)
+        val webFallback = store.forAccount(1L, AlbumAccess.READ, localRevision = null)
+        assertNotSame(localTwo, webFallback)
     }
 }
