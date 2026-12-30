@@ -40,7 +40,7 @@ internal class WatchConnectService(
             combine(leases, enabled, accounts) { queue, allow, account ->
                 queue.eligible(allow, account.libraryRevision)
             }.distinctUntilChanged().collectLatest { lease ->
-                ReceiverSettings.status.value = ReceiverStatus.IDLE
+                ReceiverSettings.status.value = ReceiverReport(ReceiverStatus.IDLE)
                 if (lease == null) return@collectLatest
                 val job = kotlinx.coroutines.currentCoroutineContext()
                 fun valid() = job.isActive &&
@@ -60,6 +60,6 @@ internal class WatchConnectService(
 
     fun close() {
         scope.cancel()
-        ReceiverSettings.status.value = ReceiverStatus.IDLE
+        ReceiverSettings.status.value = ReceiverReport(ReceiverStatus.IDLE)
     }
 }

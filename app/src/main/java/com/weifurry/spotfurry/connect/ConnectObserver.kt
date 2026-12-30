@@ -34,6 +34,8 @@ internal sealed interface ConnectEvent {
 
 internal interface ConnectLink {
     val events: ReceiveChannel<ConnectEvent>
+    // Numeric status of the serialized device PUT only. Never use it as a playback receipt.
+    val deviceHttpStatus: Int? get() = null
     fun pulse(reply: Boolean): Boolean
     // Only the playback service arms a receiver. Observers never accept inbound controls.
     fun connected(): Boolean = true

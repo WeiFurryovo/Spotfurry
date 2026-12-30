@@ -251,10 +251,29 @@ class ConnectObserverTest {
         assertFalse(state.allowsPlay)
     }
 
+    @Test fun onlyEmptyReceiverSuccessCanSubstituteAnAckForACluster() {
+        fun read(code: Int, body: ByteArray, receiver: Boolean = true) = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid/").build())
+            .protocol(Protocol.HTTP_1_1).code(code).message("Test").body(body.toResponseBody()).build()
+            .use { readRegistration(it, allowEmpty = receiver) }
+        assertNull(read(204, byteArrayOf()))
+        for (text in listOf("", " \n\t\r ")) {
+            assertNull(read(200, text.encodeToByteArray()))
+            assertThrows(SpotifySessionException::class.java) { read(200, text.encodeToByteArray(), receiver = false) }
+        }
+        assertThrows(SpotifyApiException::class.java) { read(403, byteArrayOf()) }
+        for (body in listOf("{}", "null", "\u00a0", "{", """{"devices":null}""", " ".repeat(1_048_577))
+            .map { it.encodeToByteArray() } + listOf(byteArrayOf(0xc0.toByte(), 0x80.toByte()))) {
+            val error = assertThrows(SpotifySessionException::class.java) { read(200, body) }
+            assertEquals("DATA", error.reason)
+        }
+        assertEquals(DeviceCheck.Inactive, read(200, """{"devices":{}}""".encodeToByteArray())?.check)
+    }
+
     @Test fun registrationAcceptsRawJsonWithoutMimeAndLimitsNestingAndBytes() {
         fun response(text: String) = Response.Builder().request(Request.Builder().url("https://example.invalid/").build())
             .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(text.toResponseBody()).build()
-        response("""{"devices":{}}""").use { assertEquals(DeviceCheck.Inactive, readRegistration(it).check) }
+        response("""{"devices":{}}""").use { assertEquals(DeviceCheck.Inactive, readRegistration(it)?.check) }
         for (text in listOf("x".repeat(1_048_577), "[".repeat(1000), """{"error":"private"}""")) {
             val failure = assertThrows(SpotifySessionException::class.java) { response(text).use { readRegistration(it) } }
             assertEquals("DATA", failure.reason)

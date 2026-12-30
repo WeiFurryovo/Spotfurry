@@ -124,7 +124,8 @@ internal fun SettingsRoute(
     val context = LocalContext.current.applicationContext
     val receiver = ReceiverSettings.enabled(context)
     val receiverEnabled by receiver.collectAsStateWithLifecycle()
-    val receiverStatus by ReceiverSettings.status.collectAsStateWithLifecycle()
+    val receiverReport by ReceiverSettings.status.collectAsStateWithLifecycle()
+    val receiverStatus = receiverReport.status
     val playPlay by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
     val account by session.accountChanges.collectAsStateWithLifecycle()
     val diagnostics = rememberLibraryDiagnostics(session, library, account, playPlay)
@@ -163,7 +164,7 @@ internal fun SettingsRoute(
                         ReceiverStatus.CONNECTING -> "连接中"
                         ReceiverStatus.ONLINE -> "已连接"
                         ReceiverStatus.OTHER_ACTIVE -> "其他设备正在播放"
-                        ReceiverStatus.UNCONFIRMED -> "连接未确认"
+                        ReceiverStatus.UNCONFIRMED -> receiverReport.issue?.label ?: "连接未确认"
                         ReceiverStatus.FAILED -> "连接失败"
                         ReceiverStatus.DENIED -> "连接被拒绝"
                         ReceiverStatus.RATE_LIMITED -> "请求受限，请稍后再试"
@@ -175,6 +176,14 @@ internal fun SettingsRoute(
                     },
                     icon = toggle.asPaintable(), colors = browseColors(active = receiverEnabled)
                 )
+            }
+            if (receiverEnabled) receiverReport.code?.let { code ->
+                item(key = "receiver-diagnostic") {
+                    Text(
+                        "遥控诊断：$code", modifier = Modifier.fillMaxWidth(.9f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall, color = SpotfurryColors.TextSecondary
+                    )
+                }
             }
             if (receiverEnabled && receiverStatus == ReceiverStatus.ONLINE) {
                 item(key = "receiver-name") {

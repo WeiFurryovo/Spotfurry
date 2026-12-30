@@ -4,6 +4,7 @@ import com.weifurry.spotfurry.data.spotify.LibraryBinding
 import com.weifurry.spotfurry.data.spotify.LibraryOrigin
 import com.weifurry.spotfurry.data.spotify.SpotifyApiException
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
+import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.WatchPhase
 import java.io.IOException
@@ -28,7 +29,8 @@ import org.junit.Test
 /** The fake service echoes PUTs as clusters. These tests deliberately need no login or audio. */
 class ConnectReceiverTest {
     private val account = LibraryBinding(LibraryOrigin.LOCAL, 7)
-    private val statuses = mutableListOf<ReceiverStatus>()
+    private val reports = mutableListOf<ReceiverReport>()
+    private val statuses get() = reports.map { it.status }
     private val changes = MutableStateFlow(0)
     private var current = true
     private var clock = 1000L
@@ -64,7 +66,8 @@ class ConnectReceiverTest {
         var live = true
         var device = ""
         var armed: Long? = null
-        var registered: suspend () -> ConnectCluster = { empty }
+        override var deviceHttpStatus: Int? = 200
+        var registered: suspend () -> ConnectCluster? = { empty }
         var response: suspend (JsonObject) -> ConnectCluster? = { echo(it) }
         val puts = mutableListOf<JsonObject>()
         val replies = mutableListOf<Boolean>()
@@ -113,7 +116,7 @@ class ConnectReceiverTest {
                 links[index++]
             }
             ConnectReceiver(transport, "Watch", ConnectTiming(helloMs = hello, backoffMs = backoff),
-                { clock }, { clock + 123456L }).run(owner, player, changes.map { Unit }, { current }, statuses::add)
+                { clock }, { clock + 123456L }).run(owner, player, changes.map { Unit }, { current }, reports::add)
         }
     private suspend fun settle() { repeat(6) { yield() } }
 
@@ -161,6 +164,137 @@ class ConnectReceiverTest {
         withTimeout(1000) { start(link).join() }
         assertEquals(1, link.puts.size)
         assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+    }
+
+    @Test fun ackDrainsAlreadyBufferedSnapshotBeforeFirstActivePut() = runBlocking {
+        val link = Link().apply {
+            registered = {
+                deviceHttpStatus = 204
+                send(ReceiverAction.Pause)
+                push(empty)
+                null
+            }
+            response = { deviceHttpStatus = 200; echo(it) }
+        }
+        val job = start(link)
+        assertEquals(listOf("false", "true"), link.puts.map { it["is_active"].toString() })
+        assertEquals(listOf(false), link.replies)
+        assertTrue(actions.isEmpty())
+        assertEquals(state.session, link.armed)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        assertNull(reports.last().code)
+        job.cancelAndJoin()
+        assertTrue(link.closed)
+    }
+
+    @Test fun delayedSnapshotAndPlaybackEchoAreTwoIndependentGates() = runBlocking {
+        val link = Link().apply { registered = { null }; response = { null } }
+        val job = start(link)
+        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
+        assertFalse(link.closed)
+        clock += 1600
+        playing = state.copy(positionMs = 2100)
+        changes.value++
+        link.events.trySend(ConnectEvent.Ping)
+        link.send(ReceiverAction.Pause)
+        settle()
+        assertEquals(1, link.puts.size)
+        assertEquals(listOf(true), link.pulses)
+        assertEquals(listOf(false), link.replies)
+        assertNull(link.armed)
+        link.push(empty)
+        settle()
+        assertEquals(2, link.puts.size)
+        assertEquals(2100L, link.echo().playback?.positionMs)
+        assertNull(link.armed)
+        clock += 1600 // This would be past the first deadline; the active PUT has its own window.
+        link.send(ReceiverAction.Pause, 2)
+        link.push(link.echo())
+        settle()
+        assertEquals(listOf(false, false), link.replies)
+        assertTrue(actions.isEmpty())
+        assertEquals(state.session, link.armed)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        link.send(ReceiverAction.Pause, 3)
+        settle()
+        assertEquals(listOf(ReceiverAction.Pause), actions)
+        job.cancelAndJoin()
+    }
+
+    @Test fun ackWithoutSnapshotCannotActivateOrExtendDeadlineOnPingsOrDirtySignals() = runBlocking {
+        for (http in listOf(204, 200)) {
+            val link = Link().apply { deviceHttpStatus = http; registered = { null } }
+            val job = start(link)
+            clock += 1999
+            changes.value++
+            link.events.trySend(ConnectEvent.Ping)
+            settle()
+            assertFalse(link.closed)
+            assertEquals(1, link.puts.size)
+            clock++
+            link.push(empty) // A late push is not a grant, even if it wakes the select.
+            withTimeout(1000) { job.join() }
+            assertTrue(link.closed)
+            assertNull(link.armed)
+            assertEquals(1, link.puts.size)
+            assertEquals(ReceiverStatus.UNCONFIRMED, statuses.last())
+            assertEquals("R01-${http}A", reports.last().code)
+        }
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun heartbeatCannotPromoteAnAckToAnActivationGrant() = runBlocking {
+        val link = Link().apply { registered = { null } }
+        val job = start(link, hello = 45_000)
+        clock += 30_000
+        changes.value++
+        settle()
+        assertEquals(listOf(false), link.pulses)
+        link.events.trySend(ConnectEvent.Pong)
+        settle()
+        assertEquals(1, link.puts.size)
+        assertNull(link.armed)
+        job.cancelAndJoin()
+        assertTrue(link.closed)
+    }
+
+    @Test fun ackDoesNotOverrideACompetingOrAmbiguousBufferedClaim() = runBlocking {
+        val stamped = parse("""{"timestamp":100,"devices":{}}""")
+        val ambiguous = parse("""{"active_device_id":"unknown","devices":{}}""")
+        for (claim in listOf(other(), ambiguous)) {
+            val link = Link().apply { registered = { push(stamped); push(claim); null } }
+            withTimeout(1000) { start(link).join() }
+            assertEquals(1, link.puts.size)
+            assertNull(link.armed)
+            if (claim === ambiguous) assertEquals("R03-200A+", reports.last().code)
+            else assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+        }
+        val racing = Link().apply { registered = { stamped }; response = { push(other()); null } }
+        withTimeout(1000) { start(racing).join() }
+        assertEquals(2, racing.puts.size)
+        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun stoppedOrRevokedWhileWaitingForFirstSnapshotClosesWithoutActivation() = runBlocking {
+        val stopped = Link().apply { registered = { null } }
+        val waiting = start(stopped)
+        playing = null
+        changes.value++
+        settle()
+        assertTrue(stopped.closed)
+        assertEquals(1, stopped.puts.size)
+        assertEquals(ReceiverStatus.IDLE, statuses.last())
+        waiting.cancelAndJoin()
+        playing = state
+        val revoked = Link().apply { registered = { null } }
+        val job = start(revoked)
+        current = false
+        revoked.push(empty)
+        withTimeout(1000) { job.join() }
+        assertTrue(revoked.closed)
+        assertEquals(1, revoked.puts.size)
+        assertFalse(ReceiverStatus.ONLINE in statuses)
     }
 
     @Test fun httpSuccessAloneDoesNotArmControls() = runBlocking {
@@ -290,6 +424,95 @@ class ConnectReceiverTest {
         assertEquals(ReceiverStatus.UNCONFIRMED, statuses.last())
         assertFalse(statuses.contains(ReceiverStatus.ONLINE))
         assertEquals(2, link.puts.size)
+    }
+
+    @Test fun pendingFirstEchoCannotReassertOrRenewTheWindowOnLocalChanges() = runBlocking {
+        val link = Link().apply { response = { deviceHttpStatus = 204; null } }
+        val job = start(link)
+        clock += 1500
+        playing = state.copy(shuffle = true)
+        changes.value++
+        settle()
+        assertEquals(2, link.puts.size)
+        clock += 500
+        changes.value++
+        withTimeout(1000) { job.join() }
+        assertEquals("P07-204A", reports.last().code)
+        assertTrue(link.closed)
+        val moved = Link().apply { response = { null } }
+        val second = start(moved)
+        playing = state.copy(session = 12)
+        changes.value++
+        withTimeout(1000) { second.join() }
+        assertEquals(2, moved.puts.size)
+        assertEquals(ReceiverIssue.CHANGED, reports.last().issue)
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun hangingActivationPutIsCancelledOnceWithoutTreatingTimeoutAsAnAck() = runBlocking {
+        val link = Link().apply {
+            response = { deviceHttpStatus = null; CompletableDeferred<ConnectCluster>().await() }
+        }
+        withTimeout(2000) { start(link, hello = 150, backoff = listOf(0)).join() }
+        assertEquals(2, link.puts.size)
+        assertEquals(1, refreshes.size)
+        assertEquals("P07", reports.last().code)
+        assertNull(link.armed)
+        assertTrue(link.closed)
+    }
+
+    @Test fun pendingPlaybackEchoExplainsAbsentDeviceTrackAndInstanceWithoutExposingIds() = runBlocking {
+        for (expected in listOf(ReceiverIssue.NOT_LISTED, ReceiverIssue.INACTIVE, ReceiverIssue.TRACK,
+            ReceiverIssue.INSTANCE, ReceiverIssue.PERMISSION)) {
+            val link = Link().apply {
+                response = { body ->
+                    val playerState = body.getValue("device").jsonObject.getValue("player_state").jsonObject
+                    val playerText = when (expected) {
+                        ReceiverIssue.TRACK -> playerState.toString().replace(state.song.id, "c".repeat(22))
+                        ReceiverIssue.INSTANCE -> playerState.toString().replace(
+                            playerState.getValue("playback_id").jsonPrimitive.content, "different-instance")
+                        else -> playerState.toString()
+                    }
+                    when (expected) {
+                        ReceiverIssue.NOT_LISTED -> empty
+                        ReceiverIssue.INACTIVE -> parse("""{"devices":{"$device":{}}}""")
+                        else -> parse("""{"active_device_id":"$device","devices":{"$device":{
+                            "capabilities":{"is_controllable":${expected != ReceiverIssue.PERMISSION}}}},
+                            "player_state":$playerText}""")
+                    }
+                }
+            }
+            val job = start(link)
+            assertNull(link.armed)
+            clock += 2001
+            changes.value++
+            withTimeout(1000) { job.join() }
+            val report = reports.last()
+            assertEquals(ReceiverStatus.UNCONFIRMED, report.status)
+            assertEquals(expected, report.issue)
+            assertEquals("P${expected.number}-200", report.code)
+            assertFalse(report.toString().contains(link.device))
+            assertTrue(link.closed)
+        }
+        assertFalse(ReceiverStatus.ONLINE in statuses)
+    }
+
+    @Test fun formatAndSessionErrorsAreScopedToTheFailingStageAndNeverEchoUnknownText() = runBlocking {
+        val malformed = Link().apply { registered = { throw SpotifySessionException("DATA") } }
+        start(malformed).join()
+        assertEquals("R02-200", reports.last().code)
+        assertEquals(1, malformed.puts.size)
+        val denied = Link().apply { response = { throw SpotifyApiException(403) } }
+        start(denied).join()
+        assertEquals("P12-403", reports.last().code)
+        assertEquals(ReceiverStatus.DENIED, statuses.last())
+        val changed = Link().apply { registered = { deviceHttpStatus = null; throw SpotifySessionException("CHANGED") } }
+        start(changed).join()
+        assertEquals("R10", reports.last().code)
+        val unknown = Link().apply { response = { throw SpotifySessionException("do-not-display") } }
+        start(unknown).join()
+        assertEquals("P12-200", reports.last().code)
+        assertFalse(reports.toString().contains("do-not-display"))
     }
 
     @Test fun revokedAccountAndCancellationDuringPutCannotLeaveControlsOrABackgroundSocket() = runBlocking {

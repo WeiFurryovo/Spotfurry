@@ -9,6 +9,42 @@ internal enum class ReceiverStatus {
     IDLE, CONNECTING, ONLINE, OTHER_ACTIVE, UNCONFIRMED, FAILED, DENIED, RATE_LIMITED
 }
 
+internal enum class ReceiverStage(val tag: String) {
+    SESSION("S"), HELLO("H"), REGISTER("R"), PUBLISH("P"), LIVE("L")
+}
+
+internal enum class ReceiverIssue(val number: String, val label: String) {
+    NO_SNAPSHOT("01", "未收到设备列表"),
+    DATA("02", "设备数据格式异常"),
+    OWNERSHIP("03", "活跃设备不明确"),
+    PERMISSION("04", "未确认控制权限"),
+    NOT_LISTED("05", "未找到本机设备"),
+    INACTIVE("06", "本机未激活"),
+    NO_ECHO("07", "未收到播放回显"),
+    TRACK("08", "播放曲目未匹配"),
+    INSTANCE("09", "播放实例未匹配"),
+    CHANGED("10", "会话已变更"),
+    ACCOUNT("11", "本机账号不可用"),
+    REQUEST("12", "请求失败"),
+    LINK("13", "连接中断")
+}
+
+/** Only fixed labels and bounded HTTP codes reach the settings screen; nothing is persisted. */
+internal data class ReceiverReport(
+    val status: ReceiverStatus, val issue: ReceiverIssue? = null,
+    val stage: ReceiverStage = ReceiverStage.SESSION, val http: Int? = null,
+    val ackOnly: Boolean = false, val pushed: Boolean = false
+) {
+    val code: String? get() = issue?.let {
+        buildString {
+            append(stage.tag).append(it.number)
+            if (http != null && http in 100..599) append('-').append(http)
+            if (ackOnly) append('A')
+            if (pushed) append('+')
+        }
+    }
+}
+
 internal object ReceiverSettings {
     private const val KEY_ENABLED = "enabled"
     private val optIn = MutableStateFlow(false)
@@ -16,7 +52,7 @@ internal object ReceiverSettings {
     private var initialized = false
 
     // Only the opt-in persists. The service reports the live connection state.
-    val status: MutableStateFlow<ReceiverStatus> = MutableStateFlow(ReceiverStatus.IDLE)
+    val status = MutableStateFlow(ReceiverReport(ReceiverStatus.IDLE))
 
     private fun preferences(context: Context) =
         context.applicationContext.getSharedPreferences("connect_receiver", Context.MODE_PRIVATE)

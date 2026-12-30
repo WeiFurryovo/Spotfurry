@@ -92,12 +92,19 @@ private fun Response.rejected(): SpotifyApiException {
     return SpotifyApiException(code)
 }
 
-internal fun readRegistration(response: Response): ConnectCluster {
+// null acknowledges the PUT, never an empty list of devices. Only a receiver can wait
+// for a push instead of a 200 body. Nonempty malformed data must still fail closed.
+internal fun readRegistration(response: Response, allowEmpty: Boolean = false): ConnectCluster? {
+    if (!response.isSuccessful) throw response.rejected()
+    if (response.code == 204) return null
     val source = response.body?.source() ?: throw IOException()
     if (source.request(1_048_577L)) throw SpotifySessionException("DATA")
     return try {
         val text = source.readByteArray().decodeToString(throwOnInvalidSequence = true)
+        if (allowEmpty && text.all { it == ' ' || it == '\t' || it == '\n' || it == '\r' }) return null
         ConnectCluster.parse(requireNotNull(DealerFrame.parseObject(text)))
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        throw SpotifySessionException("DATA")
     } catch (_: IllegalArgumentException) {
         throw SpotifySessionException("DATA")
     }
@@ -108,6 +115,8 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
     private val alive = AtomicBoolean(true)
     private val pending = AtomicReference<Call?>(null)
     @Volatile private var commandSession: Long? = null
+    @Volatile override var deviceHttpStatus: Int? = null
+        private set
 
     override fun connected() = alive.get() && sameAccount()
     override fun acceptCommandsFor(session: Long?) { commandSession = session }
@@ -168,6 +177,8 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
 
     override suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster? {
         val register = request.method == "PUT" && request.path.startsWith("/connect-state/v1/devices/")
+        val receiver = register && !request.path.substringAfterLast('/').startsWith("hobs_")
+        if (register) deviceHttpStatus = null
         val call = call(id, request)
         if (!pending.compareAndSet(null, call)) throw SpotifySessionException("CHANGED")
         try {
@@ -182,8 +193,9 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
                     override fun onResponse(call: Call, response: Response) {
                         val result = try {
                             response.use {
+                                if (register) deviceHttpStatus = it.code
                                 if (!it.isSuccessful) throw it.rejected()
-                                Result.success(if (register && it.code != 204) readRegistration(it) else null)
+                                Result.success(if (register) readRegistration(it, allowEmpty = receiver) else null)
                             }
                         } catch (e: SpotifyApiException) {
                             if (!register && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
