@@ -24,7 +24,8 @@ internal class ContinuationLoadControl : DefaultLoadControl(
     2_500, DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_FOR_LOCAL_PLAYBACK_MS,
     3 * 1024 * 1024, DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
     DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS_FOR_LOCAL_PLAYBACK, 0, false,
-    mapOf(PlayerId.PRELOAD.name to DEFAULT_TARGET_BUFFER_BYTES_FOR_PRELOAD)
+    // One short audio prefix only. This is the allocator's target, not a hard heap limit.
+    mapOf(PlayerId.PRELOAD.name to 512 * 1024)
 ) {
     // The application looper arms this for a unique service media ID, never a catalog ID.
     @Volatile var startingItem: String? = null

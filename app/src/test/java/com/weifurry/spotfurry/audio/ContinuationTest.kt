@@ -1,5 +1,9 @@
 package com.weifurry.spotfurry.audio
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -68,6 +72,61 @@ class ContinuationTest {
         probe.advancing(4)
         assertEquals(ContinuationTiming(12, 441, 51), probe.latest.value)
         assertEquals(504L, probe.latest.value?.totalMs)
+    }
+
+    @Test fun firstAcceptedStartOwnsThePreparationOutcomeThroughAudioOutput() {
+        var clock = 0L
+        val probe = ContinuationProbe { clock }
+        probe.ended()
+        clock += 7
+        probe.starting(1, AheadStatus.READY)
+        probe.starting(1, AheadStatus.FAILED)
+        probe.starting(2, AheadStatus.LATE)
+        clock += 20
+        probe.playing(2)
+        assertNull(probe.latest.value)
+        probe.playing(1)
+        assertEquals(ContinuationTiming(7, 20, ahead = AheadStatus.READY), probe.latest.value)
+        clock += 3
+        probe.advancing(1)
+        assertEquals(ContinuationTiming(7, 20, 3, AheadStatus.READY), probe.latest.value)
+    }
+
+    @Test fun replacementAndCancellationDoNotLeakPreparationOutcomes() {
+        var clock = 0L
+        val probe = ContinuationProbe { clock }
+        probe.ended()
+        probe.starting(1, AheadStatus.LATE)
+        probe.playing(1)
+        assertEquals(AheadStatus.LATE, probe.latest.value?.ahead)
+        probe.ended()
+        probe.starting(2, AheadStatus.FAILED)
+        clock += 8
+        probe.playing(2)
+        probe.advancing(1)
+        assertEquals(ContinuationTiming(0, 8, ahead = AheadStatus.FAILED), probe.latest.value)
+        probe.cancel()
+        probe.ended()
+        probe.starting(3)
+        probe.advancing(2)
+        probe.playing(3)
+        assertEquals(AheadStatus.COLD, probe.latest.value?.ahead)
+    }
+
+    @Test fun publishingOutputDoesNotCancelAReentrantStart() = runBlocking {
+        val probe = ContinuationProbe { 0L }
+        probe.ended()
+        probe.starting(1, AheadStatus.READY)
+        probe.playing(1)
+        val observer = launch(Dispatchers.Unconfined) {
+            probe.latest.first { it?.outputMs != null }
+            probe.ended()
+            probe.starting(2, AheadStatus.LATE)
+        }
+        probe.advancing(1)
+        assertTrue(observer.isCompleted)
+        probe.playing(2)
+        assertEquals(ContinuationTiming(0, 0, ahead = AheadStatus.LATE), probe.latest.value)
     }
 
     @Test fun explicitChangesAndInterruptionsCannotFabricateAnAutomaticSample() {

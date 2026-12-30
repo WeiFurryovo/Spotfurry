@@ -24,6 +24,7 @@ import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
 import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
+import com.weifurry.spotfurry.audio.AheadStatus
 import com.weifurry.spotfurry.audio.continuationProbe
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryClient
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
@@ -143,11 +144,26 @@ internal fun SettingsRoute(
             libraryDiagnosticRows(diagnostics)
             timing?.let { sample ->
                 item(key = "continuation-timing") {
-                    val output = sample.outputMs?.let { "输出回调 +$it ms" } ?: "暂无输出回调"
                     val target = if (sample.outputMs != null) "输出回调" else "播放就绪"
-                    Text("上次续播至$target\n${sample.totalMs} ms\n调度 ${sample.dispatchMs} ms\n准备 ${sample.prepareMs} ms\n$output",
+                    val ahead = when (sample.ahead) {
+                        AheadStatus.COLD -> "未提前准备"
+                        AheadStatus.READY -> "已复用预备项"
+                        AheadStatus.LATE -> "预备未完成，常规启动"
+                        AheadStatus.FAILED -> "预备失败，常规启动"
+                    }
+                    Text(
+                        "上次续播至$target\n${sample.totalMs} ms\n$ahead",
                         modifier = Modifier.fillMaxWidth(.86f), textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodySmall, color = SpotfurryColors.TextSecondary)
+                        style = MaterialTheme.typography.bodySmall, color = SpotfurryColors.TextSecondary
+                    )
+                }
+                item(key = "continuation-stages") {
+                    val output = sample.outputMs?.let { "输出回调 +$it ms" } ?: "暂无输出回调"
+                    Text(
+                        "调度 ${sample.dispatchMs} ms\n准备 ${sample.prepareMs} ms\n$output",
+                        modifier = Modifier.fillMaxWidth(.86f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall, color = SpotfurryColors.TextSecondary
+                    )
                 }
             }
             item { Chip("开发者选项", onOpenLabTools, icon = Icons.Filled.Tune.asPaintable(), colors = colors) }

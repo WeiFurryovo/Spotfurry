@@ -5,17 +5,27 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal val continuationProbe = ContinuationProbe { android.os.SystemClock.elapsedRealtime() }
 
-/** Milliseconds only, last automatic handoff in this process. No identifiers or media data. */
-internal data class ContinuationTiming(val dispatchMs: Long, val prepareMs: Long, val outputMs: Long? = null) {
+/** Preparation outcome at handoff. Only READY means the prepared item was used. */
+internal enum class AheadStatus { COLD, READY, LATE, FAILED }
+
+/** Last automatic handoff in this process. No identifiers or media data. */
+internal data class ContinuationTiming(
+    val dispatchMs: Long,
+    val prepareMs: Long,
+    val outputMs: Long? = null,
+    val ahead: AheadStatus = AheadStatus.COLD
+) {
     val totalMs get() = dispatchMs + prepareMs + (outputMs ?: 0L)
 }
 
 /** Main looper. An explicit skip, an interrupted start, or a stale event is not a gap sample. */
 internal class ContinuationProbe(private val now: () -> Long) {
+    private class Attempt(val id: Long, val startMs: Long, val ahead: AheadStatus) {
+        var playingMs: Long? = null
+    }
+
     private var endMs: Long? = null
-    private var startMs: Long? = null
-    private var playingMs: Long? = null
-    private var attempt: Long? = null
+    private var attempt: Attempt? = null
     private val last = MutableStateFlow<ContinuationTiming?>(null)
     val latest = last.asStateFlow()
 
@@ -24,32 +34,32 @@ internal class ContinuationProbe(private val now: () -> Long) {
         endMs = now()
     }
 
-    fun starting(id: Long) {
-        if (endMs == null || startMs != null) return
-        startMs = now()
-        attempt = id
+    fun starting(id: Long, ahead: AheadStatus = AheadStatus.COLD) {
+        if (endMs == null || attempt != null) return
+        attempt = Attempt(id, now(), ahead)
     }
 
     fun playing(id: Long) {
-        if (id != attempt || playingMs != null) return
+        val current = attempt ?: return
+        if (id != current.id || current.playingMs != null) return
         val end = endMs ?: return
-        val start = startMs ?: return
         val ready = now()
-        playingMs = ready
-        last.value = ContinuationTiming(start - end, ready - start)
+        current.playingMs = ready
+        last.value = ContinuationTiming(current.startMs - end, ready - current.startMs, ahead = current.ahead)
     }
 
     fun advancing(id: Long) {
-        if (id != attempt) return
-        val ready = playingMs ?: return
-        last.value = last.value?.copy(outputMs = now() - ready)
+        val current = attempt ?: return
+        if (id != current.id) return
+        val ready = current.playingMs ?: return
+        val completed = last.value?.copy(outputMs = now() - ready)
+        // A collector may start the next handoff synchronously when we publish.
         cancel()
+        last.value = completed
     }
 
     fun cancel() {
         endMs = null
-        startMs = null
-        playingMs = null
         attempt = null
     }
 }

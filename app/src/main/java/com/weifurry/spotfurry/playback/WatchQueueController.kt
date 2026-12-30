@@ -8,10 +8,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+
+/** Identity, not the catalog ID or even the slot, distinguishes successive plans. */
+internal class WatchAhead(val owner: Long, val item: WatchQueueItem)
 
 internal data class WatchQueueView(
     val session: Long,
@@ -44,6 +48,8 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
     ) {
         var upcoming: List<WatchQueueOrder> = emptyList()
         var next: WatchQueueOrder? = null
+        val planned get() = if (repeat == RepeatMode.Track) order else next
+        var dispatch: WatchQueueItem? = null
         var interrupted = 0L
         var ending = false
         var automatic = false
@@ -52,9 +58,49 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
 
     private val state = MutableStateFlow<WatchQueueView?>(null)
     val view = state.asStateFlow()
+    private val candidate = MutableStateFlow<WatchAhead?>(null)
+    val ahead: StateFlow<WatchAhead?> = candidate.asStateFlow()
     private var session: Session? = null
     private var preview: Job? = null
     private var switching = false
+
+    private fun live(current: Session): Boolean {
+        val active = hub.active.value ?: return false
+        return current === session && active.id == current.id && active.source == WatchSource.PLAYPLAY &&
+            active.track.catalogTrackId == current.order.item.song.id && active.track.phase == current.phase &&
+            current.ports.valid()
+    }
+
+    private fun offer(current: Session) {
+        val target = current.planned ?: return
+        if (switching || current.ending || current.phase != WatchPhase.PLAYING ||
+            candidate.value != null || !live(current)) return
+        candidate.value = WatchAhead(current.id, target.item)
+    }
+
+    /** A read-only capability check. The provider can synchronously invalidate the plan. */
+    fun mayPrepare(target: WatchAhead): Boolean {
+        val current = session ?: return false
+        val plan = current.planned ?: return false
+        val ports = current.ports
+        fun valid() = !switching && !current.ending && current.id == target.owner &&
+            current.phase == WatchPhase.PLAYING && candidate.value === target && current.planned === plan &&
+            plan.item == target.item && live(current)
+        if (!valid()) return false
+        val selection = SpotifySelection(plan.item.song, ports.account, plan.seed)
+        return ports.router.watchAccess(selection) == SpotifyWatchAccess.READY && valid()
+    }
+
+    /** Only the actual automatic START may reuse this occurrence, including while the old owner waits. */
+    fun handoff(id: Long, trackId: String): WatchAhead? {
+        val current = session ?: return null
+        val target = candidate.value ?: return null
+        return target.takeIf {
+            switching && current.automatic && current.ending && current.id == id && it.owner == id &&
+                current.phase != WatchPhase.PAUSED && current.dispatch == it.item &&
+                it.item.song.id == trackId && live(current)
+        }
+    }
 
     fun owns(id: Long) = session?.let { it.id == id && it.ports.valid() } == true
     fun ending(id: Long) = session?.let { it.id == id && it.ending } == true
@@ -70,15 +116,22 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             preview = null
             state.value = null
             session = null
+            candidate.value = null
             old.lookup?.cancel()
             return
         }
-        // A pause/focus loss during lookup invalidates dispatch, even if followed by resume.
-        if (active.track.phase == WatchPhase.PAUSED && old.phase != WatchPhase.PAUSED) {
-            old.interrupted++
-            old.lookup?.cancel()
-        }
+        if (active.track.phase == old.phase) return
         old.phase = active.track.phase
+        when (old.phase) {
+            WatchPhase.PLAYING -> offer(old)
+            WatchPhase.WAITING -> if (!old.automatic) candidate.value = null
+            WatchPhase.PAUSED -> {
+                // A pause/focus loss during lookup invalidates dispatch, even if followed by resume.
+                old.interrupted++
+                candidate.value = null
+                old.lookup?.cancel()
+            }
+        }
     }
 
     fun accountChanged() = published(hub.active.value)
@@ -147,13 +200,14 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         if (switching || !owns(id)) return
         val chosen = when {
             slot != null -> old.upcoming.firstOrNull { it.item.slot == slot } ?: return
-            natural && old.repeat == RepeatMode.Track -> old.order
-            forward -> old.next  // Preserve the resolved slot even after page-cache eviction.
+            natural -> old.planned
+            // A one-item loop is an automatic plan, not an extra manual preview slot.
+            forward -> old.next?.takeUnless { it === old.order }
             else -> null
         }
         val change = old.interrupted
         fun valid() = session === old && old.interrupted == change && old.ports.valid()
-        begin()
+        begin(natural)
         scope.launch {
             try {
                 if (!valid()) return@launch
@@ -177,8 +231,9 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         }
     }
 
-    private fun begin() {
+    private fun begin(natural: Boolean = false) {
         switching = true
+        if (!natural) candidate.value = null
         preview?.cancel()
         state.value = state.value?.copy(busy = true, message = null)
     }
@@ -191,6 +246,9 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         if (old != null && session === old) {
             val message = state.value?.message
             refresh(old, message)
+        } else {
+            // Repeat-track and an immediate preview may already have resolved during start().
+            session?.let(::offer)
         }
     }
 
@@ -203,7 +261,10 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         val song = target.item.song
         val expectedId = hub.nextSessionId
         ports.metadata(song)
-        val result = ports.router.requestOnWatch(SpotifySelection(song, ports.account, target.seed), old?.id, ::valid)
+        if (old?.automatic == true) old.dispatch = target.item
+        val result = try {
+            ports.router.requestOnWatch(SpotifySelection(song, ports.account, target.seed), old?.id, ::valid)
+        } finally { old?.dispatch = null }
         if (!ports.valid()) return WatchStartResult.Changed
         if (result != WatchStartResult.Playing && result != WatchStartResult.Paused) return result
         val live = hub.active.value
@@ -223,12 +284,15 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         val repeat = current.repeat
         current.upcoming = emptyList()
         current.next = null
+        candidate.value = null
         val initial = WatchQueueView(current.id, order.page.feed.label, order.item, emptyList(),
             order.shuffle, repeat, canPrevious = true, canNext = true, busy = false,
             message = message, sourceKey = order.page.sourceKey)
         state.value = initial
+        offer(current) // Repeat-track needs no page lookup.
         preview = scope.launch {
-            fun valid() = isActive && current === session && current.ports.valid()
+            fun valid() = isActive && current === session && current.order === order &&
+                current.repeat == repeat && current.ports.valid()
             var previousUnknown = false
             val previous = order.step(false, repeat) { offset ->
                 current.pages.cached(offset).also { if (it == null) previousUnknown = true }
@@ -244,10 +308,13 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
                         current.pages.cached(offset) ?: if (budget-- > 0) current.pages.get(offset, ::valid)
                         else { more = true; null }
                     } ?: break
+                    // Even a one-item loop has an automatic successor, but no extra UI row.
+                    if (rows.isEmpty() && valid()) {
+                        current.next = next
+                        offer(current)
+                    }
                     if (next.item.slot == order.item.slot) break
                     if (rows.any { it.item.slot == next.item.slot }) break
-                    // Do not wait for the rest of the preview to resolve the next occurrence.
-                    if (rows.isEmpty() && valid()) current.next = next
                     rows.add(next)
                     cursor = next
                 }

@@ -41,6 +41,8 @@ import com.weifurry.spotfurry.widevine.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -67,6 +69,8 @@ class LocalAudioService : MediaSessionService() {
     private lateinit var renderers: TrialRenderers
     private val diagnostics = TrialDiagnostics { lastReport.value = it }
     private val loadControl = ContinuationLoadControl()
+    private var ahead: ContinuationPreparer? = null
+    private var adopted: PreparedItem? = null
     private val checkRoute = Runnable {
         if (exoPlayer?.isPlaying == true) renderers.sampleOutput()
     }
@@ -158,13 +162,16 @@ class LocalAudioService : MediaSessionService() {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build()
 
-        val player =
+        // Build with the same renderers, playback looper and allocator as the one-item preparer.
+        val preload = DefaultPreloadManager.Builder(this) { _: Int ->
+            DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(1_500L)
+        }.setRenderersFactory(renderers).setLoadControl(loadControl)
+        val player = preload.buildExoPlayer(
             ExoPlayer.Builder(this, renderers)
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
                 .setHandleAudioBecomingNoisy(true)
-                .setLoadControl(loadControl)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
-                .build()
+        )
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         val localTracks = player.trackSelectionParameters
@@ -203,14 +210,8 @@ class LocalAudioService : MediaSessionService() {
                         player.trackSelectionParameters = if (online != null) networkTracks else localTracks
                         player.setWakeMode(if (online != null || playplay != null) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                         if (source != null) {
-                            val media = source.create(this@LocalAudioService, mainHandler) {
-                                if (sessionSource === source && player.currentMediaItem?.mediaId == source.mediaId) {
-                                    monitor?.licensed()
-                                    source.gate.onLicense()
-                                    startWhenReady(source)
-                                }
-                            }
-                            player.setMediaSource(media)
+                            val warm = adopted?.takeIf { it.source === source }
+                            player.setMediaSource(warm?.media ?: mediaFor(source))
                             player.prepare()
                         } else {
                             player.setMediaItem(buildLocalMediaItem(index))
@@ -308,6 +309,18 @@ class LocalAudioService : MediaSessionService() {
                 onSnapshotChanged = ::publishSnapshot
             )
         engine = coordinator
+        ahead = ContinuationPreparer(player, mainHandler, watchPlayback.queue, preload,
+            safe = { target ->
+                publisher.liveId == target.owner && coordinator.snapshot.phase == TrialPhase.PLAYING &&
+                    playplay?.mediaId == player.currentMediaItem?.mediaId && playplay != null &&
+                    hasAllowedMediaOutput()
+            },
+            create = { target ->
+                val song = target.item.song
+                catalogSource(PlayPlayTrackRequest(song.id, song.name, song.artists.ifBlank { "Spotify" }))
+            },
+            mediaFor = ::mediaFor
+        )
 
         player.addListener(
             object : Player.Listener {
@@ -536,6 +549,7 @@ class LocalAudioService : MediaSessionService() {
                                     PlayPlayTrackRequest(trackId, title, artist)
                                 } else null
                                 val automatic = previous != null && watchPlayback.queue.automatic(previous)
+                                var pick: AheadPick<PreparedItem>? = null
                                 if (previous != null) {
                                     // Validate the whole request first. No suspension or owner gap between
                                     // releasing the old item and starting the new one on the main looper.
@@ -543,6 +557,12 @@ class LocalAudioService : MediaSessionService() {
                                         coordinator.onOutputDisconnected()
                                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
                                     }
+                                    // The command, owner, authorization and output are already validated.
+                                    // Take before the old publisher retires and invalidates its queue.
+                                    val target = if (automatic && playPlayRequest != null) {
+                                        watchPlayback.queue.handoff(previous, playPlayRequest.trackId)
+                                    } else null
+                                    pick = ahead?.take(target)
                                     replacing = true
                                     try {
                                         if (watchPlayback.queue.ending(previous)) coordinator.onTrackEnded()
@@ -550,19 +570,17 @@ class LocalAudioService : MediaSessionService() {
                                     } finally { replacing = false }
                                 }
                                 document = file
+                                adopted = pick?.item
                                 sessionSource = when {
                                     stream != null -> OnlineMediaSource(stream, "online-${++sourceSerial}")
                                     input != null -> WidevineMediaSource(input, "widevine-${++sourceSerial}")
-                                    playPlayRequest != null -> PlayPlayMediaSource(
-                                        playPlayRequest,
-                                        playPlayClient,
-                                        "playplay-${++sourceSerial}"
-                                    )
+                                    playPlayRequest != null -> adopted?.source ?: catalogSource(playPlayRequest)
                                     else -> null
                                 }
                                 startAttempt = args.getLong(EXTRA_START_ATTEMPT)
                                 loadControl.startingItem = if (automatic) sessionSource?.mediaId else null
-                                if (automatic) continuationProbe.starting(startAttempt) else continuationProbe.cancel()
+                                if (automatic) continuationProbe.starting(startAttempt, pick?.status ?: AheadStatus.COLD)
+                                else continuationProbe.cancel()
                                 playerErrorCode = null
                                 streamFailure = null
                                 monitor = stream?.let { StreamMonitor(it) { report -> lastStream.value = report } }
@@ -630,6 +648,9 @@ class LocalAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        ahead?.close()
+        ahead = null
+        adopted = null
         releaseIdleStartConnection()
         continuationProbe.cancel()
         loadControl.startingItem = null
@@ -672,6 +693,17 @@ class LocalAudioService : MediaSessionService() {
         playerErrorCode = error.errorCode
         if (online != null) streamFailure = streamIssue(error.errorCode, error)
         else if (sessionSource != null) drmFailure = widevineFailure(error.errorCode)
+    }
+
+    private fun catalogSource(request: PlayPlayTrackRequest) =
+        PlayPlayMediaSource(request, playPlayClient, "playplay-${++sourceSerial}")
+
+    private fun mediaFor(source: SessionMediaSource): MediaSource = source.create(this, mainHandler) {
+        if (sessionSource === source && exoPlayer?.currentMediaItem?.mediaId == source.mediaId) {
+            monitor?.licensed()
+            source.gate.onLicense()
+            startWhenReady(source)
+        }
     }
 
     private fun startWhenReady(source: SessionMediaSource) {
@@ -727,6 +759,11 @@ class LocalAudioService : MediaSessionService() {
     }
 
     private fun publishSnapshot(snapshot: TrialSnapshot) {
+        if (snapshot.phase == TrialPhase.PLAYING || !snapshot.active) {
+            // Only detach after the period is in use, or after an abandoned start.
+            adopted?.let { ahead?.detach(it) }
+            adopted = null
+        }
         if (snapshot.phase != TrialPhase.PREPARING) loadControl.startingItem = null
         if (snapshot.phase == TrialPhase.PLAYING) continuationProbe.playing(startAttempt)
         if (!snapshot.active || snapshot.phase == TrialPhase.PAUSED) {

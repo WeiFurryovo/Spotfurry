@@ -29,6 +29,7 @@ class WatchQueueControllerTest {
         private val selectedAccount = 4L
         var account = selectedAccount
         var permitted = true
+        var onAccess: (String) -> Unit = {}
         var connect: suspend () -> Unit = {}
         var receipt: suspend (String) -> WatchStartResult = { publish(it); WatchStartResult.Playing }
         var load: QueuePageLoader = { _, offset, _ -> error("Unexpected page $offset") }
@@ -48,7 +49,10 @@ class WatchQueueControllerTest {
 
         fun phase(value: WatchPhase) = publisher.update(checkNotNull(hub.active.value).track.copy(phase = value))
 
-        override fun canStart(trackId: String, account: Long) = permitted && account == this.account
+        override fun canStart(trackId: String, account: Long): Boolean {
+            onAccess(trackId)
+            return permitted && account == this.account
+        }
         override suspend fun requestStart(trackId: String, account: Long, current: () -> Boolean): WatchStartResult {
             connect()
             if (!current()) return WatchStartResult.Changed
@@ -70,6 +74,54 @@ class WatchQueueControllerTest {
 
     // Commands launch on runBlocking's event loop and in turn enqueue a preview. No sleeps or Android main.
     private suspend fun settle() { yield(); yield() }
+
+    @Test fun preparationChecksOnlyTheLivePlanAndRechecksAfterProviderAccess() = runBlocking {
+        val f = fixture()
+        val id = f.start()
+        val before = f.view
+        val target = checkNotNull(f.queue.ahead.value)
+        assertEquals(id, target.owner)
+        assertEquals(before.upcoming.first(), target.item)
+        val checked = mutableListOf<String>()
+        f.onAccess = { checked += it }
+        assertFalse(f.queue.mayPrepare(WatchAhead(id, target.item)))
+        assertNull(f.queue.handoff(id, target.item.song.id))
+        f.permitted = false
+        assertFalse(f.queue.mayPrepare(target))
+        f.permitted = true
+        assertTrue(f.queue.mayPrepare(target))
+        assertEquals(listOf(song(1).id, song(1).id), checked)
+        assertSame(before, f.view)
+        f.onAccess = { f.queue.cycleRepeat(id) }
+        assertFalse(f.queue.mayPrepare(target))
+        settle()
+        val replacement = checkNotNull(f.queue.ahead.value)
+        assertEquals(target.item, replacement.item)
+        assertNotSame(target, replacement)
+        assertFalse(f.queue.mayPrepare(target))
+        assertEquals(listOf(song(0)), f.metadata)
+        assertEquals(listOf(song(0).id), f.starts)
+    }
+
+    @Test fun pauseAndResumeRenewThePlanButProgressDoesNotAndAccountChangeRetiresIt() = runBlocking {
+        val f = fixture()
+        val id = f.start()
+        val original = checkNotNull(f.queue.ahead.value)
+        f.publisher.update(checkNotNull(f.hub.active.value).track.copy(positionMs = 900L))
+        assertSame(original, f.queue.ahead.value)
+        f.hub.pause(id)
+        assertNull(f.queue.ahead.value)
+        f.phase(WatchPhase.PLAYING)
+        val resumed = checkNotNull(f.queue.ahead.value)
+        assertNotSame(original, resumed)
+        assertFalse(f.queue.mayPrepare(original))
+        assertTrue(f.queue.mayPrepare(resumed))
+        f.account++
+        assertFalse(f.queue.mayPrepare(resumed))
+        f.queue.accountChanged()
+        assertNull(f.queue.ahead.value)
+        assertNull(f.queue.view.value)
+    }
 
     @Test fun firstTapWaitsForBothReceiptAndLiveSessionAndUsesTheActualPhase() = runBlocking {
         val f = fixture()
@@ -230,8 +282,11 @@ class WatchQueueControllerTest {
         assertFalse(f.queue.naturalEnd(old))
         settle()
         assertEquals(before, f.view)
+        val target = checkNotNull(f.queue.ahead.value)
         val other = f.hub.Publisher(WatchSource.DOCUMENT, { fail("wrong owner stopped") }, {})
         other.update(checkNotNull(f.hub.active.value).track)
+        assertNull(f.queue.ahead.value)
+        assertFalse(f.queue.mayPrepare(target))
         assertNull(f.queue.view.value)
         assertFalse(f.queue.naturalEnd(fresh))
         assertEquals(WatchStartResult.Busy, f.play(2))
@@ -304,10 +359,12 @@ class WatchQueueControllerTest {
         settle()
         assertEquals(listOf(song(0).id), f.starts)
         assertNull(f.queue.view.value)
+        assertNull(f.queue.ahead.value)
         val second = f.start()
         f.receipt = { WatchStartResult.Headphones }
         assertTrue(f.queue.naturalEnd(second))
         settle()
+        assertNull(f.queue.ahead.value)
         assertEquals(listOf(song(0).id, song(0).id, song(1).id), f.starts)
         assertNull(f.hub.active.value)
         assertNull(f.queue.view.value)
@@ -400,6 +457,33 @@ class WatchQueueControllerTest {
         assertEquals(listOf(song(1).id), f.starts)
     }
 
+    @Test fun latePreviewCannotReplaceANewQueuesPlanEvenForTheSamePlayingSong() = runBlocking {
+        val f = fixture(page(0, more = true))
+        val late = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var pending = false
+        f.load = { _, offset, valid ->
+            pending = true
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { late.await() }
+            assertFalse(valid())
+            page(9, offset = offset)
+        }
+        try {
+            f.start()
+            assertTrue(pending)
+            assertNull(f.queue.ahead.value)
+            val seed = checkNotNull(page(0, 2).select(0))
+            val pick = SpotifySelection(seed.song, f.account, seed)
+            assertEquals(WatchStartResult.Playing, f.queue.play(pick, f.ports) { true })
+            settle()
+            val fresh = checkNotNull(f.queue.ahead.value)
+            assertEquals(song(2), fresh.item.song)
+            late.complete(Unit)
+            settle()
+            assertSame(fresh, f.queue.ahead.value)
+            assertTrue(f.queue.mayPrepare(fresh))
+        } finally { late.complete(Unit) }
+    }
+
     @Test fun automaticHandoffUsesResolvedSlotEvenIfLookaheadIsStillLoading() = runBlocking {
         val f = fixture(page(0, more = true))
         var firstPageReads = 0
@@ -416,26 +500,112 @@ class WatchQueueControllerTest {
         val old = f.start()
         settle()
         assertTrue(waiting)
+        assertTrue(f.view.upcoming.isEmpty())
+        val target = checkNotNull(f.queue.ahead.value)
+        assertEquals(SEARCH_LIMIT, target.item.slot)
+        assertTrue(f.queue.mayPrepare(target))
         assertFalse(f.queue.automatic(old))
+        f.receipt = { id ->
+            assertSame(target, f.queue.handoff(old, id))
+            assertNull(f.queue.handoff(old + 1, id))
+            assertNull(f.queue.handoff(old, song(0).id))
+            f.publish(id)
+            assertNull(f.queue.handoff(old, id))
+            WatchStartResult.Playing
+        }
         assertTrue(f.queue.naturalEnd(old))
+        f.phase(WatchPhase.WAITING)
+        assertSame(target, f.queue.ahead.value)
+        assertFalse(f.queue.mayPrepare(target))
+        assertNull(f.queue.handoff(old, target.item.song.id)) // Not dispatched yet.
         assertTrue(f.queue.automatic(old))
         settle()
         assertFalse(f.queue.automatic(old))
+        assertNull(f.queue.ahead.value)
         assertEquals(SEARCH_LIMIT, f.view.current.slot)
         assertEquals(listOf(song(0).id, song(1).id), f.starts)
         assertEquals(1, firstPageReads)
         f.clear()
     }
 
+    @Test fun accountChangeDuringAutomaticDispatchRefusesEvenAnExactHandoff() = runBlocking {
+        val f = fixture()
+        val id = f.start()
+        val target = checkNotNull(f.queue.ahead.value)
+        f.receipt = { track ->
+            assertSame(target, f.queue.handoff(id, track))
+            f.account++
+            assertNull(f.queue.handoff(id, track))
+            f.queue.accountChanged()
+            WatchStartResult.Changed
+        }
+        assertTrue(f.queue.naturalEnd(id))
+        settle()
+        assertNull(f.queue.ahead.value)
+        assertNull(f.queue.view.value)
+    }
+
+    @Test fun duplicateSongsHaveSeparateOccurrencesAndManualSelectionCannotTakeThePlan() = runBlocking {
+        val f = fixture(page(0, 1, 1))
+        val id = f.start()
+        val target = checkNotNull(f.queue.ahead.value)
+        assertEquals(1, target.item.slot)
+        f.receipt = { songId ->
+            assertEquals(target.item.song.id, songId)
+            assertNull(f.queue.handoff(id, songId))
+            f.publish(songId)
+            WatchStartResult.Playing
+        }
+        f.queue.select(id, 2)
+        assertNull(f.queue.ahead.value)
+        assertFalse(f.queue.mayPrepare(target))
+        assertTrue(f.queue.naturalEnd(id))
+        settle()
+        assertEquals(2, f.view.current.slot)
+        assertNull(f.queue.ahead.value)
+    }
+
     @Test fun endDuringAnExplicitNextIsNotLabeledAsAutomatic() = runBlocking {
         val f = fixture()
         val id = f.start()
+        val target = checkNotNull(f.queue.ahead.value)
+        f.receipt = { track ->
+            assertNull(f.queue.handoff(id, track))
+            f.publish(track)
+            WatchStartResult.Playing
+        }
         f.queue.next(id)
+        assertNull(f.queue.ahead.value)
+        assertFalse(f.queue.mayPrepare(target))
         assertTrue(f.queue.naturalEnd(id))
         assertTrue(f.queue.ending(id))
         assertFalse(f.queue.automatic(id))
         settle()
         assertEquals(listOf(song(0).id, song(1).id), f.starts)
+    }
+
+    @Test fun queueRepeatCanPlanTheOnlyTrackWithoutShowingItAsAnUpcomingRow() = runBlocking {
+        val f = fixture(page(7))
+        val id = f.start()
+        assertNull(f.queue.ahead.value)
+        f.queue.cycleRepeat(id)
+        settle()
+        val target = checkNotNull(f.queue.ahead.value)
+        assertEquals(f.view.current, target.item)
+        assertTrue(f.view.upcoming.isEmpty())
+        assertFalse(f.view.canNext)
+        f.receipt = { track ->
+            assertSame(target, f.queue.handoff(id, track))
+            f.publish(track)
+            WatchStartResult.Playing
+        }
+        assertTrue(f.queue.naturalEnd(id))
+        settle()
+        val fresh = checkNotNull(f.queue.ahead.value)
+        assertNotEquals(id, fresh.owner)
+        assertNotSame(target, fresh)
+        assertFalse(f.queue.mayPrepare(target))
+        assertTrue(f.queue.mayPrepare(fresh))
     }
 
     @Test fun shuffleKeepsTheCurrentSlotAndRepeatModesCarryAcrossConfirmedStarts() = runBlocking {
@@ -446,11 +616,15 @@ class WatchQueueControllerTest {
         assertTrue(f.view.shuffle)
         assertEquals(2, f.view.current.slot)
         assertEquals(listOf(0, 1), f.view.upcoming.map { it.slot }.sorted())
+        val shuffled = checkNotNull(f.queue.ahead.value)
+        assertEquals(f.view.upcoming.first(), shuffled.item)
         f.queue.toggleShuffle(last)
+        assertFalse(f.queue.mayPrepare(shuffled))
         f.queue.cycleRepeat(last)
         settle()
         assertFalse(f.view.shuffle)
         assertEquals(RepeatMode.Queue, f.view.repeat)
+        assertEquals(0, f.queue.ahead.value?.item?.slot)
         assertEquals(listOf(song(2).id), f.starts)
         assertTrue(f.queue.naturalEnd(last))
         settle()
@@ -458,7 +632,11 @@ class WatchQueueControllerTest {
         assertEquals(RepeatMode.Queue, f.view.repeat)
         val first = f.view.session
         f.queue.cycleRepeat(first)
+        val repeat = checkNotNull(f.queue.ahead.value)
+        assertEquals(f.view.current, repeat.item)
         settle()
+        assertSame(repeat, f.queue.ahead.value)
+        assertEquals(1, f.view.upcoming.first().slot)
         assertTrue(f.queue.naturalEnd(first))
         settle()
         assertNotEquals(first, f.view.session)
