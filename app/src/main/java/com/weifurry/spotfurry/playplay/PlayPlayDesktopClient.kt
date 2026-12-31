@@ -1,17 +1,17 @@
 package com.weifurry.spotfurry.playplay
 
 import com.weifurry.spotfurry.data.auth.PairingHttpClient
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -23,6 +23,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 @Serializable
 internal data class DesktopPairingStartReply(
@@ -52,16 +56,28 @@ internal data class PlayPlayResolvedTrack(
     val trackId: String,
     val fileId: String,
     val audioKey: ByteArray,
-    val cdnUrl: String
-)
+    val cdnUrls: List<String>
+) {
+    init {
+        require(cdnUrls.isNotEmpty()) { "cdnUrls must not be empty" }
+    }
 
-internal class PlayPlayException(message: String, cause: Throwable? = null) : IOException(message, cause)
+    val cdnUrl: String get() = cdnUrls.first()
+}
+
+internal open class PlayPlayException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+internal class PlayPlayHttpException(
+    val statusCode: Int,
+    message: String
+) : PlayPlayException(message)
 
 internal class PlayPlayDesktopClient(
     private val store: PlayPlayDesktopStore,
     private val crypto: PlayPlayCryptoBridge = PlayPlayNative,
     private val pairingHttp: PairingHttpClient = PairingHttpClient(),
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val httpClient: OkHttpClient = sharedApiHttp
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val tokenMutex = Mutex()
@@ -79,6 +95,8 @@ internal class PlayPlayDesktopClient(
         SecureRandom().nextBytes(bytes)
         PlayPlayProto.toLowerHex(bytes)
     }
+
+    internal fun cdnHttpClient(): OkHttpClient = sharedCdnHttp
 
     suspend fun startDesktopPairing(
         authBaseUrl: String,
@@ -149,59 +167,96 @@ internal class PlayPlayDesktopClient(
         }
     }
 
-    suspend fun resolveTrack(trackId: String): PlayPlayResolvedTrack = withContext(Dispatchers.IO) {
+    /**
+     * Resolves a track for PlayPlay v5 playback:
+     * 1. Ensures access token & client-token in parallel.
+     * 2. Fetches `extended-metadata` (with 1-time 401 refresh retry) and selects `fileId` by [quality].
+     * 3. Runs PlayPlay key exchange (+ pure-Rust key extraction) and `storage-resolve/v2`
+     *    (keeping all HTTPS CDN mirrors for failover) in parallel, cutting an entire RTT.
+     */
+    suspend fun resolveTrack(
+        trackId: String,
+        quality: PlayPlayQuality = PlayPlayPreferences.currentQuality()
+    ): PlayPlayResolvedTrack = withContext(Dispatchers.IO) {
         if (!store.isEnabled()) throw PlayPlayException("PlayPlay v5 开关未开启")
         if (!crypto.isAvailable) throw PlayPlayException("PlayPlay 原生库未加载")
 
-        val accessToken = ensureAccessToken()
-        val clientToken = ensureClientToken()
-
-        val metaReq = PlayPlayProto.encodeExtendedMetadataRequest(trackId)
-        val metaResp = httpPostBytes(
-            url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/extended-metadata/v0/extended-metadata",
-            body = metaReq,
-            headers = mapOf(
-                "Authorization" to "Bearer $accessToken",
-                "client-token" to clientToken,
-                "Content-Type" to "application/x-protobuf",
-                "Accept" to "application/x-protobuf",
-                "User-Agent" to PlayPlayConstants.DESKTOP_USER_AGENT
-            )
-        )
-        val fileId = PlayPlayProto.extractOggFileIdFromMetadata(metaResp)
-
-        val audioKey = keyCache[fileId] ?: run {
-            val timestamp = nowMs() / 1000L
-            val ppReq = PlayPlayProto.encodePlayPlayRequest(
-                version = PlayPlayConstants.PLAYPLAY_VERSION,
-                token = PlayPlayConstants.PLAYPLAY_TOKEN,
-                timestampSeconds = timestamp
-            )
-            val ppResp = httpPostBytes(
-                url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/playplay/v1/key/$fileId",
-                body = ppReq,
-                headers = mapOf(
-                    "Authorization" to "Bearer $accessToken",
-                    "client-token" to clientToken,
-                    "Content-Type" to "application/x-protobuf",
-                    "Accept" to "application/x-protobuf",
-                    "User-Agent" to PlayPlayConstants.PLAYPLAY_KEY_USER_AGENT
-                )
-            )
-            val obfKey = PlayPlayProto.parsePlayPlayResponse(ppResp)
-            crypto.extractAudioKey(obfKey).also { extracted ->
-                if (keyCache.size > 128) keyCache.clear()
-                keyCache[fileId] = extracted
-            }
+        val (initialAccess, clientToken) = coroutineScope {
+            val accessDeferred = async { ensureAccessToken() }
+            val clientDeferred = async { ensureClientToken() }
+            accessDeferred.await() to clientDeferred.await()
         }
 
-        val cdnUrl = resolveStorageCdnUrl(fileId, accessToken, clientToken)
+        val (fileId, activeAccess) = withAuthRetry(initialAccess) { token ->
+            val metaReq = PlayPlayProto.encodeExtendedMetadataRequest(trackId)
+            val metaResp = httpPostBytes(
+                url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/extended-metadata/v0/extended-metadata",
+                body = metaReq,
+                contentType = PROTO_MIME,
+                headers = mapOf(
+                    "Authorization" to "Bearer $token",
+                    "client-token" to clientToken,
+                    "Accept" to PROTO_MIME,
+                    "User-Agent" to PlayPlayConstants.DESKTOP_USER_AGENT
+                )
+            )
+            PlayPlayProto.extractOggFileIdFromMetadata(metaResp, quality.formatOrder)
+        }
+
+        val (audioKey, cdnUrls) = coroutineScope {
+            val keyDeferred = async {
+                keyCache[fileId] ?: withAuthRetry(activeAccess) { token ->
+                    val timestamp = nowMs() / 1000L
+                    val ppReq = PlayPlayProto.encodePlayPlayRequest(
+                        version = PlayPlayConstants.PLAYPLAY_VERSION,
+                        token = PlayPlayConstants.PLAYPLAY_TOKEN,
+                        timestampSeconds = timestamp
+                    )
+                    val ppResp = httpPostBytes(
+                        url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/playplay/v1/key/$fileId",
+                        body = ppReq,
+                        contentType = PROTO_MIME,
+                        headers = mapOf(
+                            "Authorization" to "Bearer $token",
+                            "client-token" to clientToken,
+                            "Accept" to PROTO_MIME,
+                            "User-Agent" to PlayPlayConstants.PLAYPLAY_KEY_USER_AGENT
+                        )
+                    )
+                    val obfKey = PlayPlayProto.parsePlayPlayResponse(ppResp)
+                    crypto.extractAudioKey(obfKey).also { extracted ->
+                        if (keyCache.size > 128) keyCache.clear()
+                        keyCache[fileId] = extracted
+                    }
+                }.first
+            }
+            val cdnDeferred = async {
+                withAuthRetry(activeAccess) { token ->
+                    resolveStorageCdnUrls(fileId, token, clientToken)
+                }.first
+            }
+            keyDeferred.await() to cdnDeferred.await()
+        }
+
         PlayPlayResolvedTrack(
             trackId = trackId,
             fileId = fileId,
             audioKey = audioKey,
-            cdnUrl = cdnUrl
+            cdnUrls = cdnUrls
         )
+    }
+
+    private suspend fun <T> withAuthRetry(
+        initialAccessToken: String,
+        block: suspend (accessToken: String) -> T
+    ): Pair<T, String> {
+        return try {
+            block(initialAccessToken) to initialAccessToken
+        } catch (e: PlayPlayHttpException) {
+            if (e.statusCode != 401) throw e
+            val refreshed = ensureAccessToken(forceRefresh = true)
+            block(refreshed) to refreshed
+        }
     }
 
     internal suspend fun ensureAccessToken(forceRefresh: Boolean = false): String = tokenMutex.withLock {
@@ -231,8 +286,8 @@ internal class PlayPlayDesktopClient(
         val responseBytes = httpPostBytes(
             url = PlayPlayConstants.CLIENT_TOKEN_ENDPOINT,
             body = payload,
+            contentType = PROTO_MIME,
             headers = mapOf(
-                "Content-Type" to "application/x-protobuf",
                 "Accept" to "application/json",
                 "User-Agent" to PlayPlayConstants.DESKTOP_USER_AGENT
             )
@@ -261,11 +316,11 @@ internal class PlayPlayDesktopClient(
         }
     }
 
-    private suspend fun resolveStorageCdnUrl(
+    private suspend fun resolveStorageCdnUrls(
         fileId: String,
         accessToken: String,
         clientToken: String
-    ): String {
+    ): List<String> {
         val url = "${PlayPlayConstants.SPCLIENT_BASE_URL}/storage-resolve/v2/files/audio/interactive/11/$fileId" +
             "?version=10000000&product=9&platform=39&alt=json"
         val body = httpGetBytes(
@@ -277,17 +332,7 @@ internal class PlayPlayDesktopClient(
                 "User-Agent" to PlayPlayConstants.DESKTOP_USER_AGENT
             )
         )
-        val obj = json.parseToJsonElement(body.decodeToString()) as? JsonObject
-            ?: throw PlayPlayException("storage-resolve 响应格式错误")
-        val urls = obj["cdnurl"] as? JsonArray
-            ?: throw PlayPlayException("storage-resolve 缺少 cdnurl")
-        for (item in urls) {
-            val candidate = (item as? JsonPrimitive)?.contentOrNull?.trim()
-            if (!candidate.isNullOrBlank() && candidate.startsWith("https://")) {
-                return candidate
-            }
-        }
-        throw PlayPlayException("storage-resolve 未返回可用 HTTPS 地址")
+        return parseStorageCdnUrls(body.decodeToString())
     }
 
     private suspend fun exchangeCodeWithDpop(
@@ -353,39 +398,31 @@ internal class PlayPlayDesktopClient(
         var nonce: String? = null
         for (attempt in 0..1) {
             val dpopJwt = crypto.makeDpopJwt(dpopPem, "POST", PlayPlayConstants.TOKEN_ENDPOINT, nonce)
-            val conn = (URL(PlayPlayConstants.TOKEN_ENDPOINT).openConnection() as HttpURLConnection)
+            val req = Request.Builder()
+                .url(PlayPlayConstants.TOKEN_ENDPOINT)
+                .post(encodedBody.toRequestBody(FORM_MEDIA_TYPE))
+                .header("Accept", "application/json")
+                .header("DPoP", dpopJwt)
+                .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
+                .build()
             try {
-                conn.requestMethod = "POST"
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = HTTP_TIMEOUT_MS
-                conn.readTimeout = HTTP_TIMEOUT_MS
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                conn.setRequestProperty("Accept", "application/json")
-                conn.setRequestProperty("DPoP", dpopJwt)
-                conn.setRequestProperty("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
-                conn.setFixedLengthStreamingMode(encodedBody.size)
-                conn.outputStream.use { it.write(encodedBody) }
-
-                val code = conn.responseCode
-                val nextNonce = conn.getHeaderField("dpop-nonce") ?: conn.getHeaderField("DPoP-Nonce")
-                if (code in 200..299) {
-                    val body = conn.inputStream.use { it.readAllLimited(MAX_API_BYTES) }.decodeToString()
-                    return@withContext (json.parseToJsonElement(body) as? JsonObject)
-                        ?: throw PlayPlayException("Token 响应不是 JSON 对象")
+                httpClient.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val nextNonce = resp.header("dpop-nonce") ?: resp.header("DPoP-Nonce")
+                    val bytes = readLimited(resp, if (code in 200..299) MAX_API_BYTES else 8 * 1024)
+                    if (code in 200..299) {
+                        val body = bytes.decodeToString()
+                        return@withContext (json.parseToJsonElement(body) as? JsonObject)
+                            ?: throw PlayPlayException("Token 响应不是 JSON 对象")
+                    }
+                    if (attempt == 0 && !nextNonce.isNullOrBlank()) {
+                        nonce = nextNonce.trim()
+                        continue
+                    }
+                    throw PlayPlayHttpException(code, "Desktop 令牌请求失败 (HTTP $code): ${bytes.decodeToString().take(180)}")
                 }
-                val errBody = runCatching {
-                    conn.errorStream?.use { it.readAllLimited(8 * 1024) }?.decodeToString()
-                }.getOrNull().orEmpty()
-                if (attempt == 0 && !nextNonce.isNullOrBlank()) {
-                    nonce = nextNonce.trim()
-                    continue
-                }
-                throw PlayPlayException("Desktop 令牌请求失败 (HTTP $code): ${errBody.take(180)}")
             } catch (e: CancellationException) {
                 throw e
-            } finally {
-                conn.disconnect()
             }
         }
         throw PlayPlayException("Desktop 令牌请求重试失败")
@@ -394,25 +431,19 @@ internal class PlayPlayDesktopClient(
     private suspend fun httpPostBytes(
         url: String,
         body: ByteArray,
+        contentType: String,
         headers: Map<String, String>
     ): ByteArray = withContext(Dispatchers.IO) {
-        val conn = (URL(url).openConnection() as HttpURLConnection)
-        try {
-            conn.requestMethod = "POST"
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = HTTP_TIMEOUT_MS
-            conn.readTimeout = HTTP_TIMEOUT_MS
-            conn.doOutput = true
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
-            conn.setFixedLengthStreamingMode(body.size)
-            conn.outputStream.use { it.write(body) }
-            val code = conn.responseCode
+        val builder = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody(contentType.toMediaType()))
+        for ((k, v) in headers) builder.header(k, v)
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            val code = resp.code
             if (code !in 200..299) {
-                throw PlayPlayException("HTTP $code from ${URL(url).path}")
+                throw PlayPlayHttpException(code, "HTTP $code from ${runCatching { URI(url).path }.getOrDefault("")}")
             }
-            conn.inputStream.use { it.readAllLimited(MAX_API_BYTES) }
-        } finally {
-            conn.disconnect()
+            readLimited(resp, MAX_API_BYTES)
         }
     }
 
@@ -420,38 +451,66 @@ internal class PlayPlayDesktopClient(
         url: String,
         headers: Map<String, String>
     ): ByteArray = withContext(Dispatchers.IO) {
-        val conn = (URL(url).openConnection() as HttpURLConnection)
-        try {
-            conn.requestMethod = "GET"
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = HTTP_TIMEOUT_MS
-            conn.readTimeout = HTTP_TIMEOUT_MS
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
-            val code = conn.responseCode
+        val builder = Request.Builder().url(url).get()
+        for ((k, v) in headers) builder.header(k, v)
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            val code = resp.code
             if (code !in 200..299) {
-                throw PlayPlayException("HTTP $code from ${URL(url).path}")
+                throw PlayPlayHttpException(code, "HTTP $code from ${runCatching { URI(url).path }.getOrDefault("")}")
             }
-            conn.inputStream.use { it.readAllLimited(MAX_API_BYTES) }
-        } finally {
-            conn.disconnect()
+            readLimited(resp, MAX_API_BYTES)
         }
     }
 
-    private fun InputStream.readAllLimited(maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = read(buf)
-            if (n < 0) return out.toByteArray()
-            total += n
-            if (total > maxBytes) throw PlayPlayException("响应体积超限")
-            out.write(buf, 0, n)
+    private fun readLimited(resp: okhttp3.Response, maxBytes: Int): ByteArray {
+        val body = resp.body ?: return ByteArray(0)
+        val source = body.source()
+        if (source.request(maxBytes.toLong() + 1L)) {
+            throw PlayPlayException("响应体积超限")
         }
+        return source.readByteArray()
     }
 
-    private companion object {
-        const val HTTP_TIMEOUT_MS = 15_000
-        const val MAX_API_BYTES = 1024 * 1024 // 1 MiB
+    internal companion object {
+        private const val PROTO_MIME = "application/x-protobuf"
+        private val FORM_MEDIA_TYPE = "application/x-www-form-urlencoded".toMediaType()
+        private const val HTTP_TIMEOUT_SEC = 15L
+        private const val CDN_READ_TIMEOUT_SEC = 20L
+        private const val MAX_API_BYTES = 1024 * 1024 // 1 MiB
+        private val parserJson = Json { ignoreUnknownKeys = true }
+
+        private val sharedApiHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(HTTP_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .readTimeout(HTTP_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .writeTimeout(HTTP_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val sharedCdnHttp: OkHttpClient by lazy {
+            sharedApiHttp.newBuilder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .readTimeout(CDN_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .build()
+        }
+
+        internal fun parseStorageCdnUrls(bodyText: String): List<String> {
+            val obj = parserJson.parseToJsonElement(bodyText) as? JsonObject
+                ?: throw PlayPlayException("storage-resolve 响应格式错误")
+            val urls = obj["cdnurl"] as? JsonArray
+                ?: throw PlayPlayException("storage-resolve 缺少 cdnurl")
+            val out = LinkedHashSet<String>()
+            for (item in urls) {
+                val candidate = (item as? JsonPrimitive)?.contentOrNull?.trim()
+                if (!candidate.isNullOrBlank() && candidate.startsWith("https://")) {
+                    out += candidate
+                }
+            }
+            if (out.isEmpty()) throw PlayPlayException("storage-resolve 未返回可用 HTTPS 地址")
+            return out.toList()
+        }
     }
 }

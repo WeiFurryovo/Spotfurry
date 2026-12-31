@@ -35,7 +35,7 @@ jobs:
       - name: Set up Rust toolchain for Android ABIs
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: armv7-linux-androideabi,aarch64-linux-android
+          targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -43,7 +43,7 @@ jobs:
       - name: Build PlayPlay Rust JNI libraries
         run: |
           cd rust/playplay_jni
-          cargo ndk --platform 26 -t armeabi-v7a -t arm64-v8a -o ../../app/src/main/jniLibs build --release
+          cargo ndk --platform 26 -t armeabi-v7a -t arm64-v8a -t x86_64 -o ../../app/src/main/jniLibs build --release
           ls -lh ../../app/src/main/jniLibs/*/libspotfurry_playplay.so
 
       - name: Run unit tests & build debug APK

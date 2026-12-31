@@ -165,7 +165,10 @@ internal object PlayPlayProto {
         }.toByteArray()
     }
 
-    fun extractOggFileIdFromMetadata(metaPb: ByteArray): String {
+    fun extractOggFileIdFromMetadata(
+        metaPb: ByteArray,
+        formatOrder: LongArray = PlayPlayQuality.NORMAL_160.formatOrder
+    ): String {
         val files = LinkedHashMap<Long, String>()
 
         fun scan(buf: ByteArray, depth: Int) {
@@ -195,8 +198,7 @@ internal object PlayPlayProto {
         }
 
         scan(metaPb, 0)
-        // Prefer OGG_VORBIS_160 (1), then 320 (2), then 96 (0)
-        for (preferred in longArrayOf(1L, 2L, 0L)) {
+        for (preferred in formatOrder) {
             files[preferred]?.let { return it }
         }
         throw IllegalStateException("No Ogg Vorbis AudioFile found in extended-metadata")

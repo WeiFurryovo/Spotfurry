@@ -37,6 +37,7 @@ import com.weifurry.spotfurry.playplay.AndroidPlayPlayDesktopStore
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayMediaSource
 import com.weifurry.spotfurry.playplay.PlayPlayNative
+import com.weifurry.spotfurry.playplay.PlayPlayPreferences
 import com.weifurry.spotfurry.playplay.PlayPlayTrackRequest
 import com.weifurry.spotfurry.stream.*
 import com.weifurry.spotfurry.widevine.*
@@ -75,6 +76,9 @@ class LocalAudioService : MediaSessionService() {
     private var adopted: PreparedItem? = null
     private val checkRoute = Runnable {
         if (exoPlayer?.isPlaying == true) renderers.sampleOutput()
+    }
+    private val normalizationListener: () -> Unit = {
+        mainHandler.post { applyPlaybackVolume(sessionSource) }
     }
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
@@ -183,6 +187,8 @@ class LocalAudioService : MediaSessionService() {
             .setPreferredAudioMimeType(MimeTypes.AUDIO_AAC)
             .setMaxAudioChannelCount(2).setMaxAudioBitrate(256_000).build()
         exoPlayer = player
+        PlayPlayPreferences.sync(this)
+        PlayPlayPreferences.addVolumeListener(normalizationListener)
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
                 mainHandler.post(checkRoute)
@@ -210,6 +216,7 @@ class LocalAudioService : MediaSessionService() {
                         if (player.playbackState != Player.STATE_IDLE) player.stop()
                         if (player.mediaItemCount > 0) player.clearMediaItems()
                         val source = sessionSource
+                        applyPlaybackVolume(source)
                         player.trackSelectionParameters = if (online != null) networkTracks else localTracks
                         player.setWakeMode(if (online != null || playplay != null) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                         if (source != null) {
@@ -662,6 +669,7 @@ class LocalAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        PlayPlayPreferences.removeVolumeListener(normalizationListener)
         receiver?.close()
         receiver = null
         ahead?.close()
@@ -712,7 +720,22 @@ class LocalAudioService : MediaSessionService() {
     }
 
     private fun catalogSource(request: PlayPlayTrackRequest) =
-        PlayPlayMediaSource(request, playPlayClient, "playplay-${++sourceSerial}")
+        PlayPlayMediaSource(request, playPlayClient, "playplay-${++sourceSerial}") { source ->
+            applyPlaybackVolume(source)
+        }
+
+    private fun applyPlaybackVolume(source: SessionMediaSource? = sessionSource) {
+        val player = exoPlayer ?: return
+        if (source !== sessionSource) return
+        val factor = if (source is PlayPlayMediaSource && PlayPlayPreferences.isNormalizationEnabled()) {
+            source.normalizationFactor()
+        } else {
+            1.0f
+        }
+        if (player.volume != factor) {
+            player.volume = factor
+        }
+    }
 
     private fun mediaFor(source: SessionMediaSource): MediaSource = source.create(this, mainHandler) {
         if (sessionSource === source && exoPlayer?.currentMediaItem?.mediaId == source.mediaId) {
@@ -735,6 +758,7 @@ class LocalAudioService : MediaSessionService() {
         if (source is WidevineMediaSource) lastWidevineStep.value = source.gate.pendingStep
         if (source.gate.takeStart(owner.snapshot.phase, safeOutput = true)) {
             try {
+                applyPlaybackVolume(source)
                 player.play()
                 if (!player.playWhenReady) owner.onAudioFocusLost()
             } catch (_: Exception) {
@@ -838,6 +862,7 @@ class LocalAudioService : MediaSessionService() {
             sessionSource = null
             monitor = null
             document = null
+            exoPlayer?.let { if (it.volume != 1.0f) it.volume = 1.0f }
         }
     }
 

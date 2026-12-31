@@ -18,9 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QrCode2
@@ -66,6 +68,7 @@ import com.weifurry.spotfurry.playplay.DesktopPairingStartReply
 import com.weifurry.spotfurry.playplay.DesktopPairingStatusReply
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayNative
+import com.weifurry.spotfurry.playplay.PlayPlayPreferences
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
 import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
@@ -97,9 +100,12 @@ internal fun PlayPlaySettingsRoute(
     val client = remember(store) { PlayPlayDesktopClient(store) }
     val config = remember(context) { SpotifyPairingConfig.fromResources(context) }
     val snapshot by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
+    val quality by PlayPlayPreferences.qualityFlow.collectAsStateWithLifecycle()
+    val normalizationEnabled by PlayPlayPreferences.normalizationFlow.collectAsStateWithLifecycle()
     LaunchedEffect(store) {
         // Reopening settings is not a new login. Store changes already publish their revision.
         if (PlayPlayStateBus.flow.value.revision == 0L) PlayPlayStateBus.sync(store)
+        PlayPlayPreferences.sync(context)
     }
 
     var subView by remember { mutableStateOf(PlayPlaySubView.SETTINGS) }
@@ -158,6 +164,31 @@ internal fun PlayPlaySettingsRoute(
                         )
                     }
                     if (snapshot.enabled) {
+                        item(key = "pp-section-audio") {
+                            SectionLabel("播放设置")
+                        }
+                        item(key = "pp-quality") {
+                            MenuTile(
+                                title = "音频码率 · ${quality.label}",
+                                subtitle = "${quality.subtitle}（点击切换）",
+                                icon = Icons.Filled.GraphicEq,
+                                tone = TileTone.DEFAULT,
+                                onClick = { PlayPlayPreferences.setQuality(context, quality.next()) },
+                                transformationSpec = spec
+                            )
+                        }
+                        item(key = "pp-norm") {
+                            MenuTile(
+                                title = "音量均衡 (ReplayGain)",
+                                subtitle = if (normalizationEnabled) "已开启 · 自动平衡曲目响度" else "已关闭 · 使用原始响度",
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                tone = if (normalizationEnabled) TileTone.PRIMARY else TileTone.DEFAULT,
+                                onClick = {
+                                    PlayPlayPreferences.setNormalizationEnabled(context, !normalizationEnabled)
+                                },
+                                transformationSpec = spec
+                            )
+                        }
                         item(key = "pp-section-auth") {
                             SectionLabel("Desktop 授权")
                         }

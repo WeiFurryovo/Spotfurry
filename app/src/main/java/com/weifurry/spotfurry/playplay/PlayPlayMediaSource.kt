@@ -20,9 +20,11 @@ import com.weifurry.spotfurry.widevine.WidevineStartGate
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 internal data class PlayPlayTrackRequest(
     val trackId: String,
@@ -33,88 +35,103 @@ internal data class PlayPlayTrackRequest(
 /**
  * Streaming AES-128-CTR decrypting Media3 DataSource for Spotify PlayPlay v5 Ogg Vorbis audio.
  *
- * Logical stream position 0 maps to encrypted file offset `0xA7` (167 bytes) so ExoPlayer sees
- * a standard `OggS` Vorbis stream without buffering the entire song in watch RAM.
+ * - Logical stream position 0 maps to encrypted file offset `0xA7` (167 bytes) so ExoPlayer sees
+ *   a standard `OggS` Vorbis stream without buffering the entire song in watch RAM.
+ * - On initial open at position 0, reads the leading `0xA7` private Spotify header to extract
+ *   embedded ReplayGain loudness data (`PlayPlayNormalization`) at zero extra network round-trips.
+ * - Uses shared OkHttp connection pooling and automatically fails over across all `storage-resolve`
+ *   CDN mirrors on open or mid-stream network drops via exact HTTP Range resumption.
  */
 @OptIn(UnstableApi::class)
 internal class PlayPlayOggDataSource(
     private val request: PlayPlayTrackRequest,
     private val client: PlayPlayDesktopClient,
     private val resolvedCache: AtomicReference<PlayPlayResolvedTrack?>,
-    private val crypto: PlayPlayCryptoBridge = PlayPlayNative
+    private val normalizationCache: AtomicReference<PlayPlayNormalization?> = AtomicReference(null),
+    private val onNormalization: (PlayPlayNormalization) -> Unit = {},
+    private val crypto: PlayPlayCryptoBridge = PlayPlayNative,
+    private val httpClient: OkHttpClient = client.cdnHttpClient()
 ) : BaseDataSource(/* isNetwork= */ true) {
     private var currentUri: Uri? = null
-    private var connection: HttpURLConnection? = null
+    private var response: Response? = null
     private var inputStream: InputStream? = null
-    private var audioKey: ByteArray? = null
+    private var resolvedTrack: PlayPlayResolvedTrack? = null
+    private var activeCdnIndex: Int = 0
+    private var failoverCount: Int = 0
     private var rawFileOffset: Long = PlayPlayConstants.OGG_HEADER_SIZE.toLong()
     private var remainingBytes: Long = C.LENGTH_UNSET.toLong()
+    private var requestedRangeEnd: Long? = null
     private var checkedMagic: Boolean = false
+    private var readScratch: ByteArray = ByteArray(0)
 
     override fun getUri(): Uri? = currentUri
 
     override fun open(dataSpec: DataSpec): Long {
         if (dataSpec.position < 0L) throw IOException("Negative position")
         transferInitializing(dataSpec)
+        val result = openRange(dataSpec.position, dataSpec.length)
+        currentUri = dataSpec.uri
+        transferStarted(dataSpec)
+        return result
+    }
+
+    internal fun openRange(position: Long, length: Long = C.LENGTH_UNSET.toLong()): Long {
+        if (position < 0L) throw IOException("Negative position")
 
         val resolved = resolvedCache.get() ?: runBlocking {
             client.resolveTrack(request.trackId)
         }.also { resolvedCache.compareAndSet(null, it) }
 
-        audioKey = resolved.audioKey
+        resolvedTrack = resolved
+        activeCdnIndex = 0
+        failoverCount = 0
+
         val headerSize = PlayPlayConstants.OGG_HEADER_SIZE.toLong()
-        val rawStart = headerSize + dataSpec.position
-        rawFileOffset = rawStart
-        checkedMagic = dataSpec.position != 0L
+        val logicalStart = headerSize + position
+        val needHeader = position == 0L && normalizationCache.get() == null
+        val fetchStart = if (needHeader) 0L else logicalStart
+        requestedRangeEnd = if (length != C.LENGTH_UNSET.toLong()) {
+            logicalStart + length - 1L
+        } else {
+            null
+        }
+        rawFileOffset = logicalStart
+        checkedMagic = position != 0L
 
-        val conn = (URL(resolved.cdnUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            setRequestProperty("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
-            val rangeEnd = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-                rawStart + dataSpec.length - 1L
-            } else {
-                null
+        val opened = openWithFailover(resolved, fetchStart, requestedRangeEnd)
+        val resp = opened.response
+        val stream = opened.stream
+        val status = resp.code
+
+        val contentLength = resp.body?.contentLength() ?: -1L
+        if (needHeader) {
+            if (status == HttpURLConnection.HTTP_OK || status == HttpURLConnection.HTTP_PARTIAL) {
+                readAndParsePrivateHeader(stream, resolved.audioKey)
             }
-            val rangeHeader = if (rangeEnd != null) "bytes=$rawStart-$rangeEnd" else "bytes=$rawStart-"
-            setRequestProperty("Range", rangeHeader)
+        } else if (status == HttpURLConnection.HTTP_OK && fetchStart > 0L) {
+            // Server ignored Range: skip to logicalStart before decrypting.
+            skipFully(stream, fetchStart)
         }
 
-        val status = conn.responseCode
-        if (status != HttpURLConnection.HTTP_PARTIAL && status != HttpURLConnection.HTTP_OK) {
-            conn.disconnect()
-            throw PlayPlayException("CDN 响应异常 (HTTP $status)")
-        }
-
-        val stream = conn.inputStream
-        if (status == HttpURLConnection.HTTP_OK) {
-            // Server ignored Range: skip to rawStart before decrypting.
-            skipFully(stream, rawStart)
-        }
-
-        connection = conn
+        response = resp
         inputStream = stream
-        currentUri = dataSpec.uri
 
-        val contentLength = conn.contentLengthLong
+        val skippedHeaderBytes = if (needHeader) headerSize else 0L
         remainingBytes = when {
-            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
-            status == HttpURLConnection.HTTP_PARTIAL && contentLength > 0L -> contentLength
-            status == HttpURLConnection.HTTP_OK && contentLength > rawStart -> contentLength - rawStart
+            length != C.LENGTH_UNSET.toLong() -> length
+            status == HttpURLConnection.HTTP_PARTIAL && contentLength > skippedHeaderBytes ->
+                contentLength - skippedHeaderBytes
+            status == HttpURLConnection.HTTP_OK && contentLength > logicalStart ->
+                contentLength - logicalStart
             else -> C.LENGTH_UNSET.toLong()
         }
-
-        transferStarted(dataSpec)
         return remainingBytes
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remainingBytes == 0L) return C.RESULT_END_OF_INPUT
-        val stream = inputStream ?: return C.RESULT_END_OF_INPUT
-        val key = audioKey ?: throw IOException("Missing PlayPlay audio key")
+        val resolved = resolvedTrack ?: return C.RESULT_END_OF_INPUT
 
         val toRead = if (remainingBytes != C.LENGTH_UNSET.toLong()) {
             minOf(length.toLong(), remainingBytes).toInt()
@@ -122,12 +139,12 @@ internal class PlayPlayOggDataSource(
             length
         }
 
-        val encrypted = ByteArray(toRead)
-        val n = stream.read(encrypted, 0, toRead)
+        val buf = acquireScratch(toRead)
+        val n = readWithFailover(resolved, buf, toRead)
         if (n < 0) return C.RESULT_END_OF_INPUT
 
-        val chunk = if (n == encrypted.size) encrypted else encrypted.copyOf(n)
-        val plain = crypto.decryptRange(key, rawFileOffset, chunk)
+        val chunk = if (n == buf.size) buf else buf.copyOf(n)
+        val plain = crypto.decryptRange(resolved.audioKey, rawFileOffset, chunk)
 
         if (!checkedMagic && rawFileOffset == PlayPlayConstants.OGG_HEADER_SIZE.toLong() && plain.size >= 4) {
             checkedMagic = true
@@ -150,19 +167,118 @@ internal class PlayPlayOggDataSource(
     }
 
     override fun close() {
+        closeStreamOnly()
+        if (currentUri != null) {
+            currentUri = null
+            transferEnded()
+        }
+    }
+
+    private fun closeStreamOnly() {
         try {
             inputStream?.close()
         } catch (_: IOException) {
             // Ignore close errors.
         } finally {
             inputStream = null
-            connection?.disconnect()
-            connection = null
-            if (currentUri != null) {
-                currentUri = null
-                transferEnded()
+            try {
+                response?.close()
+            } catch (_: Exception) {
+                // Ignore close errors.
+            }
+            response = null
+        }
+    }
+
+    private class OpenedStream(val response: Response, val stream: InputStream)
+
+    private fun openWithFailover(
+        resolved: PlayPlayResolvedTrack,
+        rawStart: Long,
+        rangeEnd: Long?
+    ): OpenedStream {
+        val urls = resolved.cdnUrls
+        var lastError: IOException? = null
+        for (attempt in urls.indices) {
+            val idx = (activeCdnIndex + attempt) % urls.size
+            val url = urls[idx]
+            try {
+                val rangeHeader = if (rangeEnd != null) "bytes=$rawStart-$rangeEnd" else "bytes=$rawStart-"
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
+                    .header("Range", rangeHeader)
+                    .build()
+                val resp = httpClient.newCall(req).execute()
+                val status = resp.code
+                if (status == HttpURLConnection.HTTP_PARTIAL || status == HttpURLConnection.HTTP_OK) {
+                    val body = resp.body
+                    if (body != null) {
+                        activeCdnIndex = idx
+                        return OpenedStream(resp, body.byteStream())
+                    }
+                    resp.close()
+                    lastError = PlayPlayException("CDN 返回空响应体")
+                } else {
+                    resp.close()
+                    lastError = PlayPlayException("CDN 响应异常 (HTTP $status)")
+                }
+            } catch (e: IOException) {
+                lastError = e
             }
         }
+        throw lastError ?: PlayPlayException("所有 CDN 节点均不可用")
+    }
+
+    private fun readWithFailover(
+        resolved: PlayPlayResolvedTrack,
+        dest: ByteArray,
+        toRead: Int
+    ): Int {
+        val maxRetries = maxOf(1, resolved.cdnUrls.size)
+        while (true) {
+            val stream = inputStream ?: return -1
+            try {
+                return stream.read(dest, 0, toRead)
+            } catch (e: IOException) {
+                if (failoverCount >= maxRetries || remainingBytes == 0L) throw e
+                failoverCount++
+                closeStreamOnly()
+                activeCdnIndex = (activeCdnIndex + 1) % resolved.cdnUrls.size
+                val reopened = openWithFailover(resolved, rawFileOffset, requestedRangeEnd)
+                if (reopened.response.code == HttpURLConnection.HTTP_OK && rawFileOffset > 0L) {
+                    skipFully(reopened.stream, rawFileOffset)
+                }
+                response = reopened.response
+                inputStream = reopened.stream
+            }
+        }
+    }
+
+    private fun readAndParsePrivateHeader(stream: InputStream, audioKey: ByteArray) {
+        val headerSize = PlayPlayConstants.OGG_HEADER_SIZE
+        val encryptedHeader = ByteArray(headerSize)
+        var readTotal = 0
+        while (readTotal < headerSize) {
+            val n = stream.read(encryptedHeader, readTotal, headerSize - readTotal)
+            if (n < 0) throw IOException("Unexpected EOF while reading Spotify Ogg header")
+            readTotal += n
+        }
+        val plainHeader = crypto.decryptRange(audioKey, 0L, encryptedHeader)
+        PlayPlayNormalization.parse(plainHeader, PlayPlayNormalization.HEADER_OFFSET)?.let { parsed ->
+            if (normalizationCache.compareAndSet(null, parsed)) {
+                onNormalization(parsed)
+            }
+        }
+    }
+
+    private fun acquireScratch(size: Int): ByteArray {
+        val target = size.coerceAtMost(MAX_SCRATCH_BYTES)
+        if (readScratch.size < target) {
+            readScratch = ByteArray(target)
+        }
+        return if (size <= readScratch.size) readScratch else ByteArray(size)
     }
 
     private fun skipFully(stream: InputStream, bytesToSkip: Long) {
@@ -174,20 +290,34 @@ internal class PlayPlayOggDataSource(
             remaining -= n.toLong()
         }
     }
+
+    private companion object {
+        const val MAX_SCRATCH_BYTES = 32 * 1024
+    }
 }
 
 @OptIn(UnstableApi::class)
 internal class PlayPlayMediaSource(
     val request: PlayPlayTrackRequest,
     private val client: PlayPlayDesktopClient,
-    override val mediaId: String
+    override val mediaId: String,
+    private val onNormalization: (PlayPlayMediaSource) -> Unit = {}
 ) : SessionMediaSource {
     override val gate = WidevineStartGate(requiresLicense = false)
     private val resolvedCache = AtomicReference<PlayPlayResolvedTrack?>(null)
+    private val normalizationCache = AtomicReference<PlayPlayNormalization?>(null)
+
+    fun normalizationFactor(): Float = normalizationCache.get()?.volumeFactor() ?: 1.0f
 
     override fun create(context: Context, handler: Handler, onLicensed: () -> Unit): MediaSource {
         val dataSourceFactory = DataSource.Factory {
-            PlayPlayOggDataSource(request, client, resolvedCache)
+            PlayPlayOggDataSource(
+                request = request,
+                client = client,
+                resolvedCache = resolvedCache,
+                normalizationCache = normalizationCache,
+                onNormalization = { handler.post { onNormalization(this) } }
+            )
         }
         val item = MediaItem.Builder()
             .setMediaId(mediaId)
@@ -210,5 +340,6 @@ internal class PlayPlayMediaSource(
     override fun close() {
         gate.close()
         resolvedCache.set(null)
+        normalizationCache.set(null)
     }
 }

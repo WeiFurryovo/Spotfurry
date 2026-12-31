@@ -14,7 +14,7 @@ android {
         applicationId = "com.weifurry.spotfurry"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         versionName = "0.5.0-playplay"
 
         resValue(
@@ -87,8 +87,9 @@ android {
     }
 
     packaging {
-        // Do not package a stale binary left by switching from an experiment branch.
-        jniLibs.excludes += "**/libspotfurry_librespot.so"
+        // Do not package a stale binary left by switching from an experiment branch,
+        // and omit unsupported 32-bit x86 so every packaged ABI ships libspotfurry_playplay.so.
+        jniLibs.excludes += listOf("**/libspotfurry_librespot.so", "**/x86/**")
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
