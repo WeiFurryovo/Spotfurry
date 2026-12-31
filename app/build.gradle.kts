@@ -14,7 +14,7 @@ android {
         applicationId = "com.weifurry.spotfurry"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
+        versionCode = 9
         versionName = "0.5.0-playplay"
 
         resValue(
