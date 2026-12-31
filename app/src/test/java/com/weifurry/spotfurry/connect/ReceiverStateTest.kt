@@ -4,8 +4,10 @@ import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.data.spotify.SpotifyRepeatMode
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.WatchPhase
+import com.weifurry.spotfurry.playplay.PlayPlayConstants
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -58,24 +60,49 @@ class ReceiverStateTest {
     }
 
     @Test
-    fun registrationIsVisibleWithoutTakingPlaybackAndDeleteOnlyTargetsThisWatch() {
+    fun registrationCarriesFlutifyDeviceInfoAndIdleSystemInitiatedPlayer() {
         val body = receiver.register(now).bodyJson()
         assertEquals(JsonPrimitive("NEW_DEVICE"), body["put_state_reason"])
         assertEquals(JsonPrimitive(false), body["is_active"])
         assertEquals(now, body.number("client_side_timestamp"))
-        assertFalse("started_playing_at" in body)
-        assertEquals(setOf("device_info"), body.obj("device").keys)
-        assertEquals(Json.parseToJsonElement("""{
-            "can_play":true,"name":"Watch 3","device_type":"SMARTWATCH","device_id":"$id",
-            "capabilities":{"can_be_player":true,"hidden":false,"is_observable":true,"is_controllable":true,
-                "command_acks":true,"needs_full_player_state":true,"supports_command_request":true,
-                "supports_set_options_command":true,"supports_transfer_command":false,"disable_volume":true,
-                "supported_types":["audio/track"]}
-        }"""), body.obj("device").obj("device_info"))
+        assertEquals(JsonNull, body["started_playing_at"])
+        assertEquals(JsonNull, body["has_been_playing_for_ms"])
+
+        val info = body.obj("device").obj("device_info")
+        assertEquals(JsonPrimitive(true), info["can_play"])
+        assertEquals(JsonPrimitive(65535), info["volume"])
+        assertEquals(JsonPrimitive("Watch 3"), info["name"])
+        assertEquals(JsonPrimitive("SMARTWATCH"), info["device_type"])
+        assertEquals(JsonPrimitive(id), info["device_id"])
+        assertEquals(JsonPrimitive("3.2.6"), info["spirc_version"])
+        assertEquals(JsonPrimitive(PlayPlayConstants.DESKTOP_VERSION), info["client_version"])
+        assertEquals(JsonPrimitive(PlayPlayConstants.SPOTIFY_CLIENT_ID), info["client_id"])
+
+        val caps = info.obj("capabilities")
+        assertEquals(JsonPrimitive(true), caps["can_be_player"])
+        assertEquals(JsonPrimitive(true), caps["gaia_eq_connect_id"])
+        assertEquals(JsonPrimitive(true), caps["is_observable"])
+        assertEquals(JsonPrimitive(true), caps["is_controllable"])
+        assertEquals(JsonPrimitive(true), caps["command_acks"])
+        assertEquals(JsonPrimitive(true), caps["supports_playlist_v2"])
+        assertEquals(JsonPrimitive(true), caps["supports_gzip_pushes"])
+        assertEquals(JsonPrimitive(true), caps["disable_volume"])
+        assertEquals(JsonPrimitive(0), caps["volume_steps"])
+        assertEquals(JsonPrimitive(false), caps["hidden"])
+        assertEquals(JsonPrimitive(false), caps["supports_transfer_command"])
+        assertEquals(JsonPrimitive(4), caps["supported_audio_quality"])
+
+        val idlePlayer = body.player
+        assertEquals(JsonPrimitive(true), idlePlayer["is_system_initiated"])
+        assertEquals(JsonNull, idlePlayer["track"])
+        assertEquals(JsonPrimitive(false), idlePlayer["is_playing"])
+        assertEquals(JsonPrimitive(queueRevision(emptyList())), idlePlayer["queue_revision"])
+
         val idle = cluster(body)
         assertEquals(DeviceCheck.Inactive, idle.check)
         assertFalse(idle.devices.single().active)
         assertNull(idle.playback)
+
         val delete = receiver.unregister()
         assertEquals("DELETE", delete.method)
         assertEquals("/connect-state/v1/devices/$id", delete.path)
@@ -104,17 +131,24 @@ class ReceiverStateTest {
         assertEquals(JsonPrimitive(true), body["is_active"])
         assertEquals(now, body.number("client_side_timestamp"))
         assertEquals(start, body.number("started_playing_at"))
+        assertEquals(3_210L, body.number("has_been_playing_for_ms"))
         val player = body.player
+        val trackUri = "spotify:track:${song.id}"
         assertEquals(now, player.number("timestamp"))
+        assertEquals(JsonPrimitive(trackUri), player["context_uri"])
+        assertEquals(JsonPrimitive("context://$trackUri"), player["context_url"])
         assertEquals(123_456L, player.number("duration"))
         assertEquals(3_210L, player.number("position_as_of_timestamp"))
-        assertEquals(3_210L, player.number("position"))
         assertEquals(JsonPrimitive(1.0), player["playback_speed"])
         assertEquals(JsonPrimitive(true), player["is_playing"])
         assertEquals(JsonPrimitive(false), player["is_paused"])
         assertEquals(JsonPrimitive(false), player["is_buffering"])
-        assertEquals(Json.parseToJsonElement("""{"uri":"spotify:track:${song.id}","metadata":{
-            "title":"Song","artist_name":"Artist","image_url":"spotify:image:$image"}}"""), player["track"])
+        assertEquals(JsonPrimitive(false), player["is_system_initiated"])
+        assertEquals(Json.parseToJsonElement("""{
+            "uri":"$trackUri","uid":"c0","provider":"context",
+            "metadata":{"context_uri":"$trackUri","entity_uri":"$trackUri",
+                "title":"Song","artist_name":"Artist","image_url":"spotify:image:$image"}
+        }"""), player["track"])
         val view = cluster(body)
         val current = requireNotNull(view.playback)
         assertEquals(id, (view.check as DeviceCheck.Active).device.id)
@@ -170,7 +204,8 @@ class ReceiverStateTest {
         assertEquals(4_294_967_295L, valid.number("last_command_message_id"))
         for (body in listOf(publish(), ack(sender, null), ack(null, 1L), ack(id, 1L), ack("../bad", 2L),
             ack("name@example.org", 3L), ack("x".repeat(257), 1L), ack(sender, -1L), ack(sender, 4_294_967_296L))) {
-            assertFalse("last_command_sent_by_device_id" in body || "last_command_message_id" in body)
+            assertEquals(JsonNull, body["last_command_sent_by_device_id"])
+            assertEquals(JsonNull, body["last_command_message_id"])
         }
     }
 
@@ -200,12 +235,15 @@ class ReceiverStateTest {
     }
 
     @Test
-    fun upcomingIsBoundedAndPreservesPlayableOccurrencesInOrder() {
+    fun upcomingIsBoundedAssignsUniqueUidsAndChangesQueueRevision() {
         val next = song.copy(id = "B".repeat(22), coverUrl = "https://untrusted.example/cover")
         val rows = listOf(song.copy(playable = false, name = "Unavailable"), next, next) +
             (1..12).map { song.copy(id = it.toString().padStart(22, '0')) }
         val body = publish(state.copy(upcoming = rows))
-        assertEquals(8, body.player.getValue("next_tracks").jsonArray.size)
+        val nextArray = body.player.getValue("next_tracks").jsonArray
+        assertEquals(8, nextArray.size)
+        assertEquals((1..8).map { "c$it" }, nextArray.map { it.jsonObject.getValue("uid").jsonPrimitive.content })
+        assertNotEquals(queueRevision(emptyList()), body.player.getValue("queue_revision").jsonPrimitive.content)
         val upcoming = cluster(body).upcoming
         assertEquals(rows.drop(1).take(8).map { it.id }, upcoming.map { it.id })
         assertNull(upcoming.first().coverUrl)
@@ -216,10 +254,9 @@ class ReceiverStateTest {
     fun unknownMediaDurationUsesCatalogFallbackAndPositionsAreBounded() {
         val end = publish(state.copy(durationMs = Long.MIN_VALUE, positionMs = Long.MAX_VALUE)).player
         assertEquals(123_000L, end.number("duration"))
-        assertEquals(123_000L, end.number("position"))
-        assertEquals(end["position"], end["position_as_of_timestamp"])
+        assertEquals(123_000L, end.number("position_as_of_timestamp"))
         val unknown = state.copy(song = song.copy(durationMs = null), durationMs = 0L, positionMs = -1L)
-        assertEquals(0L, publish(unknown).player.number("position"))
+        assertEquals(0L, publish(unknown).player.number("position_as_of_timestamp"))
         assertNull(cluster(publish(unknown)).playback?.progress)
     }
 
@@ -229,11 +266,12 @@ class ReceiverStateTest {
         assertEquals("x".repeat(63), ReceiverDevice(id, "x".repeat(63) + "🎧").name)
         val longTitle = song.copy(name = "\u202e\n" + "曲".repeat(400))
         assertEquals("曲".repeat(254), cluster(publish(state.copy(song = longTitle))).playback?.title)
+        val uri = "spotify:track:${song.id}"
         for (unsafe in listOf("/storage/private.mp3", "recording.flac", "content://private", "https://untrusted.example")) {
             val bad = song.copy(name = unsafe, artists = "person@example.org", coverUrl = song.coverUrl + "?secret=1")
             val body = publish(state.copy(song = bad, upcoming = listOf(bad)))
             val metadata = body.player.obj("track").obj("metadata")
-            assertEquals(Json.parseToJsonElement("""{"title":"","artist_name":""}"""), metadata)
+            assertEquals(Json.parseToJsonElement("""{"context_uri":"$uri","entity_uri":"$uri","title":"","artist_name":""}"""), metadata)
             assertFalse(listOf(unsafe, "example.org", "secret").any { body.toString().contains(it) })
         }
     }

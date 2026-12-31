@@ -62,4 +62,36 @@ class ReceiverClusterTest {
         val ad = bytes("EgR3ZWFyGkM6NQokc3BvdGlmeTp0cmFjazpCQkJCQkJCQkJCQkJCQkJCQkJCQkJCGg0KBWlzX2FkEgR0cnVlQghpbnN0YW5jZWABIh8KBHdlYXISFwgBGgRUZXN0IgUQAYABATgNUgR3ZWFySNzT4uHBMw==")
         assertNull(requireNotNull(read(ad)).playback)
     }
+
+    @Test fun flutifyBinaryClusterReaderExtractsActiveDeviceAcrossFormatsAndMissingContentType() {
+        assertEquals("wear", activeDeviceOfCluster(echo))
+        assertNull(activeDeviceOfCluster(idle))
+
+        // Wrap echo Cluster inside ClusterUpdate field 1 (wire type 2 = tag 0x0A).
+        val update = byteArrayOf(0x0A, echo.size.toByte()) + echo
+        assertEquals("wear", activeDeviceOfUpdate(update))
+        assertEquals("wear", activeDeviceOfUpdate(echo))
+
+        // Tolerant receiver response reader handles missing Content-Type, protobuf, JSON and 204 ACK.
+        val noContentType = Response.Builder().request(Request.Builder().url("https://example.invalid/").build())
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(echo.toResponseBody()).build()
+            .use { readReceiverCluster(it) }
+        assertEquals("wear", noContentType?.activeId)
+
+        val ack204 = Response.Builder().request(Request.Builder().url("https://example.invalid/").build())
+            .protocol(Protocol.HTTP_1_1).code(204).message("No Content").body(ByteArray(0).toResponseBody()).build()
+            .use { readReceiverCluster(it) }
+        assertNull(ack204)
+
+        val jsonReply = Response.Builder().request(Request.Builder().url("https://example.invalid/").build())
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body("""{"active_device_id":"pc1","devices":{}}""".toResponseBody()).build()
+            .use { readReceiverCluster(it) }
+        assertEquals("pc1", jsonReply?.activeId)
+
+        val idleProto = Response.Builder().request(Request.Builder().url("https://example.invalid/").build())
+            .protocol(Protocol.HTTP_1_1).code(200).message("OK").body(idle.toResponseBody()).build()
+            .use { readReceiverCluster(it) }
+        assertNull(idleProto)
+    }
 }

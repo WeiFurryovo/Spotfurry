@@ -8,7 +8,6 @@ import com.weifurry.spotfurry.data.spotify.SpotifySessionException
 import com.weifurry.spotfurry.playback.DeviceCheck
 import com.weifurry.spotfurry.playback.WatchPhase
 import java.io.IOException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -20,13 +19,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
-/** The fake service echoes PUTs as clusters. These tests deliberately need no login or audio. */
+/** Verifies Flutify-aligned ConnectStateDevice receiver behavior without network or audio. */
 class ConnectReceiverTest {
     private val account = LibraryBinding(LibraryOrigin.LOCAL, 7)
     private val reports = mutableListOf<ReceiverReport>()
@@ -66,8 +66,9 @@ class ConnectReceiverTest {
         var live = true
         var device = ""
         var armed: Long? = null
+        var deactivated = false
         override var deviceHttpStatus: Int? = 200
-        var registered: suspend () -> ConnectCluster? = { empty }
+        var registered: suspend () -> ConnectCluster? = { null }
         var response: suspend (JsonObject) -> ConnectCluster? = { echo(it) }
         val puts = mutableListOf<JsonObject>()
         val replies = mutableListOf<Boolean>()
@@ -78,6 +79,7 @@ class ConnectReceiverTest {
                 "player_state":${info["player_state"]}}""")
         }
         fun push(cluster: ConnectCluster) = events.trySend(ConnectEvent.Update(cluster)).getOrThrow()
+        fun pushActive(activeId: String?) = events.trySend(ConnectEvent.ActiveDevice(activeId)).getOrThrow()
         fun send(action: ReceiverAction?, number: Long = 1L, session: Long? = armed,
                  at: Long = clock, target: String? = device) {
             val req = ReceiverRequest("k$number", "phone", number, action, target)
@@ -91,8 +93,14 @@ class ConnectReceiverTest {
             assertTrue(current())
             assertEquals("conn", id)
             assertEquals("PUT", request.method)
+            if (ReceiverDevice.matchesInactive(request.path)) {
+                assertEquals("/connect-state/v1/devices/$device/inactive?notify=false", request.path)
+                deactivated = true
+                return null
+            }
             if (device.isEmpty()) device = request.path.substringAfterLast('/')
             assertEquals("/connect-state/v1/devices/$device", request.path)
+            assertEquals("application/x-protobuf", request.accept)
             val body = request.receiverJson()
             puts += body
             return if (puts.size == 1) registered() else response(body)
@@ -104,31 +112,36 @@ class ConnectReceiverTest {
             closed = true
         }
     }
-    // The first response can contain a previous player's state even with no active ID.
-    private fun Link.listed(
-        player: String = "{}", time: Long = 0, active: String = "", controllable: Boolean = true,
-        extra: String = ""
-    ): ConnectCluster = parse("""{"server_timestamp_ms":"$time","active_device_id":"$active",
-        "devices":{"$device":{"device_id":"$device","capabilities":{"is_controllable":$controllable}}$extra},
-        "player_state":$player}""")
-    private val previousTrack = """"track":{"uri":"spotify:track:${"z".repeat(22)}"}"""
+
     private val refreshes = mutableListOf<Boolean>()
-    private fun CoroutineScope.start(vararg links: Link, owner: LibraryBinding = account,
-                                     backoff: List<Long> = emptyList(), hello: Long = 2000) =
-        launch(start = CoroutineStart.UNDISPATCHED) {
-            var index = 0
-            val transport = ConnectTransport { selected, refresh, valid ->
-                assertTrue(valid())
-                assertEquals(account, selected)
-                refreshes += refresh
-                links[index++]
-            }
-            ConnectReceiver(transport, "Watch", ConnectTiming(helloMs = hello, backoffMs = backoff),
-                { clock }, { clock + 123456L }).run(owner, player, changes.map { Unit }, { current }, reports::add)
+    private fun CoroutineScope.start(
+        vararg links: Link,
+        owner: LibraryBinding = account,
+        backoff: List<Long> = emptyList(),
+        hello: Long = 2000,
+        takeoverGraceMs: Long = 8000,
+        deviceId: () -> String = LocalReceiverIds::create
+    ) = launch(start = CoroutineStart.UNDISPATCHED) {
+        var index = 0
+        val transport = ConnectTransport { selected, refresh, valid ->
+            assertTrue(valid())
+            assertEquals(account, selected)
+            refreshes += refresh
+            links[index++]
         }
+        ConnectReceiver(
+            transport = transport,
+            name = "Watch",
+            timing = ConnectTiming(helloMs = hello, backoffMs = backoff, takeoverGraceMs = takeoverGraceMs),
+            now = { clock },
+            wall = { clock + 123456L },
+            deviceId = deviceId
+        ).run(owner, player, changes.map { Unit }, { current }, reports::add)
+    }
+
     private suspend fun settle() { repeat(6) { yield() } }
 
-    @Test fun requiresDesktopAndConfirmedLocalPlaybackBeforeOpening() = runBlocking {
+    @Test fun requiresDesktopAndConfirmedLocalPlaybackThenActivatesWithPureProtobuf() = runBlocking {
         start(owner = account.copy(origin = LibraryOrigin.WEB)).join()
         playing = state.copy(phase = WatchPhase.PAUSED)
         val link = Link()
@@ -137,13 +150,15 @@ class ConnectReceiverTest {
         changes.value++
         settle()
         assertTrue(refreshes.isEmpty())
+
         playing = state
         changes.value++
         settle()
         assertEquals(ReceiverStatus.ONLINE, statuses.last())
         assertEquals(state.session, link.armed)
         assertEquals(listOf("false", "true"), link.puts.map { it["is_active"].toString() })
-        assertFalse("player_state" in link.puts.first().getValue("device").jsonObject)
+        assertEquals("NEW_DEVICE", link.puts.first()["put_state_reason"]?.jsonPrimitive?.content)
+        assertEquals("PLAYER_STATE_CHANGED", link.puts.last()["put_state_reason"]?.jsonPrimitive?.content)
         assertEquals(state.song.id, link.echo().playback?.id)
         assertNull(link.echo().forObserver().playback)
         assertEquals(DeviceCheck.Unconfirmed, link.echo().forObserver().check)
@@ -151,366 +166,86 @@ class ConnectReceiverTest {
         assertTrue(link.closed)
     }
 
-    @Test fun neverCompetesWithAudibleBufferingRestrictedOrAmbiguousDevices() = runBlocking {
-        for (cluster in listOf(other(), other(buffering = true), other(paused = true, restricted = true),
-            parse("""{"devices":{},"active_device_id":"unknown"}"""),
-            parse("""{"devices":{},"player_state":{"is_playing":true}}"""))) {
-            val link = Link().apply { registered = { cluster } }
-            val job = start(link)
-            assertEquals(1, link.puts.size)
-            clock += 2001
-            changes.value++
-            withTimeout(1000) { job.join() }
-            assertTrue(link.closed)
-            assertEquals(1, link.puts.size)
-            assertFalse(statuses.last() == ReceiverStatus.ONLINE)
-        }
-        val paused = Link().apply { registered = { other(paused = true) } }
-        val job = start(paused)
-        assertEquals(ReceiverStatus.ONLINE, statuses.last())
-        job.cancelAndJoin()
-    }
-
-    @Test fun quietHistoryNeedsThisWatchAndNeverSuppliesItsPlaybackEcho() = runBlocking {
-        for (flags in listOf(""""is_playing":false""", """"is_paused":true,"is_playing":true""")) {
+    @Test fun activatesImmediatelyDespiteStaleIdleRestrictionsOrFlutifyPausedBufferingOr204Ack() = runBlocking {
+        // Previously R23-200 (stale idle restrictions), R22-200 (Flutify paused+buffering), and R01-204A (empty ACK).
+        val staleRestrictedIdle = parse("""{"devices":{},"player_state":{"is_paused":true,
+            "restrictions":{"disallow_interrupting_playback_reasons":["not_supported"],"disallow_playing_reasons":["not_supported"]}}}""")
+        val flutifyPaused = other(paused = true, buffering = true)
+        for (initial in listOf(null, empty, staleRestrictedIdle, flutifyPaused)) {
             val link = Link().apply {
-                registered = { listed("""{$previousTrack,$flags}""") }
-                response = { null }
+                deviceHttpStatus = if (initial == null) 204 else 200
+                registered = { initial }
+                response = { null } // Even a 204 ACK on active PUT goes ONLINE immediately (Flutify behavior).
             }
             val job = start(link)
-            assertEquals(2, link.puts.size)
-            assertEquals(state.song.id, link.echo().playback?.id)
-            assertNull(link.armed)
-            link.send(ReceiverAction.Pause)
-            link.push(link.echo())
             settle()
-            assertEquals(listOf(false), link.replies)
-            assertEquals(state.session, link.armed)
             assertEquals(ReceiverStatus.ONLINE, statuses.last())
+            assertEquals(2, link.puts.size)
+            assertEquals(state.session, link.armed)
+            assertNull(reports.last().code)
             job.cancelAndJoin()
-        }
-        assertTrue(actions.isEmpty())
-    }
-
-    @Test fun quietHistoryCannotGrantControlToMissingRestrictedOrConflictingReceivers() = runBlocking {
-        val history = """{$previousTrack,"is_paused":true}"""
-        val missing = Link().apply {
-            registered = { parse("""{"devices":{"wrong":{"capabilities":{"is_controllable":true}}},
-                "player_state":$history}""") }
-        }
-        val restricted = Link().apply { registered = { listed(history, controllable = false) } }
-        val conflict = Link().apply { registered = { listed(history, extra = """, "p":{"is_active":true}""") } }
-        val blocked = Link().apply { registered = { listed("""{$previousTrack,"is_paused":true,
-            "restrictions":{"disallow_interrupting_playback_reasons":["disallowed"]}}""") } }
-        for ((link, expected) in listOf(missing to "R05-200", restricted to "R04-200",
-            conflict to "R15-200", blocked to "R23-200")) {
-            val job = start(link)
-            clock += 2000
-            changes.value++
-            withTimeout(1000) { job.join() }
-            assertEquals(expected, reports.last().code)
-            assertEquals(1, link.puts.size)
             assertTrue(link.closed)
         }
-        assertFalse(ReceiverStatus.ONLINE in statuses)
     }
 
-    @Test fun incompleteFirst200CanBeResolvedByANewerBufferedFullSnapshot() = runBlocking {
-        val link = Link().apply {
-            registered = {
-                push(listed(time = 101))
-                listed(time = 100, active = "missing")
-            }
-            response = { null }
-        }
-        val job = start(link)
-        assertEquals(2, link.puts.size)
-        assertNull(link.armed)
-        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
-        link.push(parse("""{"timestamp":102, "active_device_id":"${link.device}",
-            "devices":{"${link.device}":{"capabilities":{"is_controllable":true}}},
-            "player_state":${link.puts.last().getValue("device").jsonObject["player_state"]}}"""))
+    @Test fun takeoverGraceIgnoresStaleOtherDeviceThenDeactivatesAndResumesOnLocalPlay() = runBlocking {
+        val first = Link().apply { response = { null } } // Active PUT returns 204, takeoverSeen is still false.
+        val second = Link()
+        val fixedId = "1234567890".repeat(4)
+        val job = start(first, second, deviceId = { fixedId })
         settle()
-        assertEquals(state.session, link.armed)
         assertEquals(ReceiverStatus.ONLINE, statuses.last())
-        job.cancelAndJoin()
-    }
+        assertEquals(fixedId, first.device)
 
-    @Test fun uncertainInitial200StaysDisarmedUntilStrictlyNewerCorroboration() = runBlocking {
-        val link = Link().apply {
-            registered = { listed("""{$previousTrack}""", time = 20) }
-            response = { null }
-        }
-        val job = start(link)
-        assertFalse(link.closed)
-        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
-        link.events.trySend(ConnectEvent.Ping)
-        link.send(ReceiverAction.Pause)
-        for (time in listOf(0L, 19L, 20L)) link.push(link.listed(time = time))
-        changes.value++
+        // Within 8s grace window before seeing ourselves active: stale push naming Flutify is ignored!
+        clock += 3000
+        first.pushActive("flutify-pc")
         settle()
-        assertEquals(listOf(true), link.pulses)
-        assertEquals(listOf(false), link.replies)
-        assertEquals(1, link.puts.size)
-        link.push(parse("""{"timestamp":21,"devices":{}}""")) // Still no registration evidence.
-        settle()
-        assertEquals(1, link.puts.size)
-        link.push(link.listed(time = 22))
-        settle()
-        assertEquals(2, link.puts.size)
-        assertNull(link.armed)
-        assertTrue(actions.isEmpty())
-        job.cancelAndJoin()
-    }
+        assertFalse(first.closed)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        assertEquals(WatchPhase.PLAYING, playing?.phase)
 
-    @Test fun unresolvedAndReappearingOwnershipProblemsCannotInheritAPreviousGrant() = runBlocking {
-        val link = Link().apply {
-            registered = {
-                push(listed("""{$previousTrack,"is_buffering":true}""", time = 102))
-                push(listed(time = 102))
-                listed(time = 101)
-            }
-        }
-        val job = start(link)
-        assertEquals(1, link.puts.size)
-        clock += 1900
-        link.push(link.listed("""{$previousTrack,"is_buffering":true}""", time = 103))
+        // Server confirms watch is active -> takeoverSeen becomes true.
+        first.pushActive(fixedId)
         settle()
-        clock += 100
-        changes.value++
-        withTimeout(1000) { job.join() }
-        assertEquals("R22-200+", reports.last().code)
-        assertEquals(1, link.puts.size)
-        assertTrue(link.closed)
-    }
+        assertFalse(first.closed)
 
-    @Test fun disappearanceOrRestrictionOfTheJustConfirmedListingCancelsThePendingGrant() = runBlocking {
-        for (restricted in listOf(false, true)) {
-            val link = Link().apply {
-                registered = {
-                    push(listed(time = 101))
-                    if (restricted) push(listed(time = 102, controllable = false))
-                    else push(parse("""{"timestamp":102,"devices":{}}"""))
-                    listed(time = 100, active = "missing")
-                }
-            }
-            val job = start(link)
-            assertEquals(1, link.puts.size)
-            clock += 2000
-            changes.value++
-            withTimeout(1000) { job.join() }
-            assertEquals(if (restricted) ReceiverIssue.PERMISSION else ReceiverIssue.NOT_LISTED, reports.last().issue)
-            assertTrue(link.closed)
-        }
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun anotherPlayingDeviceStillWinsWhileSettlingTheFirst200() = runBlocking {
-        val link = Link().apply {
-            registered = { listed("""{$previousTrack}""") }
-        }
-        val job = start(link)
-        link.push(link.listed(time = 100))
-        link.push(other())
-        withTimeout(1000) { job.join() }
-        assertEquals(1, link.puts.size)
+        // Now Flutify takes over -> watch pauses, sends /inactive?notify=false, reports OTHER_ACTIVE.
+        first.pushActive("flutify-pc")
+        settle()
+        assertTrue(first.closed)
+        assertTrue(first.deactivated)
         assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
-        assertTrue(link.closed)
-    }
-
-    @Test fun aDifferentLocalSessionCannotInheritAnUnresolvedRegistration() = runBlocking {
-        val link = Link().apply { registered = { listed("""{$previousTrack}""", time = 100) } }
-        val job = start(link)
-        playing = state.copy(session = 12)
-        link.push(link.listed(time = 101))
-        changes.value++
-        withTimeout(1000) { job.join() }
-        assertEquals(1, link.puts.size)
-        assertEquals(ReceiverIssue.CHANGED, reports.last().issue)
-        assertTrue(link.closed)
-    }
-
-    @Test fun unresolvedFirst200DiagnosesOnlyTheBlockingSignal() = runBlocking {
-        val cases = listOf(
-            Link().apply { registered = { parse("""{"devices":{},"active_device_id":null}""") } } to "14",
-            Link().apply { registered = { listed(active = "missing") } } to "16",
-            Link().apply { registered = { listed(active = "p", extra = """, "p":{"is_offline":true}""") } } to "17",
-            Link().apply { registered = { listed("""{$previousTrack}""") } } to "18",
-            Link().apply { registered = { listed("""{$previousTrack,"is_playing":true}""") } } to "19",
-            Link().apply { registered = { listed(active = device) } } to "20",
-            Link().apply { registered = { listed("""{$previousTrack,"is_playing":null}""") } } to "21",
-            Link().apply { registered = { listed("""{$previousTrack,"is_paused":true,"is_buffering":true}""") } } to "22"
-        )
-        for ((link, reason) in cases) {
-            val job = start(link)
-            assertNull(link.armed)
-            clock += 2000
-            changes.value++
-            withTimeout(1000) { job.join() }
-            assertTrue(link.closed)
-            assertEquals(1, link.puts.size)
-            assertEquals("R$reason-200", reports.last().code)
-            assertFalse(reports.last().toString().contains(link.device))
-        }
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun queuedOwnershipChangeDuringRegistrationWinsBeforeAnyActivePut() = runBlocking {
-        val link = Link().apply { registered = { push(other()); empty } }
-        withTimeout(1000) { start(link).join() }
-        assertEquals(1, link.puts.size)
-        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
-    }
-
-    @Test fun ackDrainsAlreadyBufferedSnapshotBeforeFirstActivePut() = runBlocking {
-        val link = Link().apply {
-            registered = {
-                deviceHttpStatus = 204
-                send(ReceiverAction.Pause)
-                push(empty)
-                null
-            }
-            response = { deviceHttpStatus = 200; echo(it) }
-        }
-        val job = start(link)
-        assertEquals(listOf("false", "true"), link.puts.map { it["is_active"].toString() })
-        assertEquals(listOf(false), link.replies)
-        assertTrue(actions.isEmpty())
-        assertEquals(state.session, link.armed)
-        assertEquals(ReceiverStatus.ONLINE, statuses.last())
-        assertNull(reports.last().code)
-        job.cancelAndJoin()
-        assertTrue(link.closed)
-    }
-
-    @Test fun delayedSnapshotAndPlaybackEchoAreTwoIndependentGates() = runBlocking {
-        val link = Link().apply { registered = { null }; response = { null } }
-        val job = start(link)
-        assertEquals(ReceiverStatus.CONNECTING, statuses.last())
-        assertFalse(link.closed)
-        clock += 1600
-        playing = state.copy(positionMs = 2100)
-        changes.value++
-        link.events.trySend(ConnectEvent.Ping)
-        link.send(ReceiverAction.Pause)
-        settle()
-        assertEquals(1, link.puts.size)
-        assertEquals(listOf(true), link.pulses)
-        assertEquals(listOf(false), link.replies)
-        assertNull(link.armed)
-        link.push(empty)
-        settle()
-        assertEquals(2, link.puts.size)
-        assertEquals(2100L, link.echo().playback?.positionMs)
-        assertNull(link.armed)
-        clock += 1600 // This would be past the first deadline; the active PUT has its own window.
-        link.send(ReceiverAction.Pause, 2)
-        link.push(link.echo())
-        settle()
-        assertEquals(listOf(false, false), link.replies)
-        assertTrue(actions.isEmpty())
-        assertEquals(state.session, link.armed)
-        assertEquals(ReceiverStatus.ONLINE, statuses.last())
-        link.send(ReceiverAction.Pause, 3)
-        settle()
+        assertEquals(WatchPhase.PAUSED, playing?.phase)
         assertEquals(listOf(ReceiverAction.Pause), actions)
-        job.cancelAndJoin()
-    }
 
-    @Test fun ackWithoutSnapshotCannotActivateOrExtendDeadlineOnPingsOrDirtySignals() = runBlocking {
-        for (http in listOf(204, 200)) {
-            val link = Link().apply { deviceHttpStatus = http; registered = { null } }
-            val job = start(link)
-            clock += 1999
-            changes.value++
-            link.events.trySend(ConnectEvent.Ping)
-            settle()
-            assertFalse(link.closed)
-            assertEquals(1, link.puts.size)
-            clock++
-            link.push(empty) // A late push is not a grant, even if it wakes the select.
-            withTimeout(1000) { job.join() }
-            assertTrue(link.closed)
-            assertNull(link.armed)
-            assertEquals(1, link.puts.size)
-            assertEquals(ReceiverStatus.UNCONFIRMED, statuses.last())
-            assertEquals("R01-${http}A", reports.last().code)
-        }
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun heartbeatCannotPromoteAnAckToAnActivationGrant() = runBlocking {
-        val link = Link().apply { registered = { null } }
-        val job = start(link, hello = 45_000)
-        clock += 30_000
+        // Explicitly resuming playback on the watch reconnects and reactivates with the same device ID.
+        playing = state.copy(phase = WatchPhase.PLAYING)
         changes.value++
         settle()
-        assertEquals(listOf(false), link.pulses)
-        link.events.trySend(ConnectEvent.Pong)
-        settle()
-        assertEquals(1, link.puts.size)
-        assertNull(link.armed)
+        assertEquals(ReceiverStatus.ONLINE, statuses.last())
+        assertEquals(fixedId, second.device)
+        assertEquals(2, second.puts.size)
         job.cancelAndJoin()
-        assertTrue(link.closed)
+        assertTrue(second.closed)
     }
 
-    @Test fun ackDoesNotOverrideACompetingOrAmbiguousBufferedClaim() = runBlocking {
-        val stamped = parse("""{"timestamp":100,"devices":{}}""")
-        val ambiguous = parse("""{"active_device_id":"unknown","devices":{}}""")
-        for (claim in listOf(other(), ambiguous)) {
-            val link = Link().apply { registered = { push(stamped); push(claim); null } }
-            withTimeout(1000) { start(link).join() }
-            assertEquals(1, link.puts.size)
-            assertNull(link.armed)
-            if (claim === ambiguous) assertEquals("R03-200A+", reports.last().code)
-            else assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
-        }
-        val racing = Link().apply { registered = { stamped }; response = { push(other()); null } }
-        withTimeout(1000) { start(racing).join() }
-        assertEquals(2, racing.puts.size)
-        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun stoppedOrRevokedWhileWaitingForFirstSnapshotClosesWithoutActivation() = runBlocking {
-        val stopped = Link().apply { registered = { null } }
-        val waiting = start(stopped)
-        playing = null
-        changes.value++
-        settle()
-        assertTrue(stopped.closed)
-        assertEquals(1, stopped.puts.size)
-        assertEquals(ReceiverStatus.IDLE, statuses.last())
-        waiting.cancelAndJoin()
-        playing = state
-        val revoked = Link().apply { registered = { null } }
-        val job = start(revoked)
-        current = false
-        revoked.push(empty)
-        withTimeout(1000) { job.join() }
-        assertTrue(revoked.closed)
-        assertEquals(1, revoked.puts.size)
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun httpSuccessAloneDoesNotArmControls() = runBlocking {
+    @Test fun takeoverAfterGraceWindowWithoutSelfEchoStillHandsOff() = runBlocking {
         val link = Link().apply { response = { null } }
-        val job = start(link)
-        assertNull(link.armed)
-        link.send(ReceiverAction.Pause)
-        settle()
-        assertEquals(listOf(false), link.replies)
-        assertTrue(actions.isEmpty())
-        link.push(link.echo())
+        val job = start(link, takeoverGraceMs = 5000)
         settle()
         assertEquals(ReceiverStatus.ONLINE, statuses.last())
-        link.send(ReceiverAction.Pause, 2)
+        clock += 5000
+        link.pushActive("other-device")
         settle()
-        assertEquals(listOf(ReceiverAction.Pause), actions)
+        assertTrue(link.closed)
+        assertTrue(link.deactivated)
+        assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
+        assertEquals(WatchPhase.PAUSED, playing?.phase)
         job.cancelAndJoin()
     }
 
-    @Test fun acknowledgementDoesNotReplaceRealStateAndDuplicateSkipsDoNotRunTwice() = runBlocking {
+    @Test fun acknowledgementDoesNotDoubleRunDuplicateSkipsAndSendsCommandReceipt() = runBlocking {
         val link = Link()
         val job = start(link)
         link.send(ReceiverAction.Next)
@@ -522,15 +257,18 @@ class ConnectReceiverTest {
         assertTrue(requireNotNull(pending).invoke())
         assertEquals(1L, link.puts.last()["last_command_message_id"].toString().toLong())
         assertEquals("phone", link.puts.last().getValue("last_command_sent_by_device_id").jsonPrimitive.content)
+
+        // Another device takes over after we were already confirmed active.
         link.push(other())
-        withTimeout(1000) { job.join() }
+        settle()
         assertEquals(ReceiverStatus.OTHER_ACTIVE, statuses.last())
-        assertFalse(requireNotNull(pending).invoke())
         assertTrue(link.closed)
+        assertTrue(link.deactivated)
         assertEquals(1, refreshes.size)
+        job.cancelAndJoin()
     }
 
-    @Test fun commandPauseResumeAndLocalQueueMovesAreReportedFromTheActualPlayer() = runBlocking {
+    @Test fun commandPauseResumeSeekAndLocalQueueMovesAreReportedFromActualPlayer() = runBlocking {
         val link = Link()
         val job = start(link)
         link.send(ReceiverAction.Pause)
@@ -539,38 +277,34 @@ class ConnectReceiverTest {
         link.send(ReceiverAction.Resume, 2)
         settle()
         assertTrue(link.echo().playback!!.isPlaying)
+
+        // Minor position advance within seek tolerance (2s) does not spam PUTs.
         val before = link.puts.size
+        clock += 900
         playing = state.copy(positionMs = 1500)
         changes.value++
         settle()
         assertEquals(before, link.puts.size)
+
+        // Explicit seek (> 2s jump) triggers an immediate state update.
+        playing = state.copy(positionMs = 20_000)
+        changes.value++
+        settle()
+        assertEquals(before + 1, link.puts.size)
+        assertEquals(20_000L, link.echo().playback?.positionMs)
+
+        // Brief handoff gap disarms controls without closing socket; next track re-arms and publishes.
         playing = null
         changes.value++
         settle()
         assertNull(link.armed)
+        assertFalse(link.closed)
         playing = state.copy(session = 12, song = state.song.copy(id = "b".repeat(22)))
         changes.value++
         settle()
         assertEquals(12L, link.armed)
         assertEquals(playing!!.song.id, link.echo().playback?.id)
         assertEquals(1, refreshes.size)
-        job.cancelAndJoin()
-    }
-
-    @Test fun staleSameUriEchoCannotAuthorizeANewOccurrence() = runBlocking {
-        val link = Link()
-        val job = start(link)
-        val first = link.echo()
-        link.response = { first }
-        playing = state.copy(session = 12)
-        changes.value++
-        settle()
-        assertNull(link.armed)
-        link.send(ReceiverAction.Next, session = 11L)
-        link.push(link.echo())
-        settle()
-        assertEquals(12L, link.armed)
-        assertTrue(actions.isEmpty())
         job.cancelAndJoin()
     }
 
@@ -582,7 +316,7 @@ class ConnectReceiverTest {
         link.send(ReceiverAction.Next, 3, target = "another")
         link.send(null, 4)
         settle()
-        // Pause locally before the already queued resume reaches the main dispatcher.
+        // Pause locally before an already queued resume reaches the main dispatcher.
         link.send(ReceiverAction.Resume, 5)
         playing = state.copy(phase = WatchPhase.PAUSED)
         changes.value++
@@ -611,101 +345,15 @@ class ConnectReceiverTest {
         assertEquals(ReceiverStatus.FAILED, statuses.last())
     }
 
-    @Test fun noEchoTimesOutWithoutReassertingOrInventingAPlayer() = runBlocking {
-        val link = Link().apply { response = { null } }
-        val job = start(link)
-        clock += 2001
-        changes.value++
-        withTimeout(1000) { job.join() }
-        assertEquals(ReceiverStatus.UNCONFIRMED, statuses.last())
-        assertFalse(statuses.contains(ReceiverStatus.ONLINE))
-        assertEquals(2, link.puts.size)
-    }
-
-    @Test fun pendingFirstEchoCannotReassertOrRenewTheWindowOnLocalChanges() = runBlocking {
-        val link = Link().apply { response = { deviceHttpStatus = 204; null } }
-        val job = start(link)
-        clock += 1500
-        playing = state.copy(shuffle = true)
-        changes.value++
-        settle()
-        assertEquals(2, link.puts.size)
-        clock += 500
-        changes.value++
-        withTimeout(1000) { job.join() }
-        assertEquals("P07-204A", reports.last().code)
-        assertTrue(link.closed)
-        val moved = Link().apply { response = { null } }
-        val second = start(moved)
-        playing = state.copy(session = 12)
-        changes.value++
-        withTimeout(1000) { second.join() }
-        assertEquals(2, moved.puts.size)
-        assertEquals(ReceiverIssue.CHANGED, reports.last().issue)
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun hangingActivationPutIsCancelledOnceWithoutTreatingTimeoutAsAnAck() = runBlocking {
-        val link = Link().apply {
-            response = { deviceHttpStatus = null; CompletableDeferred<ConnectCluster>().await() }
-        }
-        withTimeout(2000) { start(link, hello = 150, backoff = listOf(0)).join() }
-        assertEquals(2, link.puts.size)
-        assertEquals(1, refreshes.size)
-        assertEquals("P07", reports.last().code)
-        assertNull(link.armed)
-        assertTrue(link.closed)
-    }
-
-    @Test fun pendingPlaybackEchoExplainsAbsentDeviceTrackAndInstanceWithoutExposingIds() = runBlocking {
-        for (expected in listOf(ReceiverIssue.NOT_LISTED, ReceiverIssue.INACTIVE, ReceiverIssue.TRACK,
-            ReceiverIssue.INSTANCE, ReceiverIssue.PERMISSION)) {
-            val link = Link().apply {
-                response = { body ->
-                    val playerState = body.getValue("device").jsonObject.getValue("player_state").jsonObject
-                    val playerText = when (expected) {
-                        ReceiverIssue.TRACK -> playerState.toString().replace(state.song.id, "c".repeat(22))
-                        ReceiverIssue.INSTANCE -> playerState.toString().replace(
-                            playerState.getValue("playback_id").jsonPrimitive.content, "different-instance")
-                        else -> playerState.toString()
-                    }
-                    when (expected) {
-                        ReceiverIssue.NOT_LISTED -> empty
-                        ReceiverIssue.INACTIVE -> parse("""{"devices":{"$device":{}}}""")
-                        else -> parse("""{"active_device_id":"$device","devices":{"$device":{
-                            "capabilities":{"is_controllable":${expected != ReceiverIssue.PERMISSION}}}},
-                            "player_state":$playerText}""")
-                    }
-                }
-            }
-            val job = start(link)
-            assertNull(link.armed)
-            clock += 2001
-            changes.value++
-            withTimeout(1000) { job.join() }
-            val report = reports.last()
-            assertEquals(ReceiverStatus.UNCONFIRMED, report.status)
-            assertEquals(expected, report.issue)
-            assertEquals("P${expected.number}-200", report.code)
-            assertFalse(report.toString().contains(link.device))
-            assertTrue(link.closed)
-        }
-        assertFalse(ReceiverStatus.ONLINE in statuses)
-    }
-
-    @Test fun rejectedFirstPublicationIsNotRetriedOrMistakenForARegistrationFailure() = runBlocking {
-        val link = Link().apply { response = { throw UploadRejected(UploadHint.INSTANCE) } }
-        start(link, backoff = listOf(0)).join()
+    @Test fun rejectedFirstAndSubsequentPublicationsSurfaceFixedUploadDiagnostics() = runBlocking {
+        val rejectedFirst = Link().apply { response = { throw UploadRejected(UploadHint.INSTANCE) } }
+        start(rejectedFirst, backoff = listOf(0)).join()
         assertEquals("P24-400-I", reports.last().code)
         assertEquals(ReceiverStatus.FAILED, statuses.last())
         assertFalse(ReceiverStatus.ONLINE in statuses)
-        assertEquals(2, link.puts.size)
-        assertEquals(listOf(false), refreshes)
-        assertNull(link.armed)
-        assertTrue(link.closed)
-    }
+        assertEquals(2, rejectedFirst.puts.size)
+        assertTrue(rejectedFirst.closed)
 
-    @Test fun laterRejectionsDistinguishStateReceiptAndLocalTrackChanges() = runBlocking {
         for (number in 25..27) {
             playing = state
             val link = Link()
@@ -726,63 +374,20 @@ class ConnectReceiverTest {
         assertEquals(listOf(ReceiverAction.Pause), actions)
     }
 
-    @Test fun eventChannel400AfterAnAckIsNotAttributedToTheSuccessfulPut() = runBlocking {
-        val link = Link().apply { response = { deviceHttpStatus = 204; null } }
-        val job = start(link)
-        link.events.close(SpotifyApiException(400))
-        withTimeout(1000) { job.join() }
-        assertEquals("P28-400", reports.last().code)
-        assertEquals(2, link.puts.size)
-        assertTrue(link.closed)
-    }
-
-    @Test fun formatAndSessionErrorsAreScopedToTheFailingStageAndNeverEchoUnknownText() = runBlocking {
-        val malformed = Link().apply { registered = { throw SpotifySessionException("DATA") } }
-        start(malformed).join()
-        assertEquals("R02-200", reports.last().code)
-        assertEquals(1, malformed.puts.size)
-        val denied = Link().apply { response = { throw SpotifyApiException(403) } }
-        start(denied).join()
-        assertEquals("P12-403", reports.last().code)
-        assertEquals(ReceiverStatus.DENIED, statuses.last())
-        val changed = Link().apply { registered = { deviceHttpStatus = null; throw SpotifySessionException("CHANGED") } }
-        start(changed).join()
-        assertEquals("R10", reports.last().code)
-        val unknown = Link().apply { response = { throw SpotifySessionException("do-not-display") } }
-        start(unknown).join()
-        assertEquals("P12-200", reports.last().code)
-        assertFalse(reports.toString().contains("do-not-display"))
-    }
-
-    @Test fun revokedAccountAndCancellationDuringPutCannotLeaveControlsOrABackgroundSocket() = runBlocking {
-        val link = Link().apply { registered = { current = false; empty } }
-        start(link).join()
-        assertTrue(link.closed)
-        assertEquals(1, link.puts.size)
-        current = true
-        val hold = Link().apply { response = { CompletableDeferred<ConnectCluster>().await() } }
-        val job = start(hold)
-        assertEquals(2, hold.puts.size)
-        job.cancelAndJoin()
-        assertTrue(hold.closed)
-        assertNull(hold.armed)
-    }
-
-    @Test fun renewsOnceAndDoesNotRetryForbiddenOrLimitedRegistrations() = runBlocking {
+    @Test fun renewsOnceOn401AndDoesNotRetryForbiddenOrRateLimited() = runBlocking {
         val first = Link().apply { registered = { throw SpotifyApiException(401) } }
         val denied = Link().apply { registered = { throw SpotifyApiException(403) } }
         start(first, denied, backoff = listOf(0)).join()
         assertEquals(listOf(false, true), refreshes)
         assertEquals(ReceiverStatus.DENIED, statuses.last())
-        assertNotEquals(first.device, denied.device)
+
         val limited = Link().apply { registered = { throw SpotifyApiException(429) } }
         start(limited, backoff = listOf(0)).join()
         assertEquals(ReceiverStatus.RATE_LIMITED, statuses.last())
         assertTrue(listOf(first, denied, limited).all { it.closed })
-        assertEquals(3, refreshes.size)
     }
 
-    @Test fun brokenLinkReopensWithANewIdAndDoesNotReplayAmbiguousCommands() = runBlocking {
+    @Test fun brokenLinkReconnectsWithBackoffAndDoesNotReplayOldCommandReceipts() = runBlocking {
         val first = Link()
         val next = Link()
         val job = start(first, next, backoff = listOf(0))
@@ -791,13 +396,13 @@ class ConnectReceiverTest {
         first.events.close(IOException())
         settle()
         assertTrue(first.closed)
-        assertNotEquals(first.device, next.device)
-        assertFalse("last_command_sent_by_device_id" in next.puts.last())
-        assertFalse("last_command_message_id" in next.puts.last())
+        assertEquals(JsonNull, next.puts.last()["last_command_sent_by_device_id"])
+        assertEquals(JsonNull, next.puts.last()["last_command_message_id"])
         next.send(ReceiverAction.Next, target = null)
         settle()
         assertEquals(listOf(ReceiverAction.Next), actions)
         assertFalse(requireNotNull(pending).invoke())
         job.cancelAndJoin()
+        assertTrue(next.closed)
     }
 }

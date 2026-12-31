@@ -113,6 +113,24 @@ class DealerFrameTest {
         assertEquals(Json.parseToJsonElement(quoted), encoded(quoted.encodeToByteArray())?.payload)
     }
 
+    @Test fun binaryClusterModePreservesRawAndGzippedProtobufClusterUpdates() {
+        // ClusterUpdate { field 1 (cluster): Cluster { field 2 (active_device_id): "wear" } }
+        val inner = byteArrayOf(0x12, 0x04) + "wear".encodeToByteArray()
+        val update = byteArrayOf(0x0A, inner.size.toByte()) + inner
+
+        // Observer mode (default binaryCluster=false) still rejects non-JSON binary payloads.
+        assertNull(encoded(update))
+        assertNull(encoded(gzip(update)))
+
+        // Receiver mode (binaryCluster=true) decodes raw and gzipped protobuf pushes.
+        for (raw in listOf(update, gzip(update))) {
+            val b64 = Base64.getEncoder().encodeToString(raw)
+            val headers = if (raw === update) "{}" else """{"Transfer-Encoding":"gzip"}"""
+            val frame = DealerFrame.decode(message(cluster, headers, "[\"$b64\"]"), binaryCluster = true) as DealerFrame.BinaryCluster
+            assertEquals("wear", activeDeviceOfUpdate(frame.bytes))
+        }
+    }
+
     private fun message(uri: String, headers: String = "{}", payloads: String = "[]", type: String = "message") =
         """{"type":"$type","uri":"$uri","headers":$headers,"payloads":$payloads}"""
 

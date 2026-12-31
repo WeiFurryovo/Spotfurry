@@ -21,6 +21,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -35,7 +40,10 @@ import okio.BufferedSink
 
 /** Only the active local session can open a Dealer connection. Neither Web OAuth nor the
  * pairing service is a fallback. No interceptors, redirects, disk cache, or wire diagnostics. */
-internal class DesktopConnectTransport(private val desktop: PlayPlayDesktopClient) : ConnectTransport {
+internal class DesktopConnectTransport(
+    private val desktop: PlayPlayDesktopClient,
+    private val receiver: Boolean = false
+) : ConnectTransport {
     override suspend fun open(owner: LibraryBinding, refresh: Boolean, current: () -> Boolean): ConnectLink {
         fun sameAccount() = owner.origin == LibraryOrigin.LOCAL &&
             PlayPlayStateBus.flow.value.libraryRevision == owner.generation
@@ -65,7 +73,7 @@ internal class DesktopConnectTransport(private val desktop: PlayPlayDesktopClien
             }
         }
         checkCurrent()
-        return DealerSocket(auth, ::sameAccount)
+        return DealerSocket(auth, ::sameAccount, receiver)
     }
 }
 
@@ -92,6 +100,7 @@ internal val ConnectRequest.accept: String get() = if (playerBytes == null) "app
 internal fun ConnectRequest.wireBody(): RequestBody? = when {
     playerBytes != null -> OneShotBody(playerBytes, accept)
     body != null -> OneShotBody(body.encodeToByteArray(), accept)
+    method == "PUT" -> OneShotBody(ByteArray(0), PROTO_MIME)
     else -> null
 }
 
@@ -100,8 +109,52 @@ private fun Response.rejected(): SpotifyApiException {
     return SpotifyApiException(code)
 }
 
-// null acknowledges the PUT, never an empty list of devices. Only a receiver can wait
-// for a push instead of a 200 body. Nonempty malformed data must still fail closed.
+internal fun activeDeviceOfJson(root: JsonObject): String? {
+    val body = (root["cluster"] as? JsonObject) ?: root
+    return (body["active_device_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+}
+
+private fun activeCluster(activeId: String): ConnectCluster = ConnectCluster.parse(buildJsonObject {
+    put("active_device_id", activeId)
+    putJsonObject("devices") {
+        putJsonObject(activeId) {
+            put("device_id", activeId)
+            putJsonObject("capabilities") { put("is_controllable", true) }
+        }
+    }
+})
+
+/**
+ * Tolerant response reader for ConnectStateDevice PUTs (aligned with Flutify `ConnectStateDevice._putState`):
+ * - 204 / empty body is a valid ACK (`null`).
+ * - Protobuf responses (including responses without a `Content-Type` header) extract only `active_device_id`.
+ * - JSON responses also extract `active_device_id`.
+ */
+internal fun readReceiverCluster(response: Response): ConnectCluster? {
+    if (!response.isSuccessful) throw response.rejected()
+    if (response.code == 204) return null
+    val body = response.body ?: return null
+    val source = body.source()
+    if (source.request(262_145L)) return null
+    val bytes = source.readByteArray()
+    if (bytes.isEmpty()) return null
+    val mime = (response.header("Content-Type") ?: body.contentType()?.toString())
+        ?.substringBefore(';')?.trim()?.lowercase()
+    val looksJson = mime == "application/json" || bytes.firstOrNull { it != 0x20.toByte() && it != 0x09.toByte() &&
+        it != 0x0a.toByte() && it != 0x0d.toByte() } == '{'.code.toByte()
+    val activeId = if (looksJson) {
+        try {
+            DealerFrame.parseObject(bytes.decodeToString(throwOnInvalidSequence = true))?.let(::activeDeviceOfJson)
+        } catch (_: Exception) {
+            null
+        }
+    } else {
+        activeDeviceOfCluster(bytes)
+    }
+    return activeId?.takeIf { it.isNotEmpty() }?.let { runCatching { activeCluster(it) }.getOrNull() }
+}
+
+// Strict observer/echo reader retained for ConnectObserver and ReceiverClusterTest.
 internal fun readRegistration(
     response: Response, allowEmpty: Boolean = false, activeUpdate: Boolean = false
 ): ConnectCluster? {
@@ -127,8 +180,12 @@ internal fun readRegistration(
     }
 }
 
-private class DealerSocket(private val auth: SessionHeaders, private val sameAccount: () -> Boolean) : ConnectLink {
-    override val events = Channel<ConnectEvent>(8)
+private class DealerSocket(
+    private val auth: SessionHeaders,
+    private val sameAccount: () -> Boolean,
+    private val receiver: Boolean
+) : ConnectLink {
+    override val events = Channel<ConnectEvent>(16)
     private val alive = AtomicBoolean(true)
     private val pending = AtomicReference<Call?>(null)
     @Volatile private var commandSession: Long? = null
@@ -154,16 +211,21 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
             if (!alive.get()) return
             val session = commandSession
             val receivedAt = connectClockMs()
-            val event = when (val frame = DealerFrame.decode(text)) {
+            val event = when (val frame = DealerFrame.decode(text, binaryCluster = receiver)) {
                 is DealerFrame.Request -> ConnectEvent.Command(frame.request, session, receivedAt)
                 null -> return // Other account notifications are not player state.
                 DealerFrame.Ping -> ConnectEvent.Ping
                 DealerFrame.Pong -> ConnectEvent.Pong
                 is DealerFrame.Hello -> ConnectEvent.Hello(frame.connectionId)
-                is DealerFrame.Cluster -> try {
-                    ConnectEvent.Update(ConnectCluster.parse(frame.payload))
-                } catch (_: IllegalArgumentException) {
-                    return fail(SpotifySessionException("DATA"))
+                is DealerFrame.BinaryCluster -> ConnectEvent.ActiveDevice(activeDeviceOfUpdate(frame.bytes))
+                is DealerFrame.Cluster -> if (receiver) {
+                    ConnectEvent.ActiveDevice(activeDeviceOfJson(frame.payload))
+                } else {
+                    try {
+                        ConnectEvent.Update(ConnectCluster.parse(frame.payload))
+                    } catch (_: IllegalArgumentException) {
+                        return fail(SpotifySessionException("DATA"))
+                    }
                 }
             }
             // Never drop a target change while keeping controls enabled on a stale device.
@@ -182,7 +244,11 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
 
     private fun call(id: String, request: ConnectRequest): Call {
         cooldown.checkAllowed()
-        val url = "https://spclient.wg.spotify.com/".toHttpUrl().newBuilder().encodedPath(request.path).build()
+        val pathPart = request.path.substringBefore('?')
+        val queryPart = request.path.substringAfter('?', "")
+        val builder = "https://spclient.wg.spotify.com/".toHttpUrl().newBuilder().encodedPath(pathPart)
+        if (queryPart.isNotEmpty()) builder.encodedQuery(queryPart)
+        val url = builder.build()
         return http.newCall(Request.Builder().url(url)
             .header("Authorization", "Bearer ${auth.access}").header("client-token", auth.client)
             .header("User-Agent", PlayPlayConstants.DESKTOP_USER_AGENT)
@@ -193,9 +259,10 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
     }
 
     override suspend fun exchange(id: String, request: ConnectRequest, current: () -> Boolean): ConnectCluster? {
-        val register = request.method == "PUT" && request.path.startsWith("/connect-state/v1/devices/")
-        val receiver = register && !request.path.substringAfterLast('/').startsWith("hobs_")
-        if (register) deviceHttpStatus = null
+        val isDevicePut = request.method == "PUT" && ReceiverDevice.matches(request.path)
+        val isObserverPut = request.method == "PUT" && request.path.startsWith("/connect-state/v1/devices/hobs_")
+        val isRegister = isDevicePut || isObserverPut
+        if (isRegister) deviceHttpStatus = null
         val call = call(id, request)
         if (!pending.compareAndSet(null, call)) throw SpotifySessionException("CHANGED")
         try {
@@ -210,17 +277,21 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
                     override fun onResponse(call: Call, response: Response) {
                         val result = try {
                             response.use {
-                                if (register) deviceHttpStatus = it.code
+                                if (isRegister) deviceHttpStatus = it.code
                                 if (it.code == 400 && request.playerBytes != null) throw it.uploadRejection()
                                 if (!it.isSuccessful) throw it.rejected()
-                                Result.success(if (register) readRegistration(
-                                    it, allowEmpty = receiver, activeUpdate = request.playerBytes != null
-                                ) else null)
+                                Result.success(
+                                    when {
+                                        isDevicePut -> readReceiverCluster(it)
+                                        isObserverPut -> readRegistration(it, allowEmpty = false, activeUpdate = false)
+                                        else -> null
+                                    }
+                                )
                             }
                         } catch (e: UploadRejected) {
                             Result.failure(e)
                         } catch (e: SpotifyApiException) {
-                            if (!register && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
+                            if (!isRegister && (e.statusCode == 401 || e.statusCode == 429)) fail(e)
                             Result.failure(e)
                         } catch (e: SpotifySessionException) {
                             Result.failure(e)
@@ -240,8 +311,7 @@ private class DealerSocket(private val auth: SessionHeaders, private val sameAcc
         alive.set(false)
         events.cancel()
         pending.getAndSet(null)?.cancel()
-        // Never fetch new credentials for cleanup. Each registration has a unique ID, so
-        // delayed cleanup cannot remove a replacement session. No heartbeat survives this call.
+        // Never fetch new credentials for cleanup. No heartbeat survives this call.
         if (id != null && sameAccount()) {
             runCatching {
                 val cleanup = if (observer.startsWith("hobs_")) ConnectRequests.unregister(observer)

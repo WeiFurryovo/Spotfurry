@@ -2,15 +2,25 @@ package com.weifurry.spotfurry.connect
 
 import java.util.UUID
 
-/** Never reuse a registration for another socket. Suppress late echoes in our own foreground UI. */
+/** Track local receiver device IDs so foreground observer UI never lists this watch as a remote device. */
 internal object LocalReceiverIds {
     private val recent = ArrayDeque<String>()
+
+    @Synchronized
     fun create(): String {
         val id = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "").take(40)
-        if (recent.size == 16) recent.removeFirst()
-        recent.addLast(id)
+        register(id)
         return id
     }
+
+    @Synchronized
+    fun register(id: String) {
+        if (id in recent) return
+        if (recent.size == 16) recent.removeFirst()
+        recent.addLast(id)
+    }
+
+    @Synchronized
     fun contains(id: String) = id in recent
 }
 

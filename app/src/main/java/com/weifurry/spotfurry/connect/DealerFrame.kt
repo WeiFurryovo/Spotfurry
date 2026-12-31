@@ -19,6 +19,7 @@ internal sealed interface DealerFrame {
     // Keep connection IDs, request keys and account state out of generated toString() output.
     class Hello(val connectionId: String) : DealerFrame
     class Cluster(val payload: JsonObject) : DealerFrame
+    class BinaryCluster(val bytes: ByteArray) : DealerFrame
     class Request(val request: ReceiverRequest) : DealerFrame
 
     companion object {
@@ -28,7 +29,7 @@ internal sealed interface DealerFrame {
         private const val CLUSTER = "hm://connect-state/v1/cluster"
         private const val COMMAND = "hm://connect-state/v1/player/command"
 
-        fun decode(text: String): DealerFrame? {
+        fun decode(text: String, binaryCluster: Boolean = false): DealerFrame? {
             if (text.length > MAX_BYTES) return null
             return try {
                 if (text.encodeToByteArray(throwOnInvalidSequence = true).size > MAX_BYTES) return null
@@ -36,7 +37,7 @@ internal sealed interface DealerFrame {
                 when (frame["type"].string()) {
                     "pong" -> Pong
                     "ping" -> Ping
-                    "message" -> message(frame)
+                    "message" -> message(frame, binaryCluster)
                     "request" -> request(frame)
                     else -> null
                 }
@@ -49,7 +50,7 @@ internal sealed interface DealerFrame {
             }
         }
 
-        private fun message(frame: JsonObject): DealerFrame? {
+        private fun message(frame: JsonObject, binaryCluster: Boolean): DealerFrame? {
             val uri = frame["uri"].string() ?: return null
             val headers = frame["headers"] ?: JsonObject(emptyMap())
             if (headers !is JsonObject) return null
@@ -60,11 +61,19 @@ internal sealed interface DealerFrame {
                 if (id.length !in 1..4096 || id.any { it !in '!'..'~' }) return null
                 return Hello(id)
             }
-            if (uri != CLUSTER) return null
+            if (uri != CLUSTER && !(binaryCluster && uri.startsWith("$CLUSTER/"))) return null
             val first = (frame["payloads"] as? JsonArray)?.firstOrNull() ?: return null
             if (first is JsonObject) return Cluster(first)
             val encoded = first.string() ?: return null
-            return unpack(encoded, headers.header("transfer-encoding")?.lowercase())?.let(::Cluster)
+            val encoding = headers.header("transfer-encoding")?.lowercase()
+            val bytes = decodeBytes(encoded, encoding) ?: return null
+            val json = try {
+                parseObject(bytes.decodeToString(throwOnInvalidSequence = true))
+            } catch (_: Exception) {
+                null
+            }
+            if (json != null) return Cluster(json)
+            return if (binaryCluster && bytes.isNotEmpty()) BinaryCluster(bytes) else null
         }
 
         private fun request(frame: JsonObject): Request? {
@@ -87,7 +96,7 @@ internal sealed interface DealerFrame {
             return ReceiverRequest.parse(key, frame, body)?.let(::Request)
         }
 
-        private fun unpack(encoded: String, encoding: String?, command: Boolean = false): JsonObject? {
+        private fun decodeBytes(encoded: String, encoding: String?, command: Boolean = false): ByteArray? {
             val bytes = Base64.getDecoder().decode(encoded)
             val magic = bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
             val gzip = when (encoding) {
@@ -96,7 +105,11 @@ internal sealed interface DealerFrame {
                 "identity" -> !command && magic // Preserve cluster sniffing, respect explicit command encoding.
                 else -> return null
             }
-            val json = if (gzip) inflate(bytes) ?: return null else bytes
+            return if (gzip) inflate(bytes) else bytes
+        }
+
+        private fun unpack(encoded: String, encoding: String?, command: Boolean = false): JsonObject? {
+            val json = decodeBytes(encoded, encoding, command) ?: return null
             return parseObject(json.decodeToString(throwOnInvalidSequence = true), command)
         }
 

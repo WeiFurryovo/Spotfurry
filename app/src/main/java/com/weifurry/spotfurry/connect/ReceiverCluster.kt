@@ -12,9 +12,88 @@ import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.protobuf.ProtoBuf
 import kotlinx.serialization.protobuf.ProtoNumber
 
-/** Bare connectstate.Cluster response to an active PUT only. Project just the evidence used by
- * Registration.observe; never use a binary reply as a preflight or an observer's playback model.
- * No transfer data, other devices' metadata, history or queue is needed for an echo. */
+/**
+ * Minimal Protobuf readers matching Flutify `device_player_state.dart`:
+ * - `activeDeviceOfCluster(bytes)` reads field 2 (`active_device_id`) from `connectstate.Cluster`.
+ * - `clusterOfUpdate(bytes)` reads field 1 (`cluster`) from `connectstate.ClusterUpdate`.
+ * - `activeDeviceOfUpdate(bytes)` extracts `active_device_id` from a pushed `ClusterUpdate`
+ *   (falling back to bare `Cluster` if field 1 is not present).
+ * Unknown fields are skipped automatically without failing on server schema additions.
+ */
+internal fun activeDeviceOfCluster(bytes: ByteArray): String? {
+    var active: String? = null
+    forEachProtoField(bytes) { number, wireType, slice ->
+        if (number == 2 && wireType == 2 && slice != null && slice.isNotEmpty()) {
+            val text = slice.decodeToString()
+            if (text.isNotEmpty()) active = text
+        }
+    }
+    return active
+}
+
+internal fun clusterOfUpdate(bytes: ByteArray): ByteArray? {
+    var cluster: ByteArray? = null
+    forEachProtoField(bytes) { number, wireType, slice ->
+        if (number == 1 && wireType == 2 && slice != null && slice.isNotEmpty()) {
+            cluster = slice
+        }
+    }
+    return cluster
+}
+
+internal fun activeDeviceOfUpdate(bytes: ByteArray): String? {
+    val inner = clusterOfUpdate(bytes)
+    if (inner != null) return activeDeviceOfCluster(inner)
+    return activeDeviceOfCluster(bytes)
+}
+
+private fun forEachProtoField(
+    data: ByteArray,
+    onField: (number: Int, wireType: Int, bytes: ByteArray?) -> Unit
+) {
+    var pos = 0
+    fun readVarint(): Long? {
+        var result = 0L
+        var shift = 0
+        while (pos < data.size && shift < 64) {
+            val b = data[pos++].toInt() and 0xFF
+            result = result or ((b and 0x7F).toLong() shl shift)
+            if ((b and 0x80) == 0) return result
+            shift += 7
+        }
+        return null
+    }
+    while (pos < data.size) {
+        val tag = readVarint() ?: return
+        val field = (tag ushr 3).toInt()
+        val wireType = (tag and 7L).toInt()
+        if (field <= 0) return
+        when (wireType) {
+            0 -> if (readVarint() == null) return else onField(field, 0, null)
+            1 -> {
+                if (data.size - pos < 8) return
+                pos += 8
+                onField(field, 1, null)
+            }
+            2 -> {
+                val lenLong = readVarint() ?: return
+                if (lenLong < 0 || lenLong > data.size - pos) return
+                val len = lenLong.toInt()
+                val slice = data.copyOfRange(pos, pos + len)
+                pos += len
+                onField(field, 2, slice)
+            }
+            5 -> {
+                if (data.size - pos < 4) return
+                pos += 4
+                onField(field, 5, null)
+            }
+            else -> return
+        }
+    }
+}
+
+/** Bare connectstate.Cluster response projection. Retained for strict binary echo verification. */
 internal fun receiverCluster(bytes: ByteArray): ConnectCluster = try {
     require(bytes.size in 1..262144)
     val cluster = ProtoBuf.decodeFromByteArray(EchoCluster.serializer(), bytes)
@@ -47,13 +126,9 @@ internal fun receiverCluster(bytes: ByteArray): ConnectCluster = try {
         }
     })
 } catch (_: Exception) {
-    // Includes malformed wire types, truncated strings, duplicate map entries and invalid UTF-8.
-    // Parsing exceptions can contain the payload. Never turn a parse error into a retry or ACK.
     throw SpotifySessionException("DATA")
 }
 
-// Decode identity-bearing fields as occurrences, so an ambiguous map or duplicate active ID
-// cannot silently become a grant by last-value-wins. The proto3 device map is field 4 (singular).
 private fun <T> List<T>.optional(): T? { require(size <= 1); return singleOrNull() }
 
 @Serializable private class EchoCluster(

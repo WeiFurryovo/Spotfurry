@@ -27,6 +27,7 @@ internal fun interface ConnectTransport {
 internal sealed interface ConnectEvent {
     class Hello(val id: String) : ConnectEvent
     class Update(val cluster: ConnectCluster) : ConnectEvent
+    class ActiveDevice(val activeDeviceId: String?) : ConnectEvent
     class Command(val request: ReceiverRequest, val session: Long?, val receivedAt: Long) : ConnectEvent
     data object Ping : ConnectEvent
     data object Pong : ConnectEvent
@@ -70,7 +71,9 @@ internal fun connectClockMs() = System.nanoTime() / 1_000_000L
 
 internal class ConnectTiming(
     val helloMs: Long = 10_000, val pingMs: Long = 30_000, val pongMs: Long = 10_000,
-    val backoffMs: List<Long> = listOf(1_000, 2_000, 4_000)
+    val backoffMs: List<Long> = listOf(1_000, 2_000, 4_000),
+    val takeoverGraceMs: Long = 8_000,
+    val seekToleranceMs: Long = 2_000
 )
 
 /** One foreground use only. All state transitions and dispatch guards run on the caller's UI thread.
@@ -185,7 +188,7 @@ internal class ConnectObserver(
                 } ?: continue
                 if (!current()) return
                 when (event) {
-                    is ConnectEvent.Command -> Unit // Hidden observers are never remote control targets.
+                    is ConnectEvent.Command, is ConnectEvent.ActiveDevice -> Unit // Hidden observers use JSON clusters only.
                     is ConnectEvent.Hello -> throw IOException() // Never rebind controls to a replaced connection.
                     ConnectEvent.Ping -> if (!link.pulse(true)) throw IOException()
                     ConnectEvent.Pong -> if (awaitingPong) {

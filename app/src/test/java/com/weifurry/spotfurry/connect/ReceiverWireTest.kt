@@ -16,6 +16,8 @@ import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
+private val wireJson = Json { encodeDefaults = true }
+
 /** Drive the fake cluster from the actual HTTP entity, not a parallel local snapshot. */
 internal fun ConnectRequest.receiverJson(): JsonObject {
     val entity = requireNotNull(wireBody())
@@ -26,7 +28,7 @@ internal fun ConnectRequest.receiverJson(): JsonObject {
         "application/json" -> Json.parseToJsonElement(bytes.decodeToString()).jsonObject
         "application/x-protobuf" -> {
             val value = ProtoBuf.decodeFromByteArray(ReceiverPut.serializer(), bytes)
-            Json.encodeToJsonElement(ReceiverPut.serializer(), value).jsonObject
+            wireJson.encodeToJsonElement(ReceiverPut.serializer(), value).jsonObject
         }
         else -> error("Unexpected receiver format")
     }
@@ -55,19 +57,32 @@ class ReceiverWireTest {
         assertNull(rejection(byteArrayOf(0xff.toByte())).hint)
     }
 
-    @Test fun registrationAndCleanupDoNotSwitchFormats() {
+    @Test fun registrationAndActiveUpdatesBothUseProtobufAndLifecycleRoutesWork() {
         val register = device.register(1000)
-        assertNull(register.playerBytes)
-        assertEquals("application/json", register.wireBody()?.contentType().toString())
-        assertFalse("player_state" in register.receiverJson().getValue("device").jsonObject)
+        assertNotNull(register.playerBytes)
+        assertNull(register.body)
+        assertEquals("application/x-protobuf", register.accept)
+        assertEquals("application/x-protobuf", register.wireBody()?.contentType().toString())
+        assertTrue(requireNotNull(register.wireBody()).isOneShot())
+
         val update = device.publish(playing, 2500, 1000)
         assertEquals(register.path, update.path)
+        assertNotNull(update.playerBytes)
         assertNull(update.body)
-        assertEquals("application/json", register.accept)
         assertEquals("application/x-protobuf", update.accept)
         assertEquals("application/x-protobuf", update.wireBody()?.contentType().toString())
         assertTrue(requireNotNull(update.wireBody()).isOneShot())
-        assertNull(device.unregister().wireBody())
+
+        val inactive = device.deactivate()
+        assertEquals("PUT", inactive.method)
+        assertEquals("/connect-state/v1/devices/$id/inactive?notify=false", inactive.path)
+        assertTrue(ReceiverDevice.matchesInactive(inactive.path))
+        assertEquals(0L, requireNotNull(inactive.wireBody()).contentLength())
+
+        val delete = device.unregister()
+        assertEquals("DELETE", delete.method)
+        assertEquals("/connect-state/v1/devices/$id", delete.path)
+        assertNull(delete.wireBody())
     }
 
     @Test fun binaryPayloadCannotBeMixedWithJsonOrSentToObserverAndCommandRoutes() {

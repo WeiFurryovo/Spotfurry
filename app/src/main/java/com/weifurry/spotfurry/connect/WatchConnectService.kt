@@ -51,7 +51,13 @@ internal class WatchConnectService(
                 // from the player on state transitions and at heartbeat intervals only.
                 val phases = watchPlayback.active.map { it?.id to it?.track?.phase }.distinctUntilChanged()
                 val changes = combine(phases, watchPlayback.queue.view, output) { _, _, _ -> Unit }
-                ConnectReceiver(transport(), Build.MODEL.orEmpty()).run(lease.owner, playback, changes, ::valid) {
+                val persistentDeviceId = ReceiverSettings.deviceId(context)
+                ConnectReceiver(
+                    transport = transport(),
+                    name = Build.MODEL.orEmpty(),
+                    timing = ConnectTiming(backoffMs = listOf(2_000L, 4_000L, 8_000L, 16_000L, 32_000L)),
+                    deviceId = { persistentDeviceId }
+                ).run(lease.owner, playback, changes, ::valid) {
                     if (valid()) ReceiverSettings.status.value = it
                 }
             }

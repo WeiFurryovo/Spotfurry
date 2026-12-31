@@ -63,11 +63,12 @@ internal data class ReceiverReport(
 
 internal object ReceiverSettings {
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_DEVICE_ID = "device_id"
     private val optIn = MutableStateFlow(false)
     private val enabledFlow = optIn.asStateFlow()
     private var initialized = false
 
-    // Only the opt-in persists. The service reports the live connection state.
+    // Only the opt-in and stable device ID persist. The service reports the live connection state.
     val status = MutableStateFlow(ReceiverReport(ReceiverStatus.IDLE))
 
     private fun preferences(context: Context) =
@@ -87,5 +88,16 @@ internal object ReceiverSettings {
         preferences(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
         initialized = true
         optIn.value = enabled
+    }
+
+    @Synchronized
+    fun deviceId(context: Context): String {
+        val prefs = preferences(context)
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.takeIf { ReceiverDevice.isValidId(it) }
+        val id = existing ?: LocalReceiverIds.create().also {
+            prefs.edit().putString(KEY_DEVICE_ID, it).apply()
+        }
+        LocalReceiverIds.register(id)
+        return id
     }
 }

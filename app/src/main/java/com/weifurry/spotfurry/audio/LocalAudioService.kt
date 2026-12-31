@@ -312,7 +312,7 @@ class LocalAudioService : MediaSessionService() {
                 onSnapshotChanged = ::publishSnapshot
             )
         engine = coordinator
-        receiver = WatchConnectService(this, { DesktopConnectTransport(playPlayClient) },
+        receiver = WatchConnectService(this, { DesktopConnectTransport(playPlayClient, receiver = true) },
             owner = { publisher.liveId?.takeIf { playplay != null && playplay?.mediaId == player.currentMediaItem?.mediaId } },
             position = { player.currentPosition.takeIf { it >= 0L } }, advancing = { player.isPlaying },
             safeOutput = ::hasAllowedMediaOutput,
