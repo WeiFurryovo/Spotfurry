@@ -134,7 +134,7 @@ internal fun AlbumRow(
     val details = album.artists.ifBlank { album.itemCount?.let { "$it 首" } ?: "专辑" }
     Chip(album.name, onOpen, secondaryLabel = details, colors = browseColors(), largeIcon = true,
         icon = {
-            val square = Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))
+            val square = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp))
             if (image != null) key(image) { MediaArtwork(image.asPaintable(), null, square) }
             else Icon(Icons.Filled.Album.asPaintable(), null, square)
         })

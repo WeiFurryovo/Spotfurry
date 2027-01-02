@@ -14,6 +14,11 @@ internal object SpotfurryColors {
     val SurfaceCard = Color(0xFF181818)
     val SurfaceElevated = Color(0xFF212121)
     val SurfaceOutline = Color(0xFF303030)
+    val VolumeDomeTop = Color(0xFF052410)
+    val VolumeDomeBottom = Color(0xFF05180B)
+    val VolumePill = Color(0xFF122317)
+    val PillDark = Color(0xFF1A1A1A)
+    val OutlinedPillBorder = Color(0xFF7A7A7A)
 
     val TextPrimary = Color(0xFFFFFFFF)
     val TextSecondary = Color(0xFFB3B3B3)

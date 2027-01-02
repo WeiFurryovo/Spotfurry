@@ -1,8 +1,8 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.routes
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,19 +18,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,17 +44,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
-import androidx.wear.compose.material3.ListHeader
-import androidx.wear.compose.material3.ListHeaderDefaults
+import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.SurfaceTransformation as surfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.lazy.transformedHeight
+import com.google.android.horologist.compose.layout.ScalingLazyColumn
+import com.google.android.horologist.compose.material.Chip
+import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.weifurry.spotfurry.data.spotify.SpotifyPairingConfig
 import com.weifurry.spotfurry.data.spotify.SpotifyPkce
 import com.weifurry.spotfurry.data.spotify.SpotifySession
@@ -68,16 +59,10 @@ import com.weifurry.spotfurry.playplay.DesktopPairingStartReply
 import com.weifurry.spotfurry.playplay.DesktopPairingStatusReply
 import com.weifurry.spotfurry.playplay.PlayPlayDesktopClient
 import com.weifurry.spotfurry.playplay.PlayPlayNative
-import com.weifurry.spotfurry.playplay.PlayPlayPreferences
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
-import com.weifurry.spotfurry.presentation.components.BannerTone
-import com.weifurry.spotfurry.presentation.components.InfoBanner
-import com.weifurry.spotfurry.presentation.components.MenuTile
 import com.weifurry.spotfurry.presentation.components.QrCodeImage
-import com.weifurry.spotfurry.presentation.components.SectionLabel
 import com.weifurry.spotfurry.presentation.components.SmallIconBubble
 import com.weifurry.spotfurry.presentation.components.StatusPill
-import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -100,127 +85,67 @@ internal fun PlayPlaySettingsRoute(
     val client = remember(store) { PlayPlayDesktopClient(store) }
     val config = remember(context) { SpotifyPairingConfig.fromResources(context) }
     val snapshot by PlayPlayStateBus.flow.collectAsStateWithLifecycle()
-    val quality by PlayPlayPreferences.qualityFlow.collectAsStateWithLifecycle()
-    val normalizationEnabled by PlayPlayPreferences.normalizationFlow.collectAsStateWithLifecycle()
     LaunchedEffect(store) {
-        // Reopening settings is not a new login. Store changes already publish their revision.
         if (PlayPlayStateBus.flow.value.revision == 0L) PlayPlayStateBus.sync(store)
-        PlayPlayPreferences.sync(context)
     }
 
     var subView by remember { mutableStateOf(PlayPlaySubView.SETTINGS) }
 
     when (subView) {
         PlayPlaySubView.SETTINGS -> {
-            val listState = rememberTransformingLazyColumnState()
-            val spec = rememberTransformationSpec()
-            ScreenScaffold(
-                scrollState = listState,
-                edgeButton = {
-                    EdgeButton(onClick = onBack, buttonSize = EdgeButtonSize.ExtraSmall) {
-                        Text("返回")
-                    }
-                }
-            ) { padding ->
-                TransformingLazyColumn(state = listState, contentPadding = padding) {
-                    item(key = "pp-header") {
-                        ListHeader(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, spec)
-                                .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
-                            transformation = surfaceTransformation(spec)
-                        ) {
-                            Text("PlayPlay v5")
-                        }
-                    }
+            val column = rememberBrowseColumn()
+            ScreenScaffold(scrollState = column.state, timeText = {}) {
+                ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
+                    item(key = "pp-header") { BrowseHeading("本机播放") }
                     item(key = "pp-status") {
-                        val nativeText = if (snapshot.nativeLoaded) "原生库已加载" else "原生库缺失"
-                        val authText = if (snapshot.authorized) "Desktop 已授权" else "尚未 Desktop 授权"
-                        InfoBanner(
-                            title = if (snapshot.enabled) "PlayPlay v5 已开启" else "默认仅遥控（未开启）",
-                            body = "$nativeText · $authText",
-                            tone = if (snapshot.enabled && snapshot.authorized && snapshot.nativeLoaded) {
-                                BannerTone.SUCCESS
+                        val status = when {
+                            !snapshot.nativeLoaded -> "原生库缺失"
+                            snapshot.enabled && snapshot.authorized -> "PlayPlay v5 · 已授权"
+                            snapshot.enabled -> "PlayPlay v5 · 待扫码授权"
+                            else -> "已关闭 · 仅遥控模式"
+                        }
+                        Text(
+                            text = status,
+                            modifier = Modifier.fillMaxWidth(.88f).padding(bottom = 4.dp),
+                            color = if (snapshot.enabled && snapshot.authorized && snapshot.nativeLoaded) {
+                                SpotfurryColors.EmeraldSoft
                             } else {
-                                BannerTone.NEUTRAL
-                            }
+                                SpotfurryColors.TextSecondary
+                            },
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                     item(key = "pp-toggle") {
-                        MenuTile(
-                            title = "使用 Desktop API (PlayPlay v5)",
-                            subtitle = if (snapshot.enabled) "已开启 · 点击切回仅遥控" else "已关闭 · 开启前需确认封号风险",
-                            icon = Icons.Filled.MusicNote,
-                            tone = if (snapshot.enabled) TileTone.PRIMARY else TileTone.DEFAULT,
+                        Chip(
+                            label = "PlayPlay v5 本机播放",
+                            secondaryLabel = if (snapshot.enabled) "已开启" else "点击开启",
+                            icon = Icons.Filled.MusicNote.asPaintable(),
+                            modifier = Modifier.fillMaxWidth(.94f),
+                            colors = pillChipColors(active = snapshot.enabled),
                             onClick = {
-                                if (snapshot.enabled) {
-                                    store.setEnabled(false)
-                                } else {
-                                    subView = PlayPlaySubView.RISK_CONFIRM
-                                }
-                            },
-                            transformationSpec = spec
+                                if (snapshot.enabled) store.setEnabled(false)
+                                else subView = PlayPlaySubView.RISK_CONFIRM
+                            }
                         )
                     }
                     if (snapshot.enabled) {
-                        item(key = "pp-section-audio") {
-                            SectionLabel("播放设置")
-                        }
-                        item(key = "pp-quality") {
-                            MenuTile(
-                                title = "音频码率 · ${quality.label}",
-                                subtitle = "${quality.subtitle}（点击切换）",
-                                icon = Icons.Filled.GraphicEq,
-                                tone = TileTone.DEFAULT,
-                                onClick = { PlayPlayPreferences.setQuality(context, quality.next()) },
-                                transformationSpec = spec
-                            )
-                        }
-                        item(key = "pp-norm") {
-                            MenuTile(
-                                title = "音量均衡 (ReplayGain)",
-                                subtitle = if (normalizationEnabled) "已开启 · 自动平衡曲目响度" else "已关闭 · 使用原始响度",
-                                icon = Icons.AutoMirrored.Filled.VolumeUp,
-                                tone = if (normalizationEnabled) TileTone.PRIMARY else TileTone.DEFAULT,
-                                onClick = {
-                                    PlayPlayPreferences.setNormalizationEnabled(context, !normalizationEnabled)
-                                },
-                                transformationSpec = spec
-                            )
-                        }
-                        item(key = "pp-section-auth") {
-                            SectionLabel("Desktop 授权")
-                        }
                         item(key = "pp-pair") {
-                            MenuTile(
-                                title = if (snapshot.authorized) "重新扫码授权 / 导入凭据" else "扫码授权 / 导入桌面凭据",
-                                subtitle = "手机粘贴 127.0.0.1 回调或导入 JSON",
-                                icon = Icons.Filled.QrCode2,
-                                tone = if (snapshot.authorized) TileTone.DEFAULT else TileTone.PRIMARY,
-                                onClick = { subView = PlayPlaySubView.PAIRING },
-                                transformationSpec = spec
+                            Chip(
+                                label = if (snapshot.authorized) "重新扫码授权" else "扫码授权 / 导入凭据",
+                                icon = Icons.Filled.QrCode2.asPaintable(),
+                                modifier = Modifier.fillMaxWidth(.94f),
+                                colors = pillChipColors(active = !snapshot.authorized),
+                                onClick = { subView = PlayPlaySubView.PAIRING }
                             )
                         }
                     }
                     if (snapshot.authorized) {
                         item(key = "pp-clear") {
-                            MenuTile(
-                                title = "清除 Desktop 授权",
-                                subtitle = "不影响现有 Web 遥控登录",
-                                icon = Icons.Filled.Delete,
-                                tone = TileTone.SUBTLE,
-                                onClick = { store.clearCredentials() },
-                                transformationSpec = spec
-                            )
+                            Box(Modifier.padding(top = 8.dp)) {
+                                OutlinedPillButton("清除授权", { store.clearCredentials() })
+                            }
                         }
-                    }
-                    item(key = "pp-note") {
-                        InfoBanner(
-                            title = "说明",
-                            body = "开启并授权后，在 Spotify 音乐库点选歌曲会出现「在手表上播放」，由本机纯 Rust 解密 Ogg Vorbis 播放，不依赖 Widevine。",
-                            tone = BannerTone.NEUTRAL
-                        )
                     }
                 }
             }
@@ -228,70 +153,55 @@ internal fun PlayPlaySettingsRoute(
 
         PlayPlaySubView.RISK_CONFIRM -> {
             var acknowledged by remember { mutableStateOf(false) }
-            val listState = rememberTransformingLazyColumnState()
-            val spec = rememberTransformationSpec()
-            ScreenScaffold(
-                scrollState = listState,
-                edgeButton = {
-                    EdgeButton(
-                        onClick = { subView = PlayPlaySubView.SETTINGS },
-                        buttonSize = EdgeButtonSize.ExtraSmall
-                    ) {
-                        Text("取消")
-                    }
-                }
-            ) { padding ->
-                TransformingLazyColumn(state = listState, contentPadding = padding) {
-                    item(key = "risk-header") {
-                        ListHeader(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, spec)
-                                .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
-                            transformation = surfaceTransformation(spec)
-                        ) {
-                            Text("风险确认")
-                        }
-                    }
-                    item(key = "risk-banner") {
-                        InfoBanner(
-                            title = "非官方 Desktop 协议警告",
-                            body = "使用 Desktop API (PlayPlay v5) 属于非官方协议调用，可能违反 Spotify 服务条款并存在封号风险，建议使用小号。",
-                            tone = BannerTone.WARNING
+            val column = rememberBrowseColumn()
+            ScreenScaffold(scrollState = column.state, timeText = {}) {
+                ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
+                    item(key = "risk-header") { BrowseHeading("风险确认") }
+                    item(key = "risk-body") {
+                        Text(
+                            text = "PlayPlay v5 属于非官方 Desktop 协议调用，可能违反服务条款，建议使用小号。",
+                            modifier = Modifier.fillMaxWidth(.88f).padding(bottom = 4.dp),
+                            color = SpotfurryColors.Amber,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                     item(key = "risk-checkbox") {
-                        MenuTile(
-                            title = "我已知晓并自愿承担封号风险",
-                            subtitle = if (acknowledged) "已勾选" else "点击勾选以解锁确认切换",
-                            icon = if (acknowledged) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
-                            tone = if (acknowledged) TileTone.PRIMARY else TileTone.DEFAULT,
-                            onClick = { acknowledged = !acknowledged },
-                            transformationSpec = spec
+                        Chip(
+                            label = "我已知晓并自愿承担风险",
+                            icon = (if (acknowledged) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank).asPaintable(),
+                            modifier = Modifier.fillMaxWidth(.94f),
+                            colors = pillChipColors(active = acknowledged),
+                            onClick = { acknowledged = !acknowledged }
                         )
                     }
                     item(key = "risk-confirm") {
-                        MenuTile(
-                            title = "确认切换为 PlayPlay v5",
-                            subtitle = if (acknowledged) {
-                                if (snapshot.authorized) "将立即生效" else "确认后前往扫码授权"
-                            } else {
-                                "请先勾选上方风险确认"
-                            },
-                            icon = Icons.Filled.Warning,
-                            tone = if (acknowledged) TileTone.PRIMARY else TileTone.SUBTLE,
+                        Chip(
+                            label = "确认开启",
+                            icon = Icons.Filled.Warning.asPaintable(),
+                            enabled = acknowledged,
+                            modifier = Modifier.fillMaxWidth(.94f),
+                            colors = ChipDefaults.chipColors(
+                                backgroundColor = SpotfurryColors.Emerald,
+                                contentColor = Color.Black,
+                                iconColor = Color.Black,
+                                disabledBackgroundColor = SpotfurryColors.PillDark,
+                                disabledContentColor = SpotfurryColors.TextSecondary,
+                                disabledIconColor = SpotfurryColors.TextSecondary
+                            ),
                             onClick = {
                                 if (acknowledged) {
                                     store.setEnabled(true)
-                                    subView = if (snapshot.authorized) {
-                                        PlayPlaySubView.SETTINGS
-                                    } else {
-                                        PlayPlaySubView.PAIRING
-                                    }
+                                    subView = if (snapshot.authorized) PlayPlaySubView.SETTINGS else PlayPlaySubView.PAIRING
                                 }
-                            },
-                            transformationSpec = spec
+                            }
                         )
+                    }
+                    item(key = "risk-cancel") {
+                        Box(Modifier.padding(top = 6.dp)) {
+                            OutlinedPillButton("取消", { subView = PlayPlaySubView.SETTINGS })
+                        }
                     }
                 }
             }
@@ -345,7 +255,7 @@ private fun PlayPlayDesktopPairingView(
             .onSuccess { if (current()) session = it }
             .onFailure {
                 if (current()) {
-                    error = "无法创建 Desktop 配对会话，请确认 SpotfurryAuth 已更新"
+                    error = "无法创建配对会话，请稍后重试"
                 }
             }
     }
@@ -392,7 +302,7 @@ private fun PlayPlayDesktopPairingView(
                             return@repeatOnLifecycle
                         }
                         "failed" -> {
-                            error = status.error ?: "Desktop 配对失败，请重试"
+                            error = status.error ?: "配对失败，请重试"
                             return@repeatOnLifecycle
                         }
                     }
@@ -420,7 +330,7 @@ private fun PlayPlayDesktopPairingView(
             .onFailure { failure ->
                 if (id == attempt) {
                     exchanging = false
-                    error = failure.message?.take(80) ?: "换取 Desktop 令牌失败"
+                    error = failure.message?.take(80) ?: "换取令牌失败"
                 }
             }
     }
@@ -433,78 +343,57 @@ private fun PlayPlayDesktopPairingView(
         val qrSize = (diameter * 0.48f).coerceIn(88.dp, 136.dp)
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.8f)
+                .fillMaxWidth(0.82f)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 20.dp),
+                .padding(vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "PlayPlay Desktop 授权",
-                color = SpotfurryColors.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = "手机扫码授权",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
             when {
-                exchanging -> {
-                    StatusPill(text = "正在换取 DPoP 令牌…", active = true)
-                }
+                exchanging -> StatusPill(text = "正在完成授权…", active = true)
                 error != null -> {
                     Text(
                         text = error!!,
                         color = SpotfurryColors.Danger,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         textAlign = TextAlign.Center
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SmallIconBubble(
-                            icon = Icons.Filled.Refresh,
-                            onClick = { attempt++ },
-                            contentDescription = "刷新二维码"
-                        )
-                        SmallIconBubble(
-                            icon = Icons.AutoMirrored.Filled.ArrowBack,
-                            onClick = onBack,
-                            contentDescription = "返回"
-                        )
+                        SmallIconBubble(Icons.Filled.Refresh, { attempt++ }, "刷新二维码")
+                        SmallIconBubble(Icons.AutoMirrored.Filled.ArrowBack, onBack, "返回")
                     }
                 }
                 session != null -> {
                     val active = session!!
-                    QrCodeImage(
-                        content = active.pairUrl,
-                        contentDescription = "PlayPlay Desktop 授权二维码",
-                        modifier = Modifier.size(qrSize)
-                    )
+                    Box(
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        QrCodeImage(
+                            content = active.pairUrl,
+                            contentDescription = "PlayPlay 授权二维码",
+                            modifier = Modifier.size(qrSize)
+                        )
+                    }
                     Text(
                         text = "配对码 ${active.code}",
                         color = SpotfurryColors.EmeraldSoft,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "手机扫码打开引导页，粘贴回调链接或导入桌面凭据 JSON",
-                        color = SpotfurryColors.TextSecondary,
-                        fontSize = 10.sp,
-                        textAlign = TextAlign.Center
-                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SmallIconBubble(
-                            icon = Icons.Filled.Refresh,
-                            onClick = { attempt++ },
-                            contentDescription = "刷新二维码"
-                        )
-                        SmallIconBubble(
-                            icon = Icons.AutoMirrored.Filled.ArrowBack,
-                            onClick = onBack,
-                            contentDescription = "返回"
-                        )
+                        SmallIconBubble(Icons.Filled.Refresh, { attempt++ }, "刷新二维码")
+                        SmallIconBubble(Icons.AutoMirrored.Filled.ArrowBack, onBack, "返回")
                     }
                 }
-                else -> {
-                    StatusPill(text = "正在生成二维码…", active = false)
-                }
+                else -> StatusPill(text = "正在生成二维码…", active = false)
             }
         }
     }

@@ -1,10 +1,12 @@
+@file:OptIn(com.google.android.horologist.annotations.ExperimentalHorologistApi::class)
+
 package com.weifurry.spotfurry.presentation.routes
 
 import android.content.ComponentName
 import android.os.Bundle
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import com.weifurry.spotfurry.presentation.components.SpotifyCover
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import com.weifurry.spotfurry.audio.LocalDocument
@@ -14,6 +16,7 @@ import com.weifurry.spotfurry.stream.StreamStage
 import com.weifurry.spotfurry.playback.WatchQueueView
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.watchPlayback
+import com.weifurry.spotfurry.presentation.components.rememberLocalRotaryVolume
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -34,8 +37,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -47,6 +52,11 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
+import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Text
+import com.google.android.horologist.compose.material.Chip
+import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.common.util.concurrent.ListenableFuture
 import com.weifurry.spotfurry.audio.LocalAudioService
 import com.weifurry.spotfurry.audio.LocalAudioService.Companion.toTrialSnapshotOrNull
@@ -56,13 +66,13 @@ import com.weifurry.spotfurry.audio.TrialSnapshot
 import com.weifurry.spotfurry.audio.formatTrialProgress
 import com.weifurry.spotfurry.presentation.components.BannerTone
 import com.weifurry.spotfurry.presentation.components.InfoBanner
-import com.weifurry.spotfurry.presentation.components.MenuTile
-import com.weifurry.spotfurry.presentation.components.TileTone
 import com.weifurry.spotfurry.presentation.components.LocalVolumePanel
 import com.weifurry.spotfurry.presentation.components.PlayerAction
 import com.weifurry.spotfurry.presentation.components.PlayerMenu
 import com.weifurry.spotfurry.presentation.components.PlayerSurface
 import com.weifurry.spotfurry.presentation.components.playbackFraction
+import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
+import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.delay
 
 @Composable
@@ -369,6 +379,8 @@ internal fun LocalAudioRoute(
     }
     val canSwitch = interactive && !commandInFlight && localQueue?.busy == false
     val queueNotice = localQueue?.queueNotice
+    val rotaryActive = interactive && !showVolume && !showMore && !showReport
+    val localRotary = rememberLocalRotaryVolume(rotaryActive)
     PlayerSurface(
         title = title,
         subtitle = when {
@@ -421,90 +433,146 @@ internal fun LocalAudioRoute(
         },
         timeLabel = if (detail == progress) progress else "$detail · $progress",
         onVolume = { showVolume = true },
-        endAction = saves?.button ?: menu
+        endAction = saves?.button ?: menu,
+        rotaryEnabled = rotaryActive,
+        rotaryVolumeFraction = localRotary.fraction,
+        onRotaryVolumeStep = localRotary.step
     )
     LocalVolumePanel(showVolume, interactive) { showVolume = false }
+    val isPlayPlay = activeDocument?.source == WatchSource.PLAYPLAY
+    val coverBitmap = rememberSpotifyArtwork(coverUrl)
     val menuTitle = when {
         showReport -> "播放记录"
-        activeDocument?.source == WatchSource.PLAYPLAY -> "歌曲操作"
+        isPlayPlay -> "歌曲操作"
         streamMode -> "在线音频"
         drmMode -> "Widevine"
         fileMode -> "本地文件"
         else -> "本地试听"
     }
-    PlayerMenu(showMore || showReport, menuTitle, {
-        showMore = false
-        showReport = false
-    }) { spec ->
+    val menuColors = browseColors()
+    val dangerColors = ChipDefaults.chipColors(
+        backgroundColor = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = SpotfurryColors.Danger,
+        secondaryContentColor = SpotfurryColors.TextSecondary,
+        iconColor = SpotfurryColors.Danger
+    )
+    PlayerMenu(
+        visible = showMore || showReport,
+        title = menuTitle,
+        cover = if (!showReport && isPlayPlay) coverBitmap else null,
+        onDismiss = {
+            showMore = false
+            showReport = false
+        }
+    ) {
         if (!showReport) {
-            if (trackUrl != null) item(key = "track") { SpotifyCover(coverUrl, trackUrl) }
             if (saves != null) item(key = "save") {
-                MenuTile(title = "加入歌单", icon = Icons.Filled.AddCircleOutline, onClick = {
-                    showMore = false
-                    saves.openLocations()
-                }, transformationSpec = spec)
+                Chip(
+                    label = "加入歌单",
+                    icon = Icons.Filled.AddCircleOutline.asPaintable(),
+                    colors = menuColors,
+                    onClick = {
+                        showMore = false
+                        saves.openLocations()
+                    }
+                )
             }
             if (queue != null) item(key = "queue") {
-                MenuTile(title = queue.label, icon = queue.icon, onClick = {
-                    showMore = false
-                    queue.click()
-                }, transformationSpec = spec)
+                Chip(
+                    label = queue.label,
+                    icon = queue.icon.asPaintable(),
+                    colors = menuColors,
+                    onClick = {
+                        showMore = false
+                        queue.click()
+                    }
+                )
+            }
+            if (onBrowse != null) item(key = "browse") {
+                Chip(
+                    label = "浏览音乐",
+                    icon = Icons.Filled.Home.asPaintable(),
+                    colors = menuColors,
+                    onClick = {
+                        showMore = false
+                        onBrowse()
+                    }
+                )
             }
             if (localQueue != null) item(key = "stop") {
                 // Stop the owning session even while switching, without waiting for controller extras.
-                MenuTile(title = "停止播放", icon = Icons.Filled.Stop, tone = TileTone.DANGER, onClick = {
-                    showMore = false
-                    watchPlayback.stop(localQueue.session)
-                }, transformationSpec = spec)
-            }
-            if (onBrowse != null) {
-                item(key = "browse") {
-                    MenuTile(title = "浏览音乐", icon = Icons.Filled.Home, onClick = {
+                Chip(
+                    label = "停止播放",
+                    icon = Icons.Filled.Stop.asPaintable(),
+                    colors = dangerColors,
+                    onClick = {
                         showMore = false
-                        onBrowse()
-                    }, transformationSpec = spec)
-                }
+                        watchPlayback.stop(localQueue.session)
+                    }
+                )
             }
-            item(key = "return") {
-                MenuTile(title = if (fromHome) "音乐库" else "返回上一级", icon = Icons.AutoMirrored.Filled.ArrowBack,
+            if (!isPlayPlay) item(key = "return") {
+                Chip(
+                    label = if (fromHome) "音乐库" else "返回上一级",
+                    icon = Icons.AutoMirrored.Filled.ArrowBack.asPaintable(),
+                    colors = menuColors,
                     onClick = {
                         showMore = false
                         onBack()
-                    }, transformationSpec = spec)
+                    }
+                )
             }
         }
-        item(key = "status") {
-            val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
-                connectionError != null -> "本机媒体服务未连接，请重试"
-                queueNotice != null -> queueNotice
-                activeDocument?.source == WatchSource.PLAYPLAY -> "${activeDocument.track.artist} · $detail"
-                streamMode && snapshot.phase != TrialPhase.IDLE -> stream?.summary ?: detail
-                streamMode -> "${online?.label.orEmpty()} · 点播放后联网"
-                drmMode && snapshot.phase != TrialPhase.IDLE -> drmStep?.label ?: detail
-                snapshot.phase == TrialPhase.FAILED -> "无法读取或解码文件，请重新选择"
-                snapshot.phase == TrialPhase.HEADPHONES -> "请检查耳机与音频输出设置"
-                else -> "$detail · 本机音频"
+        val showDiagnosticBanners = showReport || !isPlayPlay || connectionError != null ||
+            snapshot.phase in setOf(TrialPhase.FAILED, TrialPhase.TIMEOUT, TrialPhase.HEADPHONES)
+        if (showDiagnosticBanners) {
+            if (isPlayPlay && !showReport) {
+                val issue = when {
+                    connectionError != null -> connectionError!!
+                    snapshot.phase == TrialPhase.HEADPHONES -> "请检查蓝牙耳机连接或输出设置"
+                    snapshot.phase == TrialPhase.TIMEOUT -> "播放准备超时，请重试"
+                    else -> "播放失败，请稍后重试"
+                }
+                item(key = "issue") {
+                    Text(
+                        issue,
+                        modifier = Modifier.fillMaxWidth(.86f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SpotfurryColors.Amber
+                    )
+                }
+            } else {
+                item(key = "status") {
+                    val body = if (!fileMode) statusBody(snapshot, controller != null, connectionError) else when {
+                        connectionError != null -> "本机媒体服务未连接，请重试"
+                        queueNotice != null -> queueNotice
+                        isPlayPlay -> "${activeDocument.track.artist} · $detail"
+                        streamMode && snapshot.phase != TrialPhase.IDLE -> stream?.summary ?: detail
+                        streamMode -> "${online?.label.orEmpty()} · 点播放后联网"
+                        drmMode && snapshot.phase != TrialPhase.IDLE -> drmStep?.label ?: detail
+                        snapshot.phase == TrialPhase.FAILED -> "无法读取或解码文件，请重新选择"
+                        snapshot.phase == TrialPhase.HEADPHONES -> "请检查耳机与音频输出设置"
+                        else -> "$detail · 本机音频"
+                    }
+                    InfoBanner(title = title, body = body, tone = statusBannerTone(snapshot, connectionError))
+                }
+                item(key = "report") {
+                    val last = report
+                    InfoBanner(
+                        title = "最近一次播放",
+                        body = last?.summary ?: "播放后可查看音频输出、切换次数和熄屏期间的进度。",
+                        badge = last?.phase?.let {
+                            when (it) {
+                                TrialPhase.HEADPHONES -> "输出中断"
+                                TrialPhase.FAILED -> "失败"
+                                TrialPhase.TIMEOUT -> "超时"
+                                else -> it.label
+                            }
+                        }
+                    )
+                }
             }
-            InfoBanner(title = title, body = body,
-                tone = statusBannerTone(snapshot, connectionError))
-        }
-        item(key = "report") {
-            val last = report
-            InfoBanner(title = "最近一次播放", body = last?.summary ?: "播放后可查看音频输出、切换次数和熄屏期间的进度。",
-                badge = last?.phase?.let { when (it) {
-                    TrialPhase.HEADPHONES -> "输出中断"
-                    TrialPhase.FAILED -> "失败"
-                    TrialPhase.TIMEOUT -> "超时"
-                    else -> it.label
-                } })
-        }
-        item(key = "note") {
-            if (localQueue != null) InfoBanner("这只手表", "仅控制本机队列，不会切换到遥控设备。")
-            else if (activeDocument?.source == WatchSource.PLAYPLAY) InfoBanner("这只手表", "仅控制当前本机曲目，不会切换到遥控设备。")
-            else if (streamMode) InfoBanner("本机网络播放", "音频推进取自播放器输出。静音和耳机音量仍会影响实际听感。")
-            else if (drmMode) InfoBanner("加密文件测试", "由系统 Widevine 处理许可。本次测试与 Spotify 音乐库无关。")
-            else if (fileMode) InfoBanner("本地文件", "单曲播放。停止后可重新选择文件，退出后不保存文件路径。")
-            else InfoBanner(title = "离线样音", body = "两段内置样音各 24 秒。进度按非交互期间累计，输出取自最近一次有效音频路由。")
         }
     }
 }

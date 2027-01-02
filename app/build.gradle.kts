@@ -14,7 +14,7 @@ android {
         applicationId = "com.weifurry.spotfurry"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
+        versionCode = 11
         versionName = "0.5.0-playplay"
 
         resValue(
@@ -122,6 +122,11 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.material.icons.extended)
     implementation(libs.zxing.core)
+    implementation(libs.wear.ongoing)
+    implementation(libs.wear.tiles)
+    implementation(libs.wear.protolayout)
+    implementation(libs.wear.protolayout.material)
+    implementation(libs.wear.complications.ktx)
     implementation(fileTree("libs") { include("*.jar", "*.aar") })
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)

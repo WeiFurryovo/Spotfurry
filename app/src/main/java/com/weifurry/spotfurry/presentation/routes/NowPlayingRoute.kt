@@ -2,16 +2,15 @@
 
 package com.weifurry.spotfurry.presentation.routes
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Dialog
 import androidx.wear.compose.material3.MaterialTheme
@@ -73,6 +72,8 @@ internal fun NowPlayingRoute(
     if (state.isSpotifyNotice || state.queue.isEmpty()) {
         // Keep the same bottom row. An unavailable Connect device never falls back to local volume.
         var showOutput by remember(remote) { mutableStateOf(false) }
+        val idleRotaryActive = active && !remote && !showOutput
+        val idleRotary = rememberLocalRotaryVolume(idleRotaryActive)
         val browse = PlayerAction(Icons.Filled.Home, "浏览音乐", click = onBrowse)
         val detail = if (state.queue.isEmpty()) "点播放或上滑选歌" else track.artist
         PlayerSurface(
@@ -85,7 +86,10 @@ internal fun NowPlayingRoute(
             timeLabel = detail, shortcut = queue, onVolume = { showOutput = true },
             watchOutput = !remote, songMenuEnabled = false,
             endAction = if (remote) exitRemote else
-                PlayerAction(Icons.Filled.AddCircleOutline, "暂无可收藏曲目", enabled = false) {}
+                PlayerAction(Icons.Filled.AddCircleOutline, "暂无可收藏曲目", enabled = false) {},
+            rotaryEnabled = idleRotaryActive,
+            rotaryVolumeFraction = idleRotary.fraction,
+            onRotaryVolumeStep = if (!remote) idleRotary.step else null
         )
         if (remote) {
             VolumePanel(
@@ -109,12 +113,23 @@ internal fun NowPlayingRoute(
     val menu = PlayerAction(Icons.Filled.MoreVert, "歌曲操作") { showMore = true }
     val action = when {
         remote -> saves?.button ?: menu
-        state.isLiked -> PlayerAction(Icons.Filled.CheckCircle, "已喜欢 · 演示", accent = true, click = menu.click)
-        else -> PlayerAction(Icons.Filled.AddCircleOutline, "喜欢 · 仅限演示", click = state::toggleLike)
+        state.isLiked -> PlayerAction(Icons.Filled.CheckCircle, "已喜欢", accent = true, click = menu.click)
+        else -> PlayerAction(Icons.Filled.AddCircleOutline, "喜欢", click = state::toggleLike)
+    }
+    // A refreshed device list must never redirect a volume tap to a different player.
+    val volumeAvailable = when {
+        !remote -> true
+        !state.controlAllowed || target.isNullOrBlank() -> false
+        devices == null -> true
+        else -> current?.controllable == true && current.id == target
+    }
+    val rotaryFraction = state.volumePercent?.takeIf { volumeAvailable }?.let { it / 100f }
+    val stepVolume: (Int) -> Unit = { dir ->
+        if (remote == state.isSpotifyPlayback && target == state.remoteTarget?.id) onVolumeChange(dir * 5)
     }
     PlayerSurface(
         title = track.title,
-        subtitle = "$source · ${track.artist}",
+        subtitle = track.artist.ifBlank { source },
         trackControls = true,
         playing = state.isPlaying,
         durationMs = track.durationSeconds * 1_000L,
@@ -125,49 +140,34 @@ internal fun NowPlayingRoute(
         next = PlayerAction(Icons.Filled.SkipNext, "下一首", !Tap.Next.blockedBy(state), click = onSkipNext),
         shortcut = queue,
         progress = state.progress.takeIf { state.hasProgress },
-        timeLabel = "$source · ${state.timeRangeLabel}",
-        onVolume = { showVolume = true }, endAction = action
+        timeLabel = state.timeRangeLabel,
+        onVolume = { showVolume = true }, endAction = action,
+        rotaryEnabled = active && volumeAvailable && !showVolume && !showMore,
+        rotaryVolumeFraction = rotaryFraction,
+        onRotaryVolumeStep = if (volumeAvailable) stepVolume else null
     )
-    // A refreshed device list must never redirect a volume tap to a different player.
-    val volumeAvailable = when {
-        !remote -> true
-        !state.controlAllowed || target.isNullOrBlank() -> false
-        devices == null -> true
-        else -> current?.controllable == true && current.id == target
-    }
     VolumePanel(
         showVolume, if (remote) connectTitle ?: state.remoteDeviceName ?: "播放设备" else "演示设备",
         state.volumePercent.takeIf { volumeAvailable }, { showVolume = false }, remote = remote,
-        sourceAction = exitRemote.takeIf { remote }, connectDevices = devices, connectStatus = connectStatus
-    ) {
-        if (remote == state.isSpotifyPlayback && target == state.remoteTarget?.id) onVolumeChange(it * 5)
-    }
+        sourceAction = exitRemote.takeIf { remote }, connectDevices = devices, connectStatus = connectStatus,
+        onStep = stepVolume
+    )
     Dialog(showMore, { showMore = false }) {
-        SongMenu(track, state, saves, onOpenQueue, onBrowse, onOpenLibrary, onExit) { showMore = false }
+        SongMenu(track, state, saves, onOpenQueue, onBrowse, onExit) { showMore = false }
     }
 }
 
 @Composable
 private fun SongMenu(
     track: Track, state: SpotfurryState, saves: SaveActions?, onOpenQueue: () -> Unit,
-    onBrowse: () -> Unit, onOpenLibrary: () -> Unit, onExit: () -> Unit, dismiss: () -> Unit
+    onBrowse: () -> Unit, onExit: () -> Unit, dismiss: () -> Unit
 ) {
-    val uri = LocalUriHandler.current
-    val context = LocalContext.current
     val cover = rememberSpotifyArtwork(track.coverUrl)
     val column = rememberBrowseColumn()
     val colors = browseColors()
     fun go(action: () -> Unit) {
         dismiss()
         action()
-    }
-    // Links come only from validated catalog IDs, not response-supplied URLs.
-    fun open(url: String) {
-        try {
-            uri.openUri(url)
-        } catch (_: RuntimeException) {
-            Toast.makeText(context, "无法打开 Spotify 页面", Toast.LENGTH_SHORT).show()
-        }
     }
     Box(Modifier.fillMaxSize()) {
         if (cover != null) ArtworkImageBackground(
@@ -179,37 +179,29 @@ private fun SongMenu(
         ScreenScaffold(scrollState = column.state, timeText = {}) {
             ScalingLazyColumn(column) {
                 item(key = "artwork") {
-                    if (cover != null) MediaArtwork(cover.asPaintable(), track.title, Modifier.size(58.dp))
+                    if (cover != null) MediaArtwork(
+                        cover.asPaintable(), track.title,
+                        Modifier.size(58.dp).clip(RoundedCornerShape(6.dp))
+                    )
                     else DefaultEntityScreenHeader("歌曲操作")
                 }
-                track.webUrl?.let { url -> item(key = "track") {
-                    Chip("前往歌曲", { open(url) }, secondaryLabel = track.title,
-                        icon = Icons.Filled.MusicNote.asPaintable(), colors = colors)
-                } }
                 if (saves != null) item(key = "save") {
                     Chip("加入歌单", { go(saves.openLocations) }, icon = Icons.Filled.AddCircleOutline.asPaintable(), colors = colors)
                 }
-                track.albumUrl?.let { url -> item(key = "album") {
-                    Chip("前往专辑", { open(url) }, icon = Icons.Filled.Album.asPaintable(), colors = colors)
-                } }
-                track.artistUrl?.let { url -> item(key = "artist") {
-                    Chip("前往艺人", { open(url) }, icon = Icons.Filled.Person.asPaintable(), colors = colors)
-                } }
                 if (!state.isSpotifyPlayback) item(key = "demo-like") {
                     Chip(if (state.isLiked) "取消喜欢" else "喜欢这首歌", state::toggleLike,
-                        secondaryLabel = "仅限演示", icon = Icons.Filled.Favorite.asPaintable(), colors = browseColors(state.isLiked))
+                        icon = Icons.Filled.Favorite.asPaintable(), colors = browseColors(state.isLiked))
                 }
                 item(key = "queue") {
                     Chip("播放队列", { go(onOpenQueue) }, icon = Icons.AutoMirrored.Filled.QueueMusic.asPaintable(), colors = colors)
                 }
-                item(key = "browse") { Chip("浏览音乐", { go(onBrowse) }, icon = Icons.Filled.Home.asPaintable(), colors = colors) }
-                item(key = "library") { Chip("音乐库", { go(onOpenLibrary) }, icon = Icons.Filled.LibraryMusic.asPaintable(), colors = colors) }
+                item(key = "browse") {
+                    Chip("浏览音乐", { go(onBrowse) }, icon = Icons.Filled.Home.asPaintable(), colors = colors)
+                }
                 item(key = "exit") {
                     Chip(if (state.isSpotifyPlayback) "退出遥控" else "退出演示", { go(onExit) },
                         icon = Icons.Filled.Close.asPaintable(), colors = colors)
                 }
-                item(key = "details") { MessageMediaDisplay(message = state.playbackSummary) }
-                if (track.webUrl != null) item(key = "attribution") { SpotifyAttribution() }
             }
         }
     }

@@ -54,10 +54,12 @@ class RemotePlaybackTest {
 
     @Test fun onlyPlayerAndQueueArePollingSurfaces() {
         assertTrue(remoteTransportVisible(NowPlayingScreen, 0))
-        assertTrue(remoteTransportVisible(QueueScreen, 1))
-        assertFalse(remoteTransportVisible(NowPlayingScreen, 1))
+        assertTrue(remoteTransportVisible(NowPlayingScreen, 1))
+        assertTrue(remoteTransportVisible(QueueScreen, 2))
+        assertFalse(remoteTransportVisible(NowPlayingScreen, 2))
         for (screen in listOf(null, LibraryScreen, SpotifyLibraryScreen, SettingsScreen, SpotifyAccountScreen)) {
             assertFalse(remoteTransportVisible(screen, 0))
+            assertFalse(remoteTransportVisible(screen, 1))
         }
     }
 

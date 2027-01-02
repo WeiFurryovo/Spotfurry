@@ -47,7 +47,8 @@ internal class PlaybackCoordinator(
     inner class Publisher(
         private val source: WatchSource,
         internal val stop: () -> Unit,
-        internal val pause: () -> Unit
+        internal val pause: () -> Unit,
+        internal val resume: () -> Unit = {}
     ) {
         private var closed = false
         private var running = false
@@ -99,6 +100,13 @@ internal class PlaybackCoordinator(
                 current.source == WatchSource.PLAYPLAY) &&
                 current.track.phase == WatchPhase.WAITING)
         ) owner?.pause?.invoke()
+    }
+
+    fun resume(id: Long) {
+        val current = state.value ?: return
+        if (current.id == id && current.track.phase == WatchPhase.PAUSED) {
+            owner?.resume?.invoke()
+        }
     }
 }
 

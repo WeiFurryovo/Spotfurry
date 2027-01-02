@@ -2,34 +2,40 @@
 
 package com.weifurry.spotfurry.presentation.components
 
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
-import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.material3.Dialog
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
-import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.TransformationSpec
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import com.google.android.horologist.audio.ui.VolumeUiState
+import com.google.android.horologist.compose.layout.ScalingLazyColumn
+import com.google.android.horologist.compose.layout.rememberResponsiveColumnState
+import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
+import com.google.android.horologist.media.ui.material3.components.MediaArtwork
+import com.google.android.horologist.media.ui.material3.components.background.ArtworkImageBackground
+import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
 import com.weifurry.spotfurry.connect.ConnectDevice
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
+import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
 import kotlinx.coroutines.delay
 
 @Composable
@@ -37,17 +43,41 @@ internal fun PlayerMenu(
     visible: Boolean,
     title: String,
     onDismiss: () -> Unit,
-    items: TransformingLazyColumnScope.(TransformationSpec) -> Unit
+    cover: Bitmap? = null,
+    items: ScalingLazyListScope.() -> Unit
 ) {
     Dialog(visible, onDismiss) {
-        val list = rememberTransformingLazyColumnState()
-        val spec = rememberTransformationSpec()
-        ScreenScaffold(scrollState = list, edgeButton = {
-            EdgeButton(onClick = onDismiss, buttonSize = EdgeButtonSize.ExtraSmall) { Text("返回播放") }
-        }) { padding ->
-            TransformingLazyColumn(state = list, contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-                item(key = "heading") { ListHeader(Modifier.fillMaxWidth()) { Text(title) } }
-                items(spec)
+        val column = rememberResponsiveColumnState(
+            contentPadding = { PaddingValues(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 44.dp) },
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        )
+        Box(Modifier.fillMaxSize().background(SpotfurryColors.OledBlack)) {
+            if (cover != null) {
+                ArtworkImageBackground(
+                    artwork = remember(cover) { cover.asPaintable() },
+                    colorScheme = MaterialTheme.colorScheme.copy(
+                        background = Color.Black,
+                        primaryContainer = Color.Transparent,
+                        onPrimary = Color.Black
+                    )
+                )
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+            }
+            ScreenScaffold(scrollState = column.state, timeText = {}) {
+                ScalingLazyColumn(column, Modifier.fillMaxSize()) {
+                    item(key = "heading") {
+                        if (cover != null) {
+                            MediaArtwork(
+                                cover.asPaintable(),
+                                title,
+                                Modifier.size(58.dp).clip(RoundedCornerShape(6.dp))
+                            )
+                        } else {
+                            DefaultEntityScreenHeader(title)
+                        }
+                    }
+                    items()
+                }
             }
         }
     }
@@ -70,10 +100,10 @@ internal fun VolumePanel(
             name = title.trim().ifEmpty { "播放设备" },
             source = when {
                 !remote -> "演示"
-                connectDevices != null -> "本机账号遥控 · Desktop"
-                else -> "Web 账号遥控"
+                connectDevices != null -> "Spotify Connect"
+                else -> "遥控播放"
             },
-            icon = Icons.Filled.Devices,
+            icon = Icons.Outlined.Devices,
             level = percent?.let { volumeLevel(it, max = 100) },
             interactive = visible && rememberInteractive(),
             onStep = onStep, sourceAction = sourceAction,
@@ -120,9 +150,9 @@ internal fun LocalVolumePanel(
             }
         }
         DeviceVolumePage(
-            name = output ?: "媒体输出",
+            name = output ?: "这只手表",
             source = "这只手表",
-            icon = if (output == null) Icons.Filled.Watch else Icons.Filled.Headphones,
+            icon = if (output == null) Icons.Outlined.Watch else Icons.Outlined.Headphones,
             level = level,
             interactive = active,
             onConnect = { context.openBluetoothSettings() },

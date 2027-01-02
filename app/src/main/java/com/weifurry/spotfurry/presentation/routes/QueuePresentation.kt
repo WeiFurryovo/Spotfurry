@@ -23,7 +23,8 @@ internal class QueueSong(
     val current: Boolean = false,
     val demo: Track? = null,
     val localSlot: Int? = null,
-    busy: Boolean = false
+    busy: Boolean = false,
+    val explicit: Boolean = false
 ) {
     // The slot identifies the row even when it cannot currently be selected.
     val selectableSlot = localSlot?.takeUnless { current || busy }
@@ -54,7 +55,8 @@ internal val WatchQueueView.queueNotice: String?
 
 private fun WatchQueueView.asQueuePresentation(): QueuePresentation {
     fun WatchQueueItem.row(current: Boolean) = QueueSong(
-        song.name, song.artists, song.coverUrl, current = current, localSlot = slot, busy = busy
+        song.name, song.artists, song.coverUrl, current = current, localSlot = slot, busy = busy,
+        explicit = song.explicit
     )
     return QueuePresentation(
         source = source.ifBlank { "这只手表" },
@@ -103,7 +105,7 @@ internal fun SpotfurryState.queuePresentation(
                 add(QueueSong(current.title, current.artist, current.coverUrl, current = true))
                 // Queue positions are distinct even when the same song repeats.
                 if (message == null) upcoming.orEmpty().forEach {
-                    add(QueueSong(it.name, it.artists, it.coverUrl))
+                    add(QueueSong(it.name, it.artists, it.coverUrl, explicit = it.explicit))
                 }
             },
             message = message,

@@ -5,9 +5,11 @@ package com.weifurry.spotfurry.presentation
 import androidx.activity.compose.BackHandler
 import androidx.wear.compose.foundation.pager.rememberPagerState
 import com.google.android.horologist.compose.pager.VerticalPagerScreen
+import com.weifurry.spotfurry.playback.SleepTimerState
 import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.playback.WatchStartResult
 import com.weifurry.spotfurry.playback.WatchSource
+import com.weifurry.spotfurry.playback.watchSleepTimer
 import com.weifurry.spotfurry.connect.ConnectObserver
 import com.weifurry.spotfurry.connect.DesktopConnectTransport
 import com.weifurry.spotfurry.data.spotify.LibraryBinding
@@ -41,7 +43,12 @@ import com.weifurry.spotfurry.playback.WatchQueuePage
 import com.weifurry.spotfurry.playback.collectionSeed
 import com.weifurry.spotfurry.data.spotify.SpotifyLibraryQuery
 import com.weifurry.spotfurry.playback.playbackPlan
+import com.weifurry.spotfurry.presentation.components.FullCoverScreen
 import com.weifurry.spotfurry.presentation.components.clearSpotifyCovers
+import com.weifurry.spotfurry.presentation.components.rememberLocalRotaryVolume
+import com.weifurry.spotfurry.presentation.player.PAGER_PAGE_COVER
+import com.weifurry.spotfurry.presentation.player.PAGER_PAGE_HOME
+import com.weifurry.spotfurry.presentation.player.PAGER_PAGE_PLAYER
 import com.weifurry.spotfurry.presentation.player.rememberInteractive
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,7 +73,9 @@ import com.weifurry.spotfurry.playplay.PlayPlayLibraryClient
 import com.weifurry.spotfurry.playplay.PlayPlayStateBus
 import com.weifurry.spotfurry.playplay.libraryRevision
 import com.weifurry.spotfurry.playplay.PlayPlayWatchPlayer
+import com.weifurry.spotfurry.presentation.navigation.AudioQualityScreen
 import com.weifurry.spotfurry.presentation.navigation.PlayPlaySettingsScreen
+import com.weifurry.spotfurry.presentation.routes.AudioQualityRoute
 import com.weifurry.spotfurry.presentation.routes.PlayPlaySettingsRoute
 import com.weifurry.spotfurry.presentation.routes.SearchSource
 import com.weifurry.spotfurry.presentation.routes.SpotifyLibraryRoute
@@ -173,7 +182,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     val backStack = androidx.compose.runtime.key("player-pager-v1") {
         rememberNavBackStack(NowPlayingScreen)
     }
-    val pager = rememberPagerState(initialPage = 0) { 2 }
+    val pager = rememberPagerState(initialPage = PAGER_PAGE_PLAYER) { 3 }
     var returnToPlayer by remember { mutableStateOf(false) }
     val spotifyPlaybackClient = remember { SpotifyPlaybackClient() }
     val commands = remember(appState) { RemoteCommandQueue { watchPlayback.remoteEpoch } }
@@ -410,6 +419,40 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
     fun changeVolume(delta: Int) = dispatch(Tap.Volume(delta)) { appState.changeVolume(delta) }
     fun toggleShuffle() = dispatch(Tap.Shuffle, appState::toggleShuffle)
     fun cycleRepeat() = dispatch(Tap.Repeat, appState::cycleRepeat)
+    fun handleSleepTimerExpire() {
+        val activeWatch = watchPlayback.active.value
+        if (activeWatch != null) {
+            watchPlayback.pause(activeWatch.id)
+        } else if (appState.isPlaying) {
+            togglePlayPause()
+        }
+    }
+    var lastRemoteTrackId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(live == null, appState.currentTrack.id) {
+        val currentId = appState.currentTrack.id.takeIf { live == null && !appState.isSpotifyNotice && appState.queue.isNotEmpty() }
+        val prev = lastRemoteTrackId
+        lastRemoteTrackId = currentId
+        if (prev != null && currentId != null && prev != currentId &&
+            watchSleepTimer.state.value == SleepTimerState.EndOfTrack &&
+            watchSleepTimer.consumeEndOfTrack() && appState.isPlaying
+        ) {
+            togglePlayPause()
+        }
+    }
+    val launchDest by LaunchNavigationBus.destination.collectAsStateWithLifecycle()
+    LaunchedEffect(launchDest) {
+        val dest = launchDest ?: return@LaunchedEffect
+        if (!LaunchNavigationBus.consume(dest)) return@LaunchedEffect
+        while (backStack.size > 1) backStack.removeLastOrNull()
+        when (dest) {
+            LaunchNavigationBus.DEST_PLAYER -> pager.scrollToPage(PAGER_PAGE_PLAYER)
+            LaunchNavigationBus.DEST_HOME -> pager.scrollToPage(PAGER_PAGE_HOME)
+            LaunchNavigationBus.DEST_LIKED -> {
+                pager.scrollToPage(PAGER_PAGE_HOME)
+                openShelf(SpotifyLibraryQuery(SpotifyLibrarySource.LikedSongs))
+            }
+        }
+    }
 
     val showTransport = remoteTransportVisible(currentScreen, pager.settledPage)
     val plan = playbackPlan(live != null, appState.isSpotifyPlayback, appState.queue.isNotEmpty(), showTransport, interactive)
@@ -456,10 +499,10 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
             val entryProvider =
                 remember(appState, backStack, trackRouter) {
                     fun browse() {
-                        coroutineScope.launch { pager.animateScrollToPage(1) }
+                        coroutineScope.launch { pager.animateScrollToPage(PAGER_PAGE_HOME) }
                     }
                     fun showPlayer() {
-                        coroutineScope.launch { pager.animateScrollToPage(0) }
+                        coroutineScope.launch { pager.animateScrollToPage(PAGER_PAGE_PLAYER) }
                     }
                     val sharedPlayer: @Composable (Boolean) -> Unit = { active ->
                         val session = live
@@ -525,28 +568,77 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                             val rootActive = backStack.lastOrNull() == NowPlayingScreen
                             LaunchedEffect(rootActive, returnToPlayer) {
                                 if (rootActive && returnToPlayer) {
-                                    pager.scrollToPage(0)
+                                    pager.scrollToPage(PAGER_PAGE_PLAYER)
                                     returnToPlayer = false
                                 }
                             }
-                            BackHandler(enabled = rootActive && pager.currentPage == 1, onBack = ::showPlayer)
+                            BackHandler(enabled = rootActive && pager.currentPage != PAGER_PAGE_PLAYER, onBack = ::showPlayer)
                             // ScalingLazyColumn consumes movement first. Only unconsumed downward
                             // scroll at the very top reaches the enclosing vertical pager.
                             VerticalPagerScreen(state = pager, key = { it }) { page ->
                                 val visible = rootActive && interactive && pager.settledPage == page
                                 when (page) {
-                                    0 -> sharedPlayer(visible)
-                                    1 -> HomeRoute(
+                                    PAGER_PAGE_COVER -> {
+                                        val session = live
+                                        val localRotary = rememberLocalRotaryVolume(visible && (session != null || !appState.isSpotifyPlayback))
+                                        if (session != null) {
+                                            val song = watchSong()
+                                            val queue = watchQueue()
+                                            FullCoverScreen(
+                                                title = session.track.title,
+                                                coverUrl = song?.coverUrl,
+                                                playing = session.track.phase == WatchPhase.PLAYING,
+                                                canSkipNext = queue?.canNext == true && !queue.busy,
+                                                active = visible,
+                                                rotaryVolumeFraction = localRotary.fraction,
+                                                onRotaryVolumeStep = localRotary.step,
+                                                onTogglePlayPause = {
+                                                    if (session.track.phase == WatchPhase.PLAYING) {
+                                                        watchPlayback.pause(session.id)
+                                                    } else if (session.track.phase == WatchPhase.PAUSED) {
+                                                        watchPlayback.resume(session.id)
+                                                    }
+                                                },
+                                                onSkipNext = {
+                                                    if (visible) queue?.let { localQueue.next(it.session) }
+                                                }
+                                            )
+                                        } else {
+                                            val hasTrack = !appState.isSpotifyNotice && appState.queue.isNotEmpty()
+                                            val remote = appState.isSpotifyPlayback
+                                            val remoteVol = appState.volumePercent?.takeIf { remote && appState.controlAllowed }
+                                            FullCoverScreen(
+                                                title = if (hasTrack) appState.currentTrack.title else null,
+                                                coverUrl = if (hasTrack && remote && appState.currentTrack.webUrl != null) {
+                                                    appState.currentTrack.coverUrl
+                                                } else null,
+                                                playing = hasTrack && appState.isPlaying,
+                                                canSkipNext = hasTrack && !Tap.Next.blockedBy(appState),
+                                                active = visible,
+                                                rotaryVolumeFraction = if (remote) remoteVol?.let { it / 100f } else localRotary.fraction,
+                                                onRotaryVolumeStep = when {
+                                                    remote && remoteVol != null -> { dir -> changeVolume(dir * 5) }
+                                                    !remote -> localRotary.step
+                                                    else -> null
+                                                },
+                                                onTogglePlayPause = {
+                                                    if (hasTrack) togglePlayPause() else browse()
+                                                },
+                                                onSkipNext = {
+                                                    if (visible && hasTrack) skipNext()
+                                                }
+                                            )
+                                        }
+                                    }
+                                    PAGER_PAGE_PLAYER -> sharedPlayer(visible)
+                                    PAGER_PAGE_HOME -> HomeRoute(
                                         session = spotifySession, client = libraryClient,
                                         onLibrary = { navigateTo(LibraryScreen) },
                                         onSettings = { navigateTo(SettingsScreen) },
                                         onPlayer = ::showPlayer,
-                                        onAccount = { navigateTo(SpotifyAccountScreen) },
                                         onSearch = { openShelf(SpotifyLibraryQuery(), search = it) },
                                         onOpen = { openShelf(it) },
-                                        playingTitle = live?.track?.title ?: appState.currentTrack.title.takeIf {
-                                            appState.queue.isNotEmpty() && !appState.isSpotifyNotice
-                                        },
+                                        playingSourceKey = watchQueue()?.sourceKey,
                                         visible = visible
                                     )
                                 }
@@ -554,25 +646,21 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         }
                         entry<LibraryScreen> {
                             LibraryRoute(
-                                session = spotifySession, client = libraryClient,
-                                visible = interactive && backStack.lastOrNull() == LibraryScreen,
-                                onAccount = { navigateTo(SpotifyAccountScreen) },
-                                onSearch = { openShelf(SpotifyLibraryQuery(), search = it) },
-                                onOpenNowPlaying = { navigateTo(NowPlayingScreen) },
-                                onOpen = { openShelf(it) },
-                                onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
-                                onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
-                                onSettings = { navigateTo(SettingsScreen) }
+                                onOpen = { openShelf(it) }
                             )
                         }
                         entry<SettingsScreen> {
                             SettingsRoute(
-                                session = spotifySession, library = libraryClient,
+                                session = spotifySession,
+                                playPlayLibrary = playPlayLibrary,
                                 onOpenSpotifyAccount = { navigateTo(SpotifyAccountScreen) },
                                 onOpenPlayPlaySettings = { navigateTo(PlayPlaySettingsScreen) },
-                                onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
+                                onOpenAudioQuality = { navigateTo(AudioQualityScreen) },
                                 onOpenLabTools = { navigateTo(LabToolsScreen) }
                             )
+                        }
+                        entry<AudioQualityScreen> {
+                            AudioQualityRoute()
                         }
                         entry<PlayPlaySettingsScreen> {
                             PlayPlaySettingsRoute(
@@ -591,6 +679,10 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                         entry<LabToolsScreen> {
                             LabToolsRoute(
                                 state = appState,
+                                session = spotifySession,
+                                library = libraryClient,
+                                onOpenLocalFile = { navigateTo(LocalDocumentScreen) },
+                                onOpenOnlineAudio = { navigateTo(OnlineAudioScreen) },
                                 onOpenLocalAudio = { navigateTo(if (live == null) LocalAudioScreen else NowPlayingScreen) },
                                 onOpenAppleMusic = { navigateTo(AppleMusicScreen) },
                                 onOpenWidevine = { navigateTo(SpotifyWidevineScreen) },
@@ -599,8 +691,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                         appState.loadPlaylist(playlist)
                                         navigateTo(NowPlayingScreen)
                                     }
-                                },
-                                onBack = { backStack.backFrom(LabToolsScreen) }
+                                }
                             )
                         }
                         entry<LocalDocumentScreen> {
@@ -643,6 +734,7 @@ internal fun SpotfurryApp(authorizedPlayer: AuthorizedSpotifyPlayer? = null) {
                                 onSkipNext = { control(localQueue::next, ::skipNext) },
                                 onToggleShuffle = { control(localQueue::toggleShuffle, ::toggleShuffle) },
                                 onCycleRepeat = { control(localQueue::cycleRepeat, ::cycleRepeat) },
+                                onSleepTimerExpire = ::handleSleepTimerExpire,
                                 upcoming = upcoming.rows, queueMessage = upcoming.message,
                                 localTitle = active?.track?.title, localArtist = active?.track?.artist,
                                 localCover = watchSong()?.coverUrl,

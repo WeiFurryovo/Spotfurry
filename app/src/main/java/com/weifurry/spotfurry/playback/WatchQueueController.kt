@@ -49,11 +49,19 @@ internal class QueuePorts(
 internal class WatchQueueController(private val hub: PlaybackCoordinator, private val scope: CoroutineScope) {
     private class Session(
         val id: Long, val ports: QueuePorts, val pages: QueuePages, var order: WatchQueueOrder,
-        var repeat: RepeatMode, var phase: WatchPhase
+        var repeat: RepeatMode, var phase: WatchPhase,
+        val manual: ArrayDeque<WatchQueueItem> = ArrayDeque(),
+        var nextManualSlot: Int = -1,
+        val playingItem: WatchQueueItem = order.item
     ) {
         var upcoming: List<WatchQueueOrder> = emptyList()
         var next: WatchQueueOrder? = null
-        val planned get() = if (repeat == RepeatMode.Track) order else next
+        val plannedItem: WatchQueueItem?
+            get() = when {
+                repeat == RepeatMode.Track -> playingItem
+                manual.isNotEmpty() -> manual.first()
+                else -> next?.item
+            }
         var dispatch: WatchQueueItem? = null
         var interrupted = 0L
         var ending = false
@@ -74,27 +82,28 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
     private fun live(current: Session): Boolean {
         val active = hub.active.value ?: return false
         return current === session && active.id == current.id && active.source == WatchSource.PLAYPLAY &&
-            active.track.catalogTrackId == current.order.item.song.id && active.track.phase == current.phase &&
+            active.track.catalogTrackId == current.playingItem.song.id && active.track.phase == current.phase &&
             current.ports.valid()
     }
 
     private fun offer(current: Session) {
-        val target = current.planned ?: return
+        val target = current.plannedItem ?: return
         if (switching || current.ending || current.phase != WatchPhase.PLAYING ||
             candidate.value != null || !live(current)) return
-        candidate.value = WatchAhead(current.id, target.item)
+        candidate.value = WatchAhead(current.id, target)
     }
 
     /** A read-only capability check. The provider can synchronously invalidate the plan. */
     fun mayPrepare(target: WatchAhead): Boolean {
         val current = session ?: return false
-        val plan = current.planned ?: return false
+        val plan = current.plannedItem ?: return false
         val ports = current.ports
         fun valid() = !switching && !current.ending && current.id == target.owner &&
-            current.phase == WatchPhase.PLAYING && candidate.value === target && current.planned === plan &&
-            plan.item == target.item && live(current)
+            current.phase == WatchPhase.PLAYING && candidate.value === target && current.plannedItem == plan &&
+            plan == target.item && live(current)
         if (!valid()) return false
-        val selection = SpotifySelection(plan.item.song, ports.account, plan.seed)
+        val seed = if (plan.slot < 0) WatchQueuePage.single(plan.song).select(0) else current.next?.seed ?: current.order.seed
+        val selection = SpotifySelection(plan.song, ports.account, seed)
         return ports.router.watchAccess(selection) == SpotifyWatchAccess.READY && valid()
     }
 
@@ -118,7 +127,7 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
     fun published(active: ActivePlayback?) {
         val old = session ?: return
         if (active?.id != old.id || active.source != WatchSource.PLAYPLAY ||
-            active.track.catalogTrackId != old.order.item.song.id || !old.ports.valid()) {
+            active.track.catalogTrackId != old.playingItem.song.id || !old.ports.valid()) {
             preview?.cancel()
             preview = null
             state.value = null
@@ -202,6 +211,15 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
     fun previous(id: Long) = move(id, forward = false)
     fun select(id: Long, slot: Int) = move(id, forward = true, slot = slot)
 
+    /** Appends a playable song to the manual Up-Next queue of the active watch session. */
+    fun enqueue(song: SpotifyLibrarySong): Boolean {
+        val old = session ?: return false
+        if (!song.playable || !old.ports.valid() || old.manual.size >= 50) return false
+        old.manual.addLast(WatchQueueItem(old.nextManualSlot--, song))
+        if (!switching) refresh(old)
+        return true
+    }
+
     /** Only a confirmed PLAYING -> media ended signal may enter here. Never infer it from null. */
     fun naturalEnd(id: Long): Boolean {
         val old = session ?: return false
@@ -223,9 +241,19 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
                      allowed: () -> Boolean = { true }) {
         val old = session ?: return
         if (switching || !owns(id)) return
-        val chosen = when {
+        val repeatCurrentManual = natural && old.repeat == RepeatMode.Track && old.playingItem.slot < 0
+        val chosenManual = when {
+            repeatCurrentManual -> old.playingItem
+            slot != null && slot < 0 -> old.manual.firstOrNull { it.slot == slot } ?: return
+            slot == null && forward && !(natural && old.repeat == RepeatMode.Track) -> old.manual.firstOrNull()
+            else -> null
+        }
+        val chosen = if (chosenManual != null) null else when {
             slot != null -> old.upcoming.firstOrNull { it.item.slot == slot } ?: return
-            natural -> old.planned
+            natural && old.repeat == RepeatMode.Track -> old.order
+            natural -> old.next
+            // Stepping back from a manually queued track returns to the anchored collection track.
+            !forward && old.playingItem.slot < 0 -> old.order
             // A one-item loop is an automatic plan, not an extra manual preview slot.
             forward -> old.next?.takeUnless { it === old.order }
             else -> null
@@ -236,6 +264,21 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         scope.launch {
             try {
                 if (!valid()) return@launch
+                if (chosenManual != null) {
+                    val remaining = if (repeatCurrentManual) {
+                        ArrayDeque(old.manual)
+                    } else {
+                        ArrayDeque(old.manual.dropWhile { it.slot != chosenManual.slot }.drop(1))
+                    }
+                    val result = start(
+                        old = old, ports = old.ports, pages = old.pages, target = old.order,
+                        repeat = old.repeat, current = ::valid,
+                        manualQueue = remaining, nextManualSlot = old.nextManualSlot,
+                        manualOverride = chosenManual
+                    )
+                    if (valid() && result != WatchStartResult.Changed) notice(result.label)
+                    return@launch
+                }
                 val target = chosen ?: withTimeout(15_000L) {
                     // Only cancel page I/O. Releasing the prior owner during a real switch
                     // must not cancel observation of the replacement's start receipt.
@@ -247,7 +290,11 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
                     if (valid() && !old.ending) notice(if (forward) "没有下一首" else "没有上一首")
                     return@launch
                 }
-                val result = start(old, old.ports, old.pages, target, old.repeat, ::valid)
+                val result = start(
+                    old = old, ports = old.ports, pages = old.pages, target = target,
+                    repeat = old.repeat, current = ::valid,
+                    manualQueue = ArrayDeque(old.manual), nextManualSlot = old.nextManualSlot
+                )
                 if (valid() && result != WatchStartResult.Changed) notice(result.label)
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
@@ -280,23 +327,32 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
 
     private suspend fun start(
         old: Session?, ports: QueuePorts, pages: QueuePages, target: WatchQueueOrder,
-        repeat: RepeatMode, current: () -> Boolean
+        repeat: RepeatMode,
+        manualQueue: ArrayDeque<WatchQueueItem> = ArrayDeque(),
+        nextManualSlot: Int = -1,
+        manualOverride: WatchQueueItem? = null,
+        current: () -> Boolean
     ): WatchStartResult {
         fun valid() = session === old && ports.valid() && current()
         if (!valid()) return WatchStartResult.Changed
-        val song = target.item.song
+        val item = manualOverride ?: target.item
+        val song = item.song
+        val seed = if (manualOverride != null) WatchQueuePage.single(song).select(0) else target.seed
         val expectedId = hub.nextSessionId
         ports.metadata(song)
-        if (old != null && pages === old.pages) old.dispatch = target.item
+        if (old != null && pages === old.pages) old.dispatch = item
         val result = try {
-            ports.router.requestOnWatch(SpotifySelection(song, ports.account, target.seed), old?.id, ::valid)
+            ports.router.requestOnWatch(SpotifySelection(song, ports.account, seed), old?.id, ::valid)
         } finally { old?.dispatch = null }
         if (!ports.valid()) return WatchStartResult.Changed
         if (result != WatchStartResult.Playing && result != WatchStartResult.Paused) return result
         val live = hub.active.value
         if (live?.source != WatchSource.PLAYPLAY || live.id != expectedId || live.track.catalogTrackId != song.id ||
             live.track.phase == WatchPhase.WAITING) return WatchStartResult.Stopped
-        val confirmed = Session(live.id, ports, pages, target, repeat, live.track.phase)
+        val confirmed = Session(
+            live.id, ports, pages, target, repeat, live.track.phase,
+            manual = manualQueue, nextManualSlot = nextManualSlot, playingItem = item
+        )
         session = confirmed
         if (old?.pages !== pages) {
             // The same numeric generation in a Web result is never a Desktop grant.
@@ -312,19 +368,20 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
         preview?.cancel()
         val order = current.order
         val repeat = current.repeat
+        val manualItems = current.manual.toList()
         current.upcoming = emptyList()
         current.next = null
         candidate.value = null
-        val initial = WatchQueueView(current.id, order.page.feed.label, order.item, emptyList(),
+        val initial = WatchQueueView(current.id, order.page.feed.label, current.playingItem, manualItems,
             order.shuffle, repeat, canPrevious = true, canNext = true, busy = false,
             message = message, sourceKey = order.page.sourceKey)
         state.value = initial
-        offer(current) // Repeat-track needs no page lookup.
+        offer(current) // Repeat-track and manual queue need no page lookup.
         preview = scope.launch {
             fun valid() = isActive && current === session && current.order === order &&
                 current.repeat == repeat && current.ports.valid()
             var previousUnknown = false
-            val previous = order.step(false, repeat) { offset ->
+            val previous = if (current.playingItem.slot < 0) order else order.step(false, repeat) { offset ->
                 current.pages.cached(offset).also { if (it == null) previousUnknown = true }
             }
             var more = false
@@ -332,8 +389,9 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             var cursor = order
             var budget = 2
             var problem: String? = null
+            val limit = (10 - manualItems.size).coerceAtLeast(1)
             try {
-                while (rows.size < 10 && valid()) {
+                while (rows.size < limit && valid()) {
                     val next = cursor.step(true, repeat) { offset ->
                         current.pages.cached(offset) ?: if (budget-- > 0) current.pages.get(offset, ::valid)
                         else { more = true; null }
@@ -355,9 +413,11 @@ internal class WatchQueueController(private val hub: PlaybackCoordinator, privat
             }
             if (!valid()) return@launch
             current.upcoming = rows.toList()
-            state.value = initial.copy(upcoming = rows.map { it.item },
-                canPrevious = previousUnknown || previous?.item?.slot?.let { it != order.item.slot } == true,
-                canNext = rows.isNotEmpty() || more, message = message ?: problem)
+            val combinedUpcoming = manualItems + rows.map { it.item }
+            state.value = initial.copy(upcoming = combinedUpcoming,
+                canPrevious = current.playingItem.slot < 0 || previousUnknown ||
+                    previous?.item?.slot?.let { it != order.item.slot } == true,
+                canNext = combinedUpcoming.isNotEmpty() || more, message = message ?: problem)
         }
     }
 }

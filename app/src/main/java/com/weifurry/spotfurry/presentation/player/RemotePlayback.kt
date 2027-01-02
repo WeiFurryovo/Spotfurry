@@ -19,9 +19,14 @@ import com.weifurry.spotfurry.presentation.navigation.QueueScreen
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal const val PAGER_PAGE_COVER = 0
+internal const val PAGER_PAGE_PLAYER = 1
+internal const val PAGER_PAGE_HOME = 2
+
 /** The browser and player share a navigation destination but not a polling lifecycle. */
 internal fun remoteTransportVisible(screen: NavKey?, settledPage: Int): Boolean =
-    screen == QueueScreen || (screen == NowPlayingScreen && settledPage == 0)
+    screen == QueueScreen ||
+        (screen == NowPlayingScreen && (settledPage == PAGER_PAGE_COVER || settledPage == PAGER_PAGE_PLAYER))
 
 /** A read is scoped to an explicit Connect choice, not just to the presence of Web credentials. */
 internal suspend fun SpotfurryState.refreshRemotePlayback(

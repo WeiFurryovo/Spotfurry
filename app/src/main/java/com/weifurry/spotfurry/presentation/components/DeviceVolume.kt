@@ -13,40 +13,44 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.VolumeDown
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import androidx.wear.compose.material.ChipDefaults
-import androidx.wear.compose.material3.IconButtonDefaults
-import androidx.wear.compose.material3.LinearProgressIndicator
-import androidx.wear.compose.material3.LinearProgressIndicatorDefaults
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.ProgressIndicatorDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import com.google.android.horologist.audio.ui.VolumeUiState
-import com.google.android.horologist.audio.ui.material3.components.actions.VolumeButton
-import com.google.android.horologist.compose.layout.ScalingLazyColumn
-import com.google.android.horologist.compose.layout.rememberResponsiveColumnState
-import com.google.android.horologist.compose.material.Chip
 import com.google.android.horologist.compose.material.Icon
-import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.composables.MarqueeText
 import com.weifurry.spotfurry.connect.ConnectDevice
@@ -70,18 +74,24 @@ internal val ConnectDevice.connectDisplayName: String
 /** The roster is informational, not a set of playback destinations. */
 @Composable
 private fun ConnectDeviceRow(device: ConnectDevice) {
-    val activity = if (device.active) "当前活跃" else "其他在线"
-    val status = if (device.controllable) activity else "$activity · 只读"
-    Column(
-        Modifier.fillMaxWidth(.78f).padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
-        horizontalAlignment = Alignment.CenterHorizontally
+    val tint = if (device.active) SpotfurryColors.Emerald else SpotfurryColors.TextSecondary
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 34.dp, vertical = 9.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Icon(Icons.Outlined.Devices.asPaintable(), null, Modifier.size(20.dp), tint = tint)
         MarqueeText(
-            device.connectDisplayName, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-            color = if (device.active) SpotfurryColors.Emerald else SpotfurryColors.TextPrimary,
-            style = MaterialTheme.typography.titleSmall, edgeGradientWidth = 8.dp
+            device.connectDisplayName,
+            Modifier.weight(1f),
+            textAlign = TextAlign.Start,
+            color = tint,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            edgeGradientWidth = 8.dp
         )
-        Text(status, color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -106,10 +116,12 @@ internal fun DeviceVolumePage(
     val latest by rememberUpdatedState(level)
     fun acceptsInput() = active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
+    val haptics = LocalHapticFeedback.current
     // Show reported values only, never guess the outcome of a pending Connect request.
     var presses by remember(name, source, enabled, level != null) { mutableIntStateOf(0) }
-    fun step(direction: Int) {
+    fun step(direction: Int, withHaptic: Boolean = true) {
         if (!acceptsInput() || !latest.canStep(direction)) return
+        if (withHaptic) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         presses++
         onStep(direction)
     }
@@ -118,90 +130,212 @@ internal fun DeviceVolumePage(
         presses = 0
     }
 
-    val height = LocalConfiguration.current.screenHeightDp.dp
-    val column = rememberResponsiveColumnState(
-        contentPadding = {
-            PaddingValues(top = height * (if (onConnect == null && connectDevices == null) .18f else .08f),
-                bottom = height * .17f)
-        },
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    )
-    ScreenScaffold(scrollState = column.state, timeText = {}) {
-        ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
-            item {
-                Column(Modifier.fillMaxWidth(.76f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(icon.asPaintable(), null, Modifier.size((height * .18f).coerceIn(28.dp, 44.dp)),
-                        tint = SpotfurryColors.Emerald)
-                    val title = MaterialTheme.typography.titleMedium
-                    val titleHeight = with(LocalDensity.current) { title.lineHeight.toDp() } + 6.dp
-                    Box(Modifier.fillMaxWidth().height(titleHeight), contentAlignment = Alignment.Center) {
-                        if (presses != 0 && level != null) {
-                            LinearProgressIndicator(
-                                progress = { level.fraction },
-                                modifier = Modifier.fillMaxWidth().progressSemantics(level.fraction)
-                                    .semantics { contentDescription = "$source 音量" },
-                                colors = ProgressIndicatorDefaults.colors(
-                                    indicatorColor = SpotfurryColors.Emerald, trackColor = SpotfurryColors.SurfaceOutline
-                                ),
-                                strokeWidth = LinearProgressIndicatorDefaults.StrokeWidthSmall
-                            )
-                        } else {
-                            MarqueeText(name, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-                                color = SpotfurryColors.Emerald, style = title, edgeGradientWidth = 8.dp)
+    val scrollState = rememberScrollState()
+    val domeBrush = remember {
+        Brush.verticalGradient(listOf(SpotfurryColors.VolumeDomeTop, SpotfurryColors.VolumeDomeBottom))
+    }
+    ScreenScaffold(scrollState = scrollState, timeText = {}) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SpotfurryColors.OledBlack)
+                .rotaryVolumeControl(enabled = enabled && level != null) { direction ->
+                    step(direction, withHaptic = false)
+                }
+                .verticalScroll(scrollState)
+                .padding(bottom = 44.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Full-bleed dark emerald dome hugging the top round bezel (matches Wear OS Spotify)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+                    .background(domeBrush)
+                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(icon.asPaintable(), null, Modifier.size(20.dp), tint = Color.White)
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(.64f).height(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (presses != 0 && level != null) {
+                        VolumeProgressPill(
+                            fraction = level.fraction.coerceIn(0f, 1f),
+                            description = "$source 音量"
+                        )
+                    } else {
+                        MarqueeText(
+                            name,
+                            Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Normal
+                            ),
+                            edgeGradientWidth = 8.dp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VolumePillControl(
+                        icon = Icons.AutoMirrored.Outlined.VolumeDown,
+                        description = "$source 降低音量",
+                        enabled = enabled && level.canStep(-1),
+                        modifier = Modifier.weight(1f),
+                        onClick = { step(-1) }
+                    )
+                    VolumePillControl(
+                        icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                        description = "$source 提高音量",
+                        enabled = enabled && level.canStep(1),
+                        modifier = Modifier.weight(1f),
+                        onClick = { step(1) }
+                    )
+                }
+                if (level == null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "音量不可调",
+                        color = SpotfurryColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            if (onConnect != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(SpotfurryColors.PillDark)
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            if (acceptsInput()) onConnect()
                         }
-                    }
-                    Text(source, color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center)
-                }
-            }
-            item {
-                val colors = IconButtonDefaults.iconButtonColors(contentColor = SpotfurryColors.TextPrimary)
-                Row(Modifier.fillMaxWidth(if (level == null) .94f else .66f),
-                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    VolumeButton(
-                        onVolumeClick = { step(-1) }, modifier = Modifier.size(48.dp),
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeDown, buttonColors = colors,
-                        contentDescription = "$source 降低音量", enabled = enabled && level.canStep(-1)
-                    )
-                    if (level == null) Text("音量不可调", Modifier.weight(1f), textAlign = TextAlign.Center,
-                        color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
-                    VolumeButton(
-                        onVolumeClick = { step(1) }, modifier = Modifier.size(48.dp),
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp, buttonColors = colors,
-                        contentDescription = "$source 提高音量", enabled = enabled && level.canStep(1)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                ) {
+                    Icon(Icons.Filled.Bluetooth.asPaintable(), null, Modifier.size(20.dp), tint = Color.White)
+                    Text(
+                        text = "连接设备",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            if (!connectStatus.isNullOrBlank()) item(key = "connect-status") {
-                Text(connectStatus, Modifier.fillMaxWidth(.78f), textAlign = TextAlign.Center,
-                    color = SpotfurryColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+
+            if (sourceAction != null) {
+                Spacer(Modifier.height(4.dp))
+                val actionEnabled = enabled && sourceAction.enabled
+                val tint = if (actionEnabled) SpotfurryColors.TextSecondary else SpotfurryColors.TextSecondary.copy(alpha = 0.45f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 34.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(enabled = actionEnabled, role = Role.Button) {
+                            if (acceptsInput() && sourceAction.enabled) sourceAction.click()
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(sourceAction.icon.asPaintable(), null, Modifier.size(20.dp), tint = tint)
+                    Text(
+                        text = sourceAction.label,
+                        color = tint,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            if (sourceAction != null) item(key = "playback-source") {
-                Chip(label = sourceAction.label, icon = sourceAction.icon.asPaintable(),
-                    modifier = Modifier.fillMaxWidth(.8f), enabled = enabled && sourceAction.enabled,
-                    onClick = { if (acceptsInput() && sourceAction.enabled) sourceAction.click() },
-                    colors = ChipDefaults.chipColors(backgroundColor = SpotfurryColors.SurfaceElevated,
-                        contentColor = SpotfurryColors.TextPrimary))
-            }
+
             if (!connectDevices.isNullOrEmpty()) {
-                item(key = "connect-devices") {
-                    ResponsiveListHeader(contentPadding = PaddingValues(vertical = 4.dp)) {
-                        Text("Spotify Connect · ${connectDevices.size} 台", textAlign = TextAlign.Center,
-                            color = SpotfurryColors.TextPrimary, style = MaterialTheme.typography.titleSmall)
-                    }
+                connectDevices.forEach { device ->
+                    ConnectDeviceRow(device)
                 }
-                items(count = connectDevices.size) { index -> ConnectDeviceRow(connectDevices[index]) }
-            }
-            if (onConnect != null) item {
-                Chip(
-                    label = "连接设备", icon = Icons.Filled.Bluetooth.asPaintable(),
-                    modifier = Modifier.fillMaxWidth(.74f), enabled = enabled,
-                    onClick = { if (acceptsInput()) onConnect() },
-                    colors = ChipDefaults.chipColors(backgroundColor = SpotfurryColors.SurfaceElevated,
-                        contentColor = SpotfurryColors.TextPrimary)
+            } else if (!connectStatus.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    connectStatus,
+                    Modifier.fillMaxWidth(.8f),
+                    textAlign = TextAlign.Center,
+                    color = SpotfurryColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun VolumeProgressPill(fraction: Float, description: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.16f))
+            .progressSemantics(fraction)
+            .semantics { contentDescription = description }
+    ) {
+        if (fraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fraction.coerceIn(0.05f, 1f))
+                    .clip(CircleShape)
+                    .background(SpotfurryColors.Emerald)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolumePillControl(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(56.dp)
+            .clip(CircleShape)
+            .background(if (enabled) SpotfurryColors.VolumePill else SpotfurryColors.VolumePill.copy(alpha = 0.45f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            paintable = icon.asPaintable(),
+            contentDescription = null,
+            modifier = Modifier.size(26.dp),
+            tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f)
+        )
     }
 }
 

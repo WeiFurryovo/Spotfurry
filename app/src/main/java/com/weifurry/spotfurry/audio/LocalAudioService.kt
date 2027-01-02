@@ -6,6 +6,8 @@ import com.weifurry.spotfurry.playback.WatchPhase
 import com.weifurry.spotfurry.playback.WatchSource
 import com.weifurry.spotfurry.playback.WatchTrack
 import com.weifurry.spotfurry.playback.watchPlayback
+import com.weifurry.spotfurry.playback.watchSleepTimer
+import com.weifurry.spotfurry.wear.SpotfurryWearSync
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ContentResolver
@@ -112,10 +114,12 @@ class LocalAudioService : MediaSessionService() {
     private fun newPublisher(source: WatchSource) = watchPlayback.Publisher(
         source,
         stop = { engine?.dispatch(TrialCommand.STOP) },
-        pause = { engine?.dispatch(TrialCommand.PAUSE) }
+        pause = { engine?.dispatch(TrialCommand.PAUSE) },
+        resume = { engine?.dispatch(TrialCommand.RESUME) }
     )
 
     private var publisher = newPublisher(WatchSource.SAMPLE)
+    private var lastWearSyncKey: String? = null
     private var receiver: WatchConnectService? = null
     // Preserve the running foreground service during a synchronous, validated replacement.
     private var replacing = false
@@ -152,6 +156,7 @@ class LocalAudioService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(WearMediaNotificationProvider(this))
         audioManager = getSystemService(AudioManager::class.java)
 
         power = getSystemService(PowerManager::class.java)
@@ -403,6 +408,10 @@ class LocalAudioService : MediaSessionService() {
                         }
                         Player.STATE_ENDED -> {
                             if (internalMutation) return
+                            if (watchSleepTimer.consumeEndOfTrack()) {
+                                coordinator.onTrackEnded()
+                                return
+                            }
                             val id = publisher.liveId
                             if (id != null && watchPlayback.queue.ending(id)) return
                             val advance = id != null && coordinator.snapshot.phase == TrialPhase.PLAYING &&
@@ -857,6 +866,11 @@ class LocalAudioService : MediaSessionService() {
                 catalogTrackId = playplay?.request?.trackId
             )
         )
+        val wearSyncKey = if (!snapshot.active) "IDLE" else "${snapshot.phase.name}:${playplay?.request?.title ?: snapshot.title}"
+        if (wearSyncKey != lastWearSyncKey) {
+            lastWearSyncKey = wearSyncKey
+            SpotfurryWearSync.requestUpdates(this)
+        }
         mediaSession?.setSessionExtras(snapshot.sessionExtras())
         if (!snapshot.active) {
             sessionSource = null

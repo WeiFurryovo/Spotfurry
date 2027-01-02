@@ -904,4 +904,26 @@ class WatchQueueControllerTest {
         assertEquals(RepeatMode.Off, f.view.repeat)
         assertEquals(listOf(2, 0, 0, 1).map { song(it).id }, f.starts)
     }
+
+    @Test fun manualEnqueuePlaysAheadOfCollectionAndThenResumesCollectionOrder() = runBlocking {
+        val f = fixture()
+        val id = f.start(0)
+        val extra = SpotifyLibrarySong("z".repeat(22), "Manual Song", "Guest", true)
+        assertTrue(f.queue.enqueue(extra))
+        settle()
+        assertEquals(extra, f.view.upcoming.first().song)
+        assertTrue(f.view.upcoming.first().slot < 0)
+        assertEquals(song(1), f.view.upcoming[1].song)
+
+        assertTrue(f.queue.naturalEnd(id))
+        settle()
+        assertEquals(extra.id, f.view.current.song.id)
+        assertEquals(song(1), f.view.upcoming.first().song)
+
+        val manualSession = f.view.session
+        assertTrue(f.queue.naturalEnd(manualSession))
+        settle()
+        assertEquals(song(1).id, f.view.current.song.id)
+        assertEquals(listOf(song(0).id, extra.id, song(1).id), f.starts)
+    }
 }

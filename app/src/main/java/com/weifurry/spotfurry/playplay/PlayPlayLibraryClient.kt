@@ -30,6 +30,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -49,6 +52,12 @@ internal data class EditablePlaylistsPage(
     val nextOffset: Int?
 )
 
+internal data class SpotifyUserProfile(
+    val username: String,
+    val displayName: String,
+    val avatarUrl: String? = null
+)
+
 /** Local metadata only. A caller must bind the request to a specific authorized generation. */
 internal class PlayPlayLibraryClient(
     private val desktop: PlayPlayDesktopClient
@@ -56,17 +65,23 @@ internal class PlayPlayLibraryClient(
     private val json = Json { ignoreUnknownKeys = true }
     override val generation get() = PlayPlayStateBus.flow.value.libraryRevision
     private val usernames = LocalLibraryCache<String> { generation }
+    private val profiles = LocalLibraryCache<SpotifyUserProfile> { generation }
+    private val profileState = MutableStateFlow<SpotifyUserProfile?>(null)
+    val profile: StateFlow<SpotifyUserProfile?> = profileState.asStateFlow()
     private val savedAlbumIds = LocalLibraryCache<List<String>> { generation }
     private val savedTrackIds = LocalLibraryCache<Set<String>> { generation }
 
     suspend fun discardStale() {
         usernames.discardStale()
+        profiles.discardStale()
+        if (generation == null) profileState.value = null
         savedAlbumIds.discardStale()
         savedTrackIds.discardStale()
     }
 
     private suspend fun invalidateCaches(revision: Long) {
         usernames.invalidate(revision)
+        profiles.invalidate(revision)
         savedAlbumIds.invalidate(revision)
         savedTrackIds.invalidate(revision)
     }
@@ -302,18 +317,32 @@ internal class PlayPlayLibraryClient(
         }
     }
 
+    suspend fun loadProfile(revision: Long): SpotifyUserProfile? =
+        withDesktopAuth(LibraryBinding(LibraryOrigin.LOCAL, revision)) { accessToken, clientToken ->
+            ensureProfile(revision, accessToken, clientToken)
+        }.getOrNull()
+
+    private suspend fun ensureProfile(
+        revision: Long,
+        accessToken: String,
+        clientToken: String
+    ): SpotifyUserProfile = profiles.get(revision) {
+        val resp = pathfinderQuery(
+            operationName = "profileAttributes",
+            sha256Hash = PlayPlayConstants.HASH_PROFILE_ATTRIBUTES,
+            variables = buildJsonObject {},
+            accessToken = accessToken,
+            clientToken = clientToken
+        )
+        val parsed = parseProfileAttributes(resp)
+            ?: throw IllegalArgumentException("Missing canonical username in profileAttributes")
+        profileState.value = parsed
+        parsed
+    }
+
     private suspend fun ensureUsername(revision: Long, accessToken: String, clientToken: String): String =
         usernames.get(revision) {
-            val resp = pathfinderQuery(
-                operationName = "profileAttributes",
-                sha256Hash = PlayPlayConstants.HASH_PROFILE_ATTRIBUTES,
-                variables = buildJsonObject {},
-                accessToken = accessToken,
-                clientToken = clientToken
-            )
-            resp.obj("data")?.obj("me")?.obj("profile")?.str("username")
-                ?.takeIf { it.isNotBlank() }
-                ?: throw IllegalArgumentException("Missing canonical username in profileAttributes")
+            ensureProfile(revision, accessToken, clientToken).username
         }
 
     private suspend fun ensureSavedAlbumIds(
@@ -1002,6 +1031,14 @@ internal class PlayPlayLibraryClient(
             return obj
         }
 
+        internal fun parseProfileAttributes(root: JsonObject): SpotifyUserProfile? {
+            val profile = root.obj("data")?.obj("me")?.obj("profile") ?: return null
+            val username = profile.str("username")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val displayName = profile.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: username
+            val avatarUrl = extractPathfinderCover(profile.obj("avatar")?.arr("sources"))
+            return SpotifyUserProfile(username = username, displayName = displayName, avatarUrl = avatarUrl)
+        }
+
         internal fun parsePlaylistV2Page(body: String): PlaylistV2Page {
             val root = Json.parseToJsonElement(body) as? JsonObject
                 ?: throw IllegalArgumentException("playlist/v2 not object")
@@ -1055,13 +1092,16 @@ internal class PlayPlayLibraryClient(
             val playable = track.obj("playability")?.bool("playable") ?: true
             val coverUrl = extractPathfinderCover(track.obj("albumOfTrack")?.obj("coverArt")?.arr("sources"))
             val durationMs = track.obj("duration")?.int("totalMilliseconds")
+            val explicit = track.obj("contentRating")?.str("label")?.equals("EXPLICIT", ignoreCase = true) == true ||
+                track.bool("explicit") == true
             return SpotifyLibrarySong(
                 id = id,
                 name = name,
                 artists = artists,
                 playable = playable,
                 coverUrl = coverUrl,
-                durationMs = durationMs
+                durationMs = durationMs,
+                explicit = explicit
             )
         }
 

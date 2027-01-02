@@ -190,7 +190,7 @@ private fun SaveLocations(
         if (saves.current()) shelf.complete(query, result)
     }
     ScreenScaffold(scrollState = column.state, timeText = {}) {
-        ScalingLazyColumn(column) {
+        ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
             item { BrowseHeading("保存位置") }
             item { SaveLocationChip(null, saves, active && canLike) { onSave(null) } }
             if (!canLike) item { MessageMediaDisplay(message = "未授权写入已点赞的歌曲") }
@@ -254,7 +254,7 @@ private fun SaveLocationChip(
     onClick: () -> Unit
 ) {
     val cover = rememberSpotifyArtwork(playlist?.coverUrl.takeIf { loadCover })
-    val square = Modifier.size(36.dp).clip(RoundedCornerShape(4.dp))
+    val square = Modifier.size(42.dp).clip(RoundedCornerShape(4.dp))
     Chip(
         onClick = onClick, enabled = writable && !saved && !anyPending,
         modifier = Modifier.fillMaxWidth().height(52.dp), colors = browseColors(),
@@ -427,7 +427,7 @@ private fun LocalSaveLocations(
     }
 
     ScreenScaffold(scrollState = column.state, timeText = {}) {
-        ScalingLazyColumn(column) {
+        ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
             item { BrowseHeading("保存位置") }
             item {
                 SaveLocationChip(

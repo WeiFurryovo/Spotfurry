@@ -56,3 +56,6 @@ internal data object LabToolsScreen : SpotfurryScreen
 
 @Serializable
 internal data object PlayPlaySettingsScreen : SpotfurryScreen
+
+@Serializable
+internal data object AudioQualityScreen : SpotfurryScreen

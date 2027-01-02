@@ -2,17 +2,29 @@
 
 package com.weifurry.spotfurry.presentation.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -33,8 +45,6 @@ import com.google.android.horologist.media.ui.material3.components.background.Ar
 import com.google.android.horologist.media.ui.material3.components.background.ColorBackground
 import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
 import com.google.android.horologist.media.ui.material3.components.controls.PlayButton
-import com.google.android.horologist.media.ui.material3.components.controls.SeekToNextButton
-import com.google.android.horologist.media.ui.material3.components.controls.SeekToPreviousButton
 import com.google.android.horologist.media.ui.material3.composables.MarqueeText
 import com.google.android.horologist.media.ui.material3.screens.player.PlayerScreen
 import com.google.android.horologist.media.ui.state.model.TrackPositionUiModel
@@ -68,14 +78,28 @@ internal fun PlayerSurface(
     trackControls: Boolean = false,
     coverUrl: String? = null,
     watchOutput: Boolean = false,
-    songMenuEnabled: Boolean = true
+    songMenuEnabled: Boolean = true,
+    rotaryEnabled: Boolean = false,
+    rotaryVolumeFraction: Float? = null,
+    onRotaryVolumeStep: ((Int) -> Unit)? = null
 ) {
     val config = LocalConfiguration.current
+    val haptics = LocalHapticFeedback.current
     val layout = remember(config.screenWidthDp, config.screenHeightDp) {
         PlayerLayout(config.screenWidthDp.toFloat(), config.screenHeightDp.toFloat())
     }
+    var rotaryTicks by remember { mutableIntStateOf(0) }
+    if (rotaryTicks > 0) LaunchedEffect(rotaryTicks, rotaryVolumeFraction) {
+        delay(2_000L)
+        rotaryTicks = 0
+    }
+    fun hapticClick(action: () -> Unit): () -> Unit = {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        action()
+    }
     val artwork = rememberSpotifyArtwork(coverUrl)
-    val accent = remember(artwork) { artwork?.let(::artworkAccent) ?: Color(0xFFB3B3B3) }
+    val accent = remember(artwork) { artwork?.let(::artworkAccent) ?: SpotfurryColors.TextSecondary }
+    val subtitleColor = if (playing == true) accent else SpotfurryColors.TextSecondary
     val light = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
     val white = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)
     val playingColors = IconButtonDefaults.filledIconButtonColors(
@@ -87,12 +111,22 @@ internal fun PlayerSurface(
         TrackPositionUiModel.Actual(it, durationMs.milliseconds, durationMs.milliseconds * it.toDouble())
     } ?: TrackPositionUiModel.Hidden
     val left = onVolume?.let {
-        PlayerAction(if (watchOutput) Icons.Filled.Watch else Icons.Filled.Devices, "播放设备和音量", click = it)
+        PlayerAction(if (watchOutput) Icons.Outlined.Watch else Icons.Outlined.Devices, "播放设备和音量", click = it)
     } ?: header
     val actions = if (layout.threeActions) listOf(left, shortcut, endAction) else listOf(left, endAction)
     ScreenScaffold { _ ->
-        PlayerScreen(
-            modifier = Modifier.songMenuSwipe(songMenuEnabled && header.enabled, header.click),
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (onRotaryVolumeStep != null) Modifier.rotaryVolumeControl(rotaryEnabled) { dir ->
+                        rotaryTicks++
+                        onRotaryVolumeStep(dir)
+                    } else Modifier
+                )
+        ) {
+            PlayerScreen(
+                modifier = Modifier.songMenuSwipe(songMenuEnabled && header.enabled, header.click),
             background = {
                 if (artwork == null) ColorBackground(Color.Black, background = Color.Black)
                 else ArtworkImageBackground(
@@ -108,7 +142,7 @@ internal fun PlayerSurface(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     MarqueeText(
-                        text = title, modifier = Modifier.fillMaxWidth(.648f), textAlign = TextAlign.Center,
+                        text = title, modifier = Modifier.fillMaxWidth(.68f), textAlign = TextAlign.Center,
                         edgeGradientWidth = 8.dp, color = Color.White,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold, fontSize = if (layout.large) 17.sp else 15.sp,
@@ -116,7 +150,7 @@ internal fun PlayerSurface(
                         )
                     )
                     Text(
-                        text = subtitle, color = accent, modifier = Modifier.fillMaxWidth(if (layout.large) .71f else .75f),
+                        text = subtitle, color = subtitleColor, modifier = Modifier.fillMaxWidth(if (layout.large) .74f else .78f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -126,11 +160,8 @@ internal fun PlayerSurface(
                 ButtonGroupLayout(
                     leftButton = {
                         val side = Modifier.weight(1f).fillMaxHeight()
-                        if (trackControls) SeekToPreviousButton(
-                            onClick = previous.click, enabled = previous.enabled, contentDescription = previous.label,
-                            colors = light, iconSize = layout.sideIcon.dp, modifier = side
-                        ) else MediaButton(
-                            previous.click, previous.icon, previous.label, enabled = previous.enabled,
+                        MediaButton(
+                            hapticClick(previous.click), previous.icon, previous.label, enabled = previous.enabled,
                             colors = light, iconSize = layout.sideIcon.dp, modifier = side
                         )
                     },
@@ -142,29 +173,41 @@ internal fun PlayerSurface(
                             // Keep the group constraints and padding outside so they apply only once.
                             Box(center.padding(layout.buttonPadding(playing).dp), contentAlignment = Alignment.Center) {
                                 if (!playing) PlayButton(
-                                    onClick = primary.click, enabled = primary.enabled,
+                                    onClick = hapticClick(primary.click), enabled = primary.enabled,
                                     contentDescription = primary.label, colors = white,
                                     iconSize = layout.icon.dp, modifier = Modifier.fillMaxSize()
-                                ) else PlayPauseProgressButton(
-                                    onPlayClick = primary.click, onPauseClick = primary.click, playing = true,
-                                    enabled = primary.enabled, colors = playingColors,
-                                    iconSize = layout.icon.dp, trackPositionUiModel = position,
-                                    progressStrokeWidth = layout.stroke.dp, indicatorColor = SpotfurryColors.Emerald,
-                                    trackColor = Color.White.copy(alpha = .18f), modifier = Modifier.fillMaxSize()
-                                )
+                                ) else {
+                                    PlayPauseProgressButton(
+                                        onPlayClick = hapticClick(primary.click), onPauseClick = hapticClick(primary.click), playing = true,
+                                        enabled = primary.enabled, colors = playingColors,
+                                        iconSize = layout.icon.dp, trackPositionUiModel = position,
+                                        progressStrokeWidth = layout.stroke.dp, indicatorColor = SpotfurryColors.Emerald,
+                                        trackColor = Color.White.copy(alpha = .24f), modifier = Modifier.fillMaxSize()
+                                    )
+                                    val fraction = progress?.takeIf { it.isFinite() && durationMs > 0 }?.coerceIn(0f, 1f)
+                                    if (fraction != null) {
+                                        Canvas(Modifier.fillMaxSize()) {
+                                            val strokePx = layout.stroke.dp.toPx()
+                                            val radius = size.minDimension / 2f - strokePx / 2f
+                                            val rad = (-90.0 + 360.0 * fraction) * PI / 180.0
+                                            val dot = Offset(
+                                                this.center.x + (radius * cos(rad)).toFloat(),
+                                                this.center.y + (radius * sin(rad)).toFloat()
+                                            )
+                                            drawCircle(Color.White, radius = strokePx * 1.15f, center = dot)
+                                        }
+                                    }
+                                }
                             }
                         } else MediaButton(
-                            primary.click, primary.icon, primary.label, enabled = primary.enabled,
+                            hapticClick(primary.click), primary.icon, primary.label, enabled = primary.enabled,
                             modifier = center, colors = white, iconSize = layout.icon.dp
                         )
                     },
                     rightButton = {
                         val side = Modifier.weight(1f).fillMaxHeight()
-                        if (trackControls) SeekToNextButton(
-                            onClick = next.click, enabled = next.enabled, contentDescription = next.label,
-                            colors = light, iconSize = layout.sideIcon.dp, modifier = side
-                        ) else MediaButton(
-                            next.click, next.icon, next.label, enabled = next.enabled,
+                        MediaButton(
+                            hapticClick(next.click), next.icon, next.label, enabled = next.enabled,
                             colors = light, iconSize = layout.sideIcon.dp, modifier = side
                         )
                     }
@@ -183,6 +226,11 @@ internal fun PlayerSurface(
                     }
                 }
             }
-        )
+            )
+            RotaryVolumeArcOverlay(
+                visible = rotaryTicks > 0,
+                fraction = rotaryVolumeFraction
+            )
+        }
     }
 }

@@ -14,12 +14,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material3.IconButtonDefaults
+import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import com.google.android.horologist.compose.layout.ScalingLazyColumn
@@ -57,6 +59,7 @@ import com.google.android.horologist.compose.material.ResponsiveListHeader
 import com.google.android.horologist.images.base.paintable.BitmapPaintable.Companion.asPaintable
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
+import com.google.android.horologist.media.ui.material3.components.background.ArtworkImageBackground
 import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
 import com.google.android.horologist.media.ui.material3.components.controls.PlayButton
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
@@ -108,6 +111,8 @@ import com.weifurry.spotfurry.playback.readiness
 import com.weifurry.spotfurry.playback.watchPlayback
 import com.weifurry.spotfurry.presentation.components.AlbumAccess
 import com.weifurry.spotfurry.presentation.components.SpotifyAttribution
+import com.weifurry.spotfurry.presentation.components.SwipeToQueueRow
+import com.weifurry.spotfurry.presentation.components.TrackSubtitleRow
 import com.weifurry.spotfurry.presentation.components.artworkAccent
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
 import com.weifurry.spotfurry.presentation.theme.SpotfurryColors
@@ -484,12 +489,19 @@ internal fun SpotifyLibraryRoute(
                 selected = SongSelection(seed, account)
             }
         }
+        fun enqueueSong(track: SpotifyLibrarySong) {
+            if (watchPlayback.queue.enqueue(track)) {
+                Toast.makeText(context, "已加入队列", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "请先在本机播放歌曲后再插队", Toast.LENGTH_SHORT).show()
+            }
+        }
         if (search != null && searchRoot) {
             MusicSearchRoute(
                 state = search, column = rootScroll, session = session, library = client,
                 visible = visible, current = ::stillCurrent,
                 playingUrl = playingUrl, playingSlot = playingSlot,
-                onSong = ::select, onCollection = ::show,
+                onSong = ::select, onEnqueue = ::enqueueSong, onCollection = ::show,
                 onAccount = { leave(onAccount) }, onBack = ::back
             )
             return
@@ -523,6 +535,7 @@ internal fun SpotifyLibraryRoute(
                 picker.cancel()
                 select(seed)
             },
+            onEnqueue = ::enqueueSong,
             onBack = ::back, onAccount = { leave(onAccount) },
             onPlayerSettings = { leave(onPlayPlaySettings) }, playerEnabled = playPlayState.enabled,
             onOpenSpotify = { if (current()) context.openSpotifyLink(source.webUrl) }
@@ -562,156 +575,180 @@ internal fun SpotifyLibraryRoute(
             if (resolved == WatchStartResult.Playing) finishChoice(true)
             else if (resolved != null) selection.watchResult = resolved
         }
-        ScreenScaffold(scrollState = chooser.state, timeText = {}) {
-            ScalingLazyColumn(chooser) {
-                item(key = "artwork") {
-                    val cover = rememberSpotifyArtwork(song.coverUrl)
-                    val area = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp))
-                    if (cover != null) key(cover) { MediaArtwork(cover.asPaintable(), null, area) }
-                    else Icon(Icons.Filled.Album.asPaintable(), null, area.padding(8.dp), tint = Color.White)
-                }
-                item(key = "metadata") {
-                    TextMediaDisplay(title = song.name, subtitle = song.artists.ifBlank { "Spotify" })
-                }
-                if (selection.startingWatch) {
-                    item(key = "spotify-watch") {
-                        TextMediaDisplay(
-                            title = if (localSession == null) "正在连接播放器" else "正在准备播放",
-                            subtitle = "手表本机 · ${selection.order}"
-                        )
+        val cover = rememberSpotifyArtwork(song.coverUrl)
+        Box(Modifier.fillMaxSize().background(SpotfurryColors.OledBlack)) {
+            if (cover != null) {
+                ArtworkImageBackground(
+                    artwork = remember(cover) { cover.asPaintable() },
+                    colorScheme = MaterialTheme.colorScheme.copy(
+                        background = Color.Black, primaryContainer = Color.Transparent, onPrimary = Color.Black
+                    )
+                )
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
+            }
+            ScreenScaffold(scrollState = chooser.state, timeText = {}) {
+                ScalingLazyColumn(chooser) {
+                    item(key = "artwork") {
+                        val area = Modifier.size(58.dp).clip(RoundedCornerShape(6.dp))
+                        if (cover != null) key(cover) { MediaArtwork(cover.asPaintable(), null, area) }
+                        else Icon(Icons.Filled.Album.asPaintable(), null, area.padding(10.dp), tint = Color.White)
                     }
-                    item(key = "back") {
-                        Chip("返回列表", ::back, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors)
+                    item(key = "metadata") {
+                        Column(
+                            Modifier.fillMaxWidth(.86f).padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = song.name,
+                                color = Color.White,
+                                fontSize = 15.5.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = song.artists.ifBlank { "Spotify" },
+                                color = SpotfurryColors.TextSecondary,
+                                fontSize = 12.5.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    return@ScalingLazyColumn
-                }
-                if (!selection.sending) {
-                    if (watchResult != null || localAccess != SpotifyWatchAccess.READY) {
-                        item(key = "spotify-watch-status") {
-                            ResponsiveListHeader {
-                                Text(watchResult?.label ?: localAccess.label,
-                                    color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
+                    if (selection.startingWatch) {
+                        item(key = "spotify-watch") {
+                            TextMediaDisplay(
+                                title = if (localSession == null) "正在连接播放器" else "正在准备播放",
+                                subtitle = "手表本机 · ${selection.order}"
+                            )
+                        }
+                        return@ScalingLazyColumn
+                    }
+                    if (!selection.sending) {
+                        if (watchResult != null || localAccess != SpotifyWatchAccess.READY) {
+                            item(key = "spotify-watch-status") {
+                                ResponsiveListHeader {
+                                    Text(watchResult?.label ?: localAccess.label,
+                                        color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                        if (localAccess == SpotifyWatchAccess.READY) {
+                            item(key = "spotify-watch") {
+                                Chip(
+                                    label = when {
+                                        watchResult != null -> "重试本机播放"
+                                        live?.source == WatchSource.PLAYPLAY -> "在手表上换歌"
+                                        else -> "在手表上播放"
+                                    },
+                                    secondaryLabel = selection.order,
+                                    icon = Icons.Outlined.Watch.asPaintable(), colors = colors,
+                                    onClick = {
+                                        if (!selection.pending && stillCurrent()) {
+                                            selection.remote = null
+                                            selection.startingWatch = true
+                                            selection.watchResult = null
+                                            watchScope.launch {
+                                                try {
+                                                    val result = onPlayOnWatch(selection.request, ::stillCurrent)
+                                                    currentCoroutineContext().ensureActive()
+                                                    selection.watchSessionId = watchPlayback.active.value?.id
+                                                    selection.watchResult = result
+                                                } finally {
+                                                    selection.startingWatch = false
+                                                }
+                                            }
+                                        } else if (!selection.pending) {
+                                            Toast.makeText(context, "页面已变化，请重新选择", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                )
+                            }
+                            if (live?.source == WatchSource.PLAYPLAY && song.playable) {
+                                item(key = "spotify-watch-enqueue") {
+                                    Chip(
+                                        label = "加入播放队列",
+                                        icon = Icons.AutoMirrored.Filled.QueueMusic.asPaintable(),
+                                        colors = colors,
+                                        onClick = {
+                                            if (watchPlayback.queue.enqueue(song)) {
+                                                Toast.makeText(context, "已加入队列", Toast.LENGTH_SHORT).show()
+                                                selected = null
+                                            } else {
+                                                Toast.makeText(context, "当前无法加入队列", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                    if (localAccess == SpotifyWatchAccess.READY) {
-                        item(key = "spotify-watch") {
-                            Chip(
-                                label = when {
-                                    watchResult != null -> "重试本机播放"
-                                    live?.source == WatchSource.PLAYPLAY -> "在手表上换歌"
-                                    else -> localAccess.label
-                                },
-                                secondaryLabel = "Spotify · ${selection.order}",
-                                icon = Icons.Filled.Watch.asPaintable(), colors = colors,
-                                onClick = {
-                                    if (!selection.pending && stillCurrent()) {
-                                        selection.remote = null
-                                        selection.startingWatch = true
-                                        selection.watchResult = null
-                                        watchScope.launch {
-                                            try {
-                                                val result = onPlayOnWatch(selection.request, ::stillCurrent)
-                                                currentCoroutineContext().ensureActive()
-                                                selection.watchSessionId = watchPlayback.active.value?.id
-                                                selection.watchResult = result
-                                            } finally {
-                                                selection.startingWatch = false
-                                            }
-                                        }
-                                    } else if (!selection.pending) {
-                                        Toast.makeText(context, "页面已变化，请重新选择", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                    item(key = "remote") {
+                        if (selection.sending || status == Readiness.CHECKING) {
+                            TextMediaDisplay(
+                                title = if (selection.sending) "正在确认点播设备" else status.label,
+                                subtitle = "远程设备"
                             )
-                        }
-                    }
-                }
-                item(key = "remote") {
-                    if (selection.sending || status == Readiness.CHECKING) {
-                        TextMediaDisplay(
-                            title = if (selection.sending) "正在确认点播设备" else status.label,
-                            subtitle = "单曲遥控 · 手表不出声"
-                        )
-                    } else if (status == Readiness.ON_DEMAND) {
-                        Chip(
-                            label = status.label, secondaryLabel = "$remoteSource · 点按检查",
-                            icon = Icons.Filled.Cast.asPaintable(), colors = colors, onClick = ::requestDevices,
-                            enabled = visible && lookup == null
-                        )
-                    } else if (status == Readiness.BUSY) {
-                        ResponsiveListHeader {
-                            Text("遥控其他设备前请先停止本机播放", textAlign = TextAlign.Center)
-                        }
-                    } else if (status == Readiness.READY && device != null && lookup != null && remoteRequest != null) {
-                        // A press begun on one device must not finish on its replacement, even with the same id.
-                        key(lookup, device) {
-                            fun sameTarget() = detailScope.isActive && lookupCurrent() && lookup.targets(device)
+                        } else if (status == Readiness.ON_DEMAND) {
                             Chip(
-                                label = "在${device.name}上点播", secondaryLabel = "单曲遥控 · 手表不出声",
-                                icon = Icons.Filled.Cast.asPaintable(), colors = colors, enabled = observing,
-                                onClick = {
-                                    if (!selection.pending && sameTarget()) {
-                                        selection.sending = true
-                                        selection.watchResult = null
-                                        detailScope.launch {
-                                            try {
-                                                if (!sameTarget()) return@launch
-                                                val accepted = onPlayRemote(remoteRequest, device, lookup.observer, ::sameTarget)
-                                                currentCoroutineContext().ensureActive()
-                                                finishChoice(accepted && sameTarget())
-                                            } finally {
-                                                selection.sending = false
-                                                if (selection.remote === lookup) selection.remote = null
+                                label = "在其他设备播放", secondaryLabel = "$remoteSource · 点按检查",
+                                icon = Icons.Filled.Cast.asPaintable(), colors = colors, onClick = ::requestDevices,
+                                enabled = visible && lookup == null
+                            )
+                        } else if (status == Readiness.BUSY) {
+                            Text(
+                                "停止本机播放后可遥控其他设备",
+                                modifier = Modifier.fillMaxWidth(.82f).padding(top = 4.dp),
+                                color = SpotfurryColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        } else if (status == Readiness.READY && device != null && lookup != null && remoteRequest != null) {
+                            // A press begun on one device must not finish on its replacement, even with the same id.
+                            key(lookup, device) {
+                                fun sameTarget() = detailScope.isActive && lookupCurrent() && lookup.targets(device)
+                                Chip(
+                                    label = "在${device.name}上播放", secondaryLabel = "远程遥控",
+                                    icon = Icons.Filled.Cast.asPaintable(), colors = colors, enabled = observing,
+                                    onClick = {
+                                        if (!selection.pending && sameTarget()) {
+                                            selection.sending = true
+                                            selection.watchResult = null
+                                            detailScope.launch {
+                                                try {
+                                                    if (!sameTarget()) return@launch
+                                                    val accepted = onPlayRemote(remoteRequest, device, lookup.observer, ::sameTarget)
+                                                    currentCoroutineContext().ensureActive()
+                                                    finishChoice(accepted && sameTarget())
+                                                } finally {
+                                                    selection.sending = false
+                                                    if (selection.remote === lookup) selection.remote = null
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            )
+                                )
+                            }
+                        } else {
+                            val hint = if (check is DeviceCheck.Failed && status == Readiness.FAILED) check.message else status.hint
+                            ResponsiveListHeader {
+                                Text("${status.label}\n$hint", color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
+                            }
                         }
-                    } else {
-                        val hint = if (check is DeviceCheck.Failed && status == Readiness.FAILED) check.message else status.hint
-                        ResponsiveListHeader {
-                            Text("${status.label}\n$hint", color = SpotfurryColors.Amber, textAlign = TextAlign.Center)
+                    }
+                    if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
+                        item(key = "account") {
+                            Chip("遥控账号与授权", { leave(onAccount) }, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors)
+                        }
+                    } else if (observing && status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
+                        item(key = "refresh-device") {
+                            Chip("重新检查设备", ::requestDevices,
+                                icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
                         }
                     }
-                }
-                if (status == Readiness.SIGN_IN || status == Readiness.AUTHORIZE) {
-                    item(key = "account") {
-                        Chip("遥控账号与授权", { leave(onAccount) }, icon = Icons.Filled.AccountCircle.asPaintable(), colors = colors)
-                    }
-                } else if (observing && status !in setOf(Readiness.CHECKING, Readiness.UNAVAILABLE, Readiness.BUSY) && !selection.sending) {
-                    item(key = "refresh-device") {
-                        Chip("重新检查遥控设备", ::requestDevices,
-                            icon = Icons.Filled.Refresh.asPaintable(), colors = colors)
-                    }
-                }
-                item(key = "widevine-access") {
-                    Chip(
-                        label = "本机播放与 DRM",
-                        secondaryLabel = "${localAccess.label} · ${if (selection.showWidevine) "收起" else "展开"}",
-                        colors = colors,
-                        onClick = {
-                            if (stillCurrent()) selection.showWidevine = !selection.showWidevine
-                        }
-                    )
-                }
-                if (selection.showWidevine) {
-                    item(key = "widevine-detail") {
-                        ResponsiveListHeader { Text(localAccess.detail, textAlign = TextAlign.Center) }
-                    }
-                    item(key = "widevine-device") {
-                        val hardware = if (live != null) "本机正在播放，暂不检查" else
-                            selection.drmReport?.summary() ?: "正在读取系统能力…"
-                        ResponsiveListHeader { Text("本机系统能力\n$hardware", textAlign = TextAlign.Center) }
-                    }
-                }
-                item(key = "spotify-link") {
-                    Chip("在 Spotify 中打开", { if (current()) context.openSpotifyLink(song.webUrl) },
-                        icon = { SpotifyAttribution() }, colors = colors)
-                }
-                item(key = "back") {
-                    Chip("返回", ::back, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors)
                 }
             }
         }
@@ -733,6 +770,7 @@ private fun CatalogRoute(
     onCollection: (Boolean) -> Unit,
     show: (SpotifyLibraryQuery) -> Unit,
     select: (WatchQueueSeed) -> Unit,
+    onEnqueue: (SpotifyLibrarySong) -> Unit,
     onBack: () -> Unit,
     onAccount: () -> Unit,
     onPlayerSettings: () -> Unit,
@@ -760,17 +798,27 @@ private fun CatalogRoute(
     val playingColors = ChipDefaults.chipColors(
         backgroundColor = Color.Transparent,
         contentColor = SpotfurryColors.Emerald,
-        secondaryContentColor = SpotfurryColors.Emerald
+        secondaryContentColor = SpotfurryColors.TextSecondary
     )
     val options = IconButtonDefaults.filledIconButtonColors(
-        containerColor = SpotfurryColors.SurfaceElevated, contentColor = SpotfurryColors.TextSecondary
+        containerColor = SpotfurryColors.PillDark, contentColor = SpotfurryColors.TextSecondary
     )
     val description = page?.collectionSummary(query)
+    val headerGlowAlpha by remember(column.state) {
+        derivedStateOf {
+            when (column.state.centerItemIndex) {
+                0 -> 0.45f
+                1 -> 0.36f
+                2 -> 0.16f
+                else -> 0f
+            }
+        }
+    }
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(
             columnState = column,
             modifier = Modifier.background(Brush.verticalGradient(
-                0f to accent.copy(alpha = .45f), .62f to Color.Black, 1f to Color.Black
+                0f to accent.copy(alpha = headerGlowAlpha), .58f to Color.Black, 1f to Color.Black
             ))
         ) {
             if (source == SavedAlbums) {
@@ -822,12 +870,12 @@ private fun CatalogRoute(
                     Row(Modifier.fillMaxWidth(.91f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MediaButton(
                             { onCollection(true) }, Icons.Filled.Shuffle, "随机播放整个列表，选择播放设备",
-                            Modifier.weight(1f).height(48.dp), enabled = canChoose, colors = options,
-                            iconSize = 26.dp, shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
+                            Modifier.weight(1f).height(46.dp), enabled = canChoose, colors = options,
+                            iconSize = 24.dp, shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
                         )
                         MediaButton(
-                            onOpenSpotify, Icons.AutoMirrored.Filled.OpenInNew, "在 Spotify 中打开",
-                            Modifier.weight(1f).height(48.dp), colors = options, iconSize = 24.dp,
+                            { show(query) }, Icons.Filled.Refresh, "刷新列表",
+                            Modifier.weight(1f).height(46.dp), colors = options, iconSize = 22.dp,
                             shape = RoundedCornerShape(50), buttonPadding = PaddingValues(vertical = 4.dp)
                         )
                     }
@@ -874,23 +922,39 @@ private fun CatalogRoute(
                                     label = entry.name, onClick = { show(SpotifyLibraryQuery(entry, binding = page.binding)) },
                                     colors = colors, largeIcon = true,
                                     icon = {
+                                        val square = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp))
                                         if (image != null) key(image) {
-                                            MediaArtwork(image.asPaintable(), null, Modifier.size(42.dp).clip(RoundedCornerShape(4.dp)))
-                                        } else Icon(Icons.AutoMirrored.Filled.QueueMusic.asPaintable(), null, Modifier.size(38.dp))
+                                            MediaArtwork(image.asPaintable(), null, square)
+                                        } else Icon(Icons.AutoMirrored.Filled.QueueMusic.asPaintable(), null,
+                                            square.background(SpotfurryColors.PillDark).padding(12.dp),
+                                            tint = SpotfurryColors.TextSecondary)
                                     }
                                 )
                             }
                             is SpotifyLibrarySong -> {
                                 val active = queuePage?.matchesPlayback(entry, index, playingUrl, playingSlot) == true
                                 val artist = entry.artists.ifBlank { "Spotify" }
-                                Chip(
-                                    label = entry.name,
-                                    onClick = { if (entry.playable) queuePage?.select(index)?.let(select) },
-                                    enabled = entry.playable && queuePage != null,
-                                    secondaryLabel = if (entry.playable) artist else "暂不可播放 · $artist",
-                                    colors = if (active) playingColors else colors,
-                                    modifier = if (active) Modifier.semantics { stateDescription = "正在播放" } else Modifier
-                                )
+                                val subtitle = if (entry.playable) artist else "暂不可播放 · $artist"
+                                SwipeToQueueRow(enabled = entry.playable, onEnqueue = { onEnqueue(entry) }) {
+                                    Chip(
+                                        label = {
+                                            Text(
+                                                text = entry.name,
+                                                color = if (active) SpotfurryColors.Emerald else Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        },
+                                        onClick = { if (entry.playable) queuePage?.select(index)?.let(select) },
+                                        enabled = entry.playable && queuePage != null,
+                                        secondaryLabel = {
+                                            TrackSubtitleRow(text = subtitle, explicit = entry.explicit)
+                                        },
+                                        colors = if (active) playingColors else colors,
+                                        modifier = if (active) Modifier.semantics { stateDescription = "正在播放" } else Modifier
+                                    )
+                                }
                             }
                             null -> MessageMediaDisplay(message = "第 ${query.offset + index + 1} 项不可用")
                         }
@@ -903,12 +967,9 @@ private fun CatalogRoute(
             page?.next?.let { next ->
                 item { Chip("下一页", { show(next) }, icon = Icons.AutoMirrored.Filled.KeyboardArrowRight.asPaintable(), colors = colors) }
             }
-            if (page != null && !(source == SavedAlbums && query.offset == 0)) {
-                item { Chip("刷新本页", { show(query) }, secondaryLabel = "第 ${query.pageNumber} 页",
-                    icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
+            if (source.isLibraryIndex() && page != null && !(source == SavedAlbums && query.offset == 0)) {
+                item { Chip("刷新本页", { show(query) }, icon = Icons.Filled.Refresh.asPaintable(), colors = colors) }
             }
-            item { Chip("在 Spotify 中打开", onOpenSpotify, icon = { SpotifyAttribution() }, colors = colors) }
-            item { Chip("返回", onBack, icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft.asPaintable(), colors = colors) }
         }
     }
 }

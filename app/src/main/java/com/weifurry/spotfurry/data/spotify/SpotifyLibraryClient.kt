@@ -69,7 +69,8 @@ internal data class SpotifyLibrarySong(
     val artists: String,
     val playable: Boolean,
     val coverUrl: String? = null,
-    val durationMs: Int? = null
+    val durationMs: Int? = null,
+    val explicit: Boolean = false
 ) : SpotifyLibraryEntry {
     init { require(catalogId.matches(id)) }
 
@@ -311,7 +312,8 @@ internal fun JsonObject.asCatalogSong(): SpotifyLibrarySong? {
         (song["restrictions"] as? JsonObject).isNullOrEmpty()
     return SpotifyLibrarySong(
         id, name, artists, playable, coverUrl = spotifyAlbumCover(song["album"]),
-        durationMs = song.count("duration_ms")?.takeIf { it > 0 }
+        durationMs = song.count("duration_ms")?.takeIf { it > 0 },
+        explicit = song.flag("explicit")
     )
 }
 

@@ -15,18 +15,40 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.wear.compose.material3.Dialog
+import androidx.wear.compose.material3.MaterialTheme
+import com.weifurry.spotfurry.playback.SleepTimerPreset
+import com.weifurry.spotfurry.playback.SleepTimerState
+import com.weifurry.spotfurry.playback.formatSleepRemaining
+import com.weifurry.spotfurry.playback.watchSleepTimer
+import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.ChipDefaults
@@ -42,11 +64,10 @@ import com.google.android.horologist.images.base.paintable.BitmapPaintable.Compa
 import com.google.android.horologist.images.base.paintable.ImageVectorPaintable.Companion.asPaintable
 import com.google.android.horologist.media.ui.material3.components.MediaArtwork
 import com.google.android.horologist.media.ui.material3.components.controls.MediaButton
-import com.google.android.horologist.media.ui.material3.components.controls.SeekToNextButton
 import com.google.android.horologist.media.ui.material3.components.display.MessageMediaDisplay
-import com.google.android.horologist.media.ui.material3.screens.entity.DefaultEntityScreenHeader
 import com.weifurry.spotfurry.data.spotify.SpotifyLibrarySong
 import com.weifurry.spotfurry.playback.WatchQueueView
+import com.weifurry.spotfurry.presentation.components.TrackSubtitleRow
 import com.weifurry.spotfurry.presentation.components.rememberSpotifyArtwork
 import com.weifurry.spotfurry.presentation.model.RepeatMode
 import com.weifurry.spotfurry.presentation.model.Track
@@ -66,9 +87,29 @@ internal fun QueueRoute(
     localArtist: String?,
     localCover: String?,
     watchQueue: WatchQueueView? = null,
-    onSelectLocal: (Int) -> Unit = {}
+    onSelectLocal: (Int) -> Unit = {},
+    onSleepTimerExpire: () -> Unit = {}
 ) {
     val page = state.queuePresentation(upcoming, queueMessage, localTitle, localArtist, localCover, watchQueue)
+    val sleepState by watchSleepTimer.state.collectAsStateWithLifecycle()
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(sleepState) {
+        if (sleepState is SleepTimerState.Countdown) {
+            while (watchSleepTimer.state.value is SleepTimerState.Countdown) {
+                nowMs = android.os.SystemClock.elapsedRealtime()
+                delay(1_000L)
+            }
+        }
+    }
+    val sleepLabel = when (sleepState) {
+        is SleepTimerState.Off -> null
+        is SleepTimerState.EndOfTrack -> "定时关闭 · 本曲结束"
+        is SleepTimerState.Countdown -> {
+            val left = watchSleepTimer.remainingMs(nowMs) ?: 0L
+            "定时关闭 · ${formatSleepRemaining(left)}"
+        }
+    }
     val column = key(page.source, watchQueue?.session) {
         rememberResponsiveColumnState(
             contentPadding = { PaddingValues(start = 3.dp, end = 3.dp, top = 6.dp, bottom = 52.dp) },
@@ -77,15 +118,44 @@ internal fun QueueRoute(
     }
     ScreenScaffold(scrollState = column.state, timeText = {}) {
         ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
-            item(key = "header") { DefaultEntityScreenHeader(if (watchQueue != null) "本机队列" else "队列") }
+            item(key = "header") {
+                Text(
+                    text = "队列",
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
             page.source?.let { source ->
-                item(key = "source") { QueueCaption(source) }
+                item(key = "source") { QueuePlayingCaption(source, shuffling = page.controls?.shuffle == true) }
             }
             page.controls?.let { controls ->
                 item(key = "controls") {
                     key(state.spotifyGeneration, state.remoteControlKey) {
-                        QueueButtons(controls, onToggleShuffle, onCycleRepeat, onSkipNext)
+                        QueueButtons(
+                            controls = controls,
+                            sleepActive = sleepState.active,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onOpenSleepTimer = { showSleepDialog = true }
+                        )
                     }
+                }
+            }
+            if (sleepLabel != null) {
+                item(key = "sleep-status") {
+                    Text(
+                        text = sleepLabel,
+                        modifier = Modifier.fillMaxWidth(.82f),
+                        color = SpotfurryColors.Emerald,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             // Keep switch feedback near the buttons even with a long list of upcoming tracks.
@@ -101,6 +171,37 @@ internal fun QueueRoute(
             }
         }
     }
+    Dialog(showSleepDialog, { showSleepDialog = false }) {
+        SleepTimerDialog(
+            state = sleepState,
+            remainingLabel = sleepLabel,
+            onSelect = { preset ->
+                watchSleepTimer.schedule(preset, onSleepTimerExpire)
+                showSleepDialog = false
+            },
+            onCancelTimer = {
+                watchSleepTimer.cancel()
+                showSleepDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun QueuePlayingCaption(source: String, shuffling: Boolean = false) {
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = SpotfurryColors.TextSecondary)) {
+                append(if (shuffling) "随机播放 " else "正在播放 ")
+            }
+            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Medium)) { append(source) }
+        },
+        modifier = Modifier.fillMaxWidth(.82f),
+        fontSize = 12.5.sp,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable
@@ -114,29 +215,86 @@ private fun QueueCaption(text: String, maxLines: Int = 1) {
 @Composable
 private fun QueueButtons(
     controls: QueueControls,
+    sleepActive: Boolean,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    onSkipNext: () -> Unit
+    onOpenSleepTimer: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
+    fun haptic(action: () -> Unit): () -> Unit = {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        action()
+    }
     val button = Modifier.size(48.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         MediaButton(
-            onClick = onToggleShuffle, icon = Icons.Filled.Shuffle,
+            onClick = haptic(onToggleShuffle), icon = Icons.Filled.Shuffle,
             contentDescription = if (controls.shuffle) "随机播放已开启" else "随机播放已关闭",
             modifier = button, iconSize = 26.dp, enabled = controls.canShuffle,
             colors = queueButtonColors(controls.shuffle)
         )
         MediaButton(
-            onClick = onCycleRepeat,
+            onClick = haptic(onCycleRepeat),
             icon = if (controls.repeat == RepeatMode.Track) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
             contentDescription = "循环模式：${controls.repeat.label}",
             modifier = button, iconSize = 26.dp, enabled = controls.canRepeat,
             colors = queueButtonColors(controls.repeat != RepeatMode.Off)
         )
-        SeekToNextButton(
-            onClick = onSkipNext, contentDescription = "下一首", modifier = button,
-            iconSize = 26.dp, enabled = controls.canSkip, colors = queueButtonColors(false)
+        MediaButton(
+            onClick = haptic(onOpenSleepTimer),
+            icon = if (sleepActive) Icons.Filled.Timer else Icons.Outlined.Timer,
+            contentDescription = if (sleepActive) "定时关闭已开启" else "定时关闭",
+            modifier = button, iconSize = 26.dp, enabled = true,
+            colors = queueButtonColors(sleepActive)
         )
+    }
+}
+
+@Composable
+private fun SleepTimerDialog(
+    state: SleepTimerState,
+    remainingLabel: String?,
+    onSelect: (SleepTimerPreset) -> Unit,
+    onCancelTimer: () -> Unit
+) {
+    val column = rememberBrowseColumn()
+    ScreenScaffold(scrollState = column.state, timeText = {}) {
+        ScalingLazyColumn(column, Modifier.background(SpotfurryColors.OledBlack)) {
+            item(key = "title") { BrowseHeading("定时关闭") }
+            if (remainingLabel != null) {
+                item(key = "active") {
+                    Text(
+                        text = remainingLabel,
+                        modifier = Modifier.fillMaxWidth(.86f).padding(bottom = 4.dp),
+                        color = SpotfurryColors.Emerald,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            SleepTimerPreset.entries.forEach { preset ->
+                val selected = when (state) {
+                    is SleepTimerState.EndOfTrack -> preset == SleepTimerPreset.END_OF_TRACK
+                    is SleepTimerState.Countdown -> preset.durationMs == state.durationMs
+                    is SleepTimerState.Off -> false
+                }
+                item(key = "preset-${preset.name}") {
+                    Chip(
+                        label = preset.label,
+                        onClick = { onSelect(preset) },
+                        modifier = Modifier.fillMaxWidth(.86f),
+                        colors = pillChipColors(active = selected)
+                    )
+                }
+            }
+            if (state.active) {
+                item(key = "off") {
+                    androidx.compose.foundation.layout.Box(Modifier.padding(top = 6.dp)) {
+                        OutlinedPillButton(label = "关闭定时", onClick = onCancelTimer)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -160,8 +318,20 @@ private fun QueueSongRow(song: QueueSong, onSelectTrack: (Track) -> Unit, onSele
         contentDescription = listOfNotNull(title, artist).joinToString("，")
         if (song.current) stateDescription = "当前曲目"
     } else Modifier.semantics { selected = song.current }
-    Chip(
-        label = title, secondaryLabel = artist, modifier = row, largeIcon = true,
+    androidx.wear.compose.material.Chip(
+        label = {
+            Text(
+                text = title,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Medium
+            )
+        },
+        secondaryLabel = artist?.let {
+            { TrackSubtitleRow(text = it, explicit = song.explicit) }
+        },
+        modifier = row.fillMaxWidth(),
         enabled = selectable, onClick = {
             song.selectableSlot?.let(onSelectLocal) ?: song.demo?.let(onSelectTrack)
         },
@@ -173,11 +343,11 @@ private fun QueueSongRow(song: QueueSong, onSelectTrack: (Track) -> Unit, onSele
         ),
         icon = {
             val bitmap = rememberSpotifyArtwork(song.coverUrl)
-            val square = Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))
+            val square = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp))
             if (bitmap != null) key(bitmap) { MediaArtwork(bitmap.asPaintable(), null, square) }
             else Icon(
                 Icons.Filled.Album.asPaintable(), null,
-                square.background(SpotfurryColors.SurfaceElevated).padding(8.dp),
+                square.background(SpotfurryColors.SurfaceElevated).padding(10.dp),
                 tint = SpotfurryColors.TextSecondary
             )
         }
